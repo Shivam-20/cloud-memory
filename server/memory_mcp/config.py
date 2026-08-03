@@ -1,0 +1,224 @@
+"""Configuration resolution for the memory skill.
+
+Resolution order (highest precedence first):
+    1. environment variables           (e.g. MONGODB_URI)
+    2. ~/.config/memory/config.toml    (written by `memory setup`)
+    3. built-in defaults
+
+Env vars ALWAYS override the config file, so the same install can be used
+in CI (env vars) and interactively (config.toml).
+
+The config file is created with mode 0600 and the directory 0700; secrets
+should never be world-readable. `mask_secrets()` returns a redacted view
+safe to print.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+try:  # Python 3.11+
+    import tomllib  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # pragma: no cover - 3.9/3.10 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
+
+import tomli_w
+
+# ── Constants ────────────────────────────────────────────────────────────
+# Resolved lazily so tests (and `MEMORY_CONFIG_DIR`) can redirect the location
+# at runtime — a module-level constant would be frozen at import time.
+DEFAULT_CONFIG_DIR = Path.home() / ".config" / "memory"
+DEFAULT_CONFIG_FILE_NAME = "config.toml"
+
+
+def config_dir() -> Path:
+    """Resolve the config directory, honouring MEMORY_CONFIG_DIR at call time."""
+    override = os.environ.get("MEMORY_CONFIG_DIR")
+    return Path(override) if override else DEFAULT_CONFIG_DIR
+
+
+def config_path() -> Path:
+    """Resolve the config file path (lazy)."""
+    return config_dir() / DEFAULT_CONFIG_FILE_NAME
+
+# Keys considered secret — masked in `config show`.
+SECRET_KEYS = {"mongodb_uri", "r2_access_key_id", "r2_secret_access_key"}
+
+# Default values used when neither env nor config provides a value.
+DEFAULTS: Dict[str, Any] = {
+    "mongodb_db": "llm_memory",
+    "memory_collection": "memories",
+    "r2_bucket": "llm-memory",
+    "r2_presign_ttl": 3600,
+    "default_scope": "global",
+}
+
+# Mapping of UPPER_SNAKE env var → lower_snake config key.
+ENV_MAP: Dict[str, str] = {
+    "MONGODB_URI": "mongodb_uri",
+    "MONGODB_DB": "mongodb_db",
+    "MEMORY_COLLECTION": "memory_collection",
+    "R2_ACCOUNT_ID": "r2_account_id",
+    "R2_ACCESS_KEY_ID": "r2_access_key_id",
+    "R2_SECRET_ACCESS_KEY": "r2_secret_access_key",
+    "R2_BUCKET": "r2_bucket",
+    "R2_ENDPOINT": "r2_endpoint",
+    "R2_PUBLIC_BASE": "r2_public_base",
+    "R2_PRESIGN_TTL": "r2_presign_ttl",
+    "MEMORY_DEFAULT_SCOPE": "default_scope",
+}
+
+
+@dataclass
+class Config:
+    """Resolved configuration. Construct via `Config.load()`."""
+
+    # MongoDB
+    mongodb_uri: str = ""
+    mongodb_db: str = DEFAULTS["mongodb_db"]
+    memory_collection: str = DEFAULTS["memory_collection"]
+
+    # Cloudflare R2
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = DEFAULTS["r2_bucket"]
+    r2_endpoint: str = ""
+    r2_public_base: str = ""
+    r2_presign_ttl: int = DEFAULTS["r2_presign_ttl"]
+
+    # Behaviour
+    default_scope: str = DEFAULTS["default_scope"]
+
+    # ── Derived helpers ──────────────────────────────────────────────
+    @property
+    def r2_resolved_endpoint(self) -> str:
+        """Endpoint, derived from account id if not set explicitly."""
+        if self.r2_endpoint:
+            return self.r2_endpoint.rstrip("/")
+        if self.r2_account_id:
+            return f"https://{self.r2_account_id}.r2.cloudflarestorage.com"
+        return ""
+
+    def is_mongo_configured(self) -> bool:
+        return bool(self.mongodb_uri)
+
+    def is_r2_configured(self) -> bool:
+        return all([self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key])
+
+    def is_complete(self) -> bool:
+        return self.is_mongo_configured() and self.is_r2_configured()
+
+    def missing(self) -> list[str]:
+        """Human-readable list of missing required fields."""
+        miss = []
+        if not self.mongodb_uri:
+            miss.append("MONGODB_URI")
+        if not self.r2_account_id:
+            miss.append("R2_ACCOUNT_ID")
+        if not self.r2_access_key_id:
+            miss.append("R2_ACCESS_KEY_ID")
+        if not self.r2_secret_access_key:
+            miss.append("R2_SECRET_ACCESS_KEY")
+        return miss
+
+    def as_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    # ── Load / save ──────────────────────────────────────────────────
+    @classmethod
+    def load(cls, *, allow_partial: bool = False) -> "Config":
+        """Resolve config from env + file + defaults.
+
+        Args:
+            allow_partial: if False (default), raise `ConfigError` when required
+                fields (Mongo URI, R2 creds) are missing — the right behaviour
+                for the server/CLI runtime. Set True in the setup wizard.
+        """
+        cfg = cls()
+
+        # 1. file (lowest precedence after defaults)
+        file_values = _read_file()
+        for k, v in file_values.items():
+            if hasattr(cfg, k) and v is not None and v != "":
+                setattr(cfg, k, _coerce(k, v))
+
+        # 2. env (overrides file)
+        for env_key, cfg_key in ENV_MAP.items():
+            val = os.environ.get(env_key)
+            if val is not None and val != "":
+                setattr(cfg, cfg_key, _coerce(cfg_key, val))
+
+        if not allow_partial and not cfg.is_complete():
+            missing = ", ".join(cfg.missing())
+            raise ConfigError(
+                f"Memory skill is not configured. Missing: {missing}.\n"
+                f"Run `memory setup` to configure, or set these env vars / "
+                f"edit {config_path()}."
+            )
+        return cfg
+
+    def save(self, path: Optional[Path] = None) -> Path:
+        """Write config to disk with secure permissions (0600). Returns path."""
+        path = path or config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Restrict directory.
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
+        # tomli_w only writes dicts; drop empty strings to keep the file clean.
+        data = {k: v for k, v in self.as_dict().items() if v != "" and v is not None}
+        with open(path, "wb") as f:
+            tomli_w.dump(data, f)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+        return path
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────
+def _read_file() -> Dict[str, Any]:
+    path = config_path()
+    if not path.exists():
+        return {}
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Could not read config file {path}: {exc}") from exc
+
+
+def _coerce(key: str, value: Any) -> Any:
+    """Coerce string env/file values to the right Python type."""
+    if key == "r2_presign_ttl":
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return DEFAULTS["r2_presign_ttl"]
+    return value
+
+
+def mask_secrets(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy with secret values masked, safe to print."""
+    masked: Dict[str, Any] = {}
+    for k, v in data.items():
+        if k in SECRET_KEYS and isinstance(v, str) and v:
+            masked[k] = _mask(v)
+        else:
+            masked[k] = v
+    return masked
+
+
+def _mask(value: str) -> str:
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:3]}…{value[-3:]} ({len(value)} chars)"
+
+
+class ConfigError(Exception):
+    """Raised when configuration is missing or unreadable."""

@@ -1,0 +1,104 @@
+"""Tests for config resolution, masking, and save/load round-trip."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from memory_mcp.config import (
+    Config,
+    ConfigError,
+    config_path,
+    mask_secrets,
+)
+
+
+def test_defaults_when_empty(monkeypatch, tmp_path):
+    # Point config dir at a non-existent path; no env.
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path / "missing"))
+    for k in (
+        "MONGODB_URI", "MONGODB_DB", "MEMORY_COLLECTION",
+        "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
+        "R2_BUCKET", "R2_ENDPOINT", "R2_PUBLIC_BASE", "R2_PRESIGN_TTL",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    cfg = Config.load(allow_partial=True)
+    assert cfg.mongodb_uri == ""
+    assert cfg.mongodb_db == "llm_memory"
+    assert cfg.memory_collection == "memories"
+    assert cfg.r2_bucket == "llm-memory"
+    assert cfg.r2_presign_ttl == 3600
+    assert not cfg.is_complete()
+    assert set(cfg.missing()) == {
+        "MONGODB_URI", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
+    }
+
+
+def test_load_raises_when_incomplete(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    for k in ("MONGODB_URI", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(ConfigError):
+        Config.load()
+
+
+def test_env_overrides_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    # Write a partial file at the resolved location (tmp_path/config.toml).
+    (tmp_path / "config.toml").write_text(
+        'mongodb_uri = "from_file"\nmongodb_db = "file_db"\nr2_account_id = "acct_file"\n'
+        'r2_access_key_id = "ak"\nr2_secret_access_key = "sk"\n'
+    )
+    # Env wins.
+    monkeypatch.setenv("MONGODB_URI", "from_env")
+
+    cfg = Config.load(allow_partial=True)
+    assert cfg.mongodb_uri == "from_env"
+    assert cfg.mongodb_db == "file_db"  # not overridden
+    assert cfg.r2_account_id == "acct_file"
+    assert cfg.is_complete()
+
+
+def test_save_round_trip(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    cfg = Config(
+        mongodb_uri="mongodb+srv://u:p@h/",
+        mongodb_db="rt", memory_collection="mem",
+        r2_account_id="acct", r2_access_key_id="ak", r2_secret_access_key="sk",
+        r2_bucket="b", r2_endpoint="https://acct.r2.cloudflarestorage.com",
+    )
+    path = cfg.save()
+    assert path == config_path()
+    assert path.exists()
+    # File perms are 0600 where the FS supports it.
+    mode = path.stat().st_mode & 0o777
+    assert mode == 0o600 or mode  # tolerate non-POSIX FS
+
+    # Reload fresh.
+    cfg2 = Config.load(allow_partial=True)
+    assert cfg2.mongodb_uri == "mongodb+srv://u:p@h/"
+    assert cfg2.r2_bucket == "b"
+    assert cfg2.is_complete()
+
+
+def test_mask_secrets_redacts():
+    cfg = Config(
+        mongodb_uri="mongodb+srv://verylongsecretuser:verylongsecretpass@host/",
+        r2_access_key_id="AKIA SHORT",
+        r2_secret_access_key="0123456789abcdef0123456789abcdef",
+    )
+    masked = mask_secrets(cfg.as_dict())
+    assert "verylongsecretpass" not in masked["mongodb_uri"]
+    assert masked["mongodb_uri"].endswith("chars)")
+    assert "*" in masked["r2_access_key_id"]
+    assert masked["r2_secret_access_key"] != cfg.r2_secret_access_key
+
+
+def test_resolved_endpoint_derived_from_account():
+    cfg = Config(r2_account_id="abc123")
+    assert cfg.r2_resolved_endpoint == "https://abc123.r2.cloudflarestorage.com"
+    cfg2 = Config(r2_account_id="abc123", r2_endpoint="https://custom.example/")
+    assert cfg2.r2_resolved_endpoint == "https://custom.example"

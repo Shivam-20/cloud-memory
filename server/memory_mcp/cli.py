@@ -1,0 +1,298 @@
+"""Typer CLI for the memory skill.
+
+Mirrors the MCP tools so a human (or shell script) can use the same
+operations without an MCP client. Also provides `setup` (interactive
+credential wizard) and `config show/path`.
+
+Examples:
+    memory setup
+    memory store --title "Use JWT" --type decision --tag auth --tag backend \\
+        --content "Decided on JWT (RS256)..."
+    memory search "authentication"
+    memory get abc123
+    memory download abc123 --url
+    memory delete abc123
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .config import Config, ConfigError, config_path
+from .setup_wizard import run_setup, show_config
+from .store import MemoryStore, NotFound, StoreError
+
+app = typer.Typer(
+    name="memory",
+    help="Global, searchable memory for all LLMs (MongoDB Atlas + Cloudflare R2).",
+    no_args_is_help=True,
+    add_completion=False,
+)
+config_app = typer.Typer(help="Inspect resolved configuration.")
+app.add_typer(config_app, name="config")
+
+console = Console()
+
+
+# ── setup ───────────────────────────────────────────────────────────────
+@app.command()
+def setup(
+    check: bool = typer.Option(False, "--check", help="Only test current config; no prompts."),
+    non_interactive: bool = typer.Option(
+        False, "--non-interactive", help="Read env/flags only; for CI."
+    ),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing config."),
+    gui: bool = typer.Option(
+        False, "--gui", help="Open the desktop GUI for entering/testing credentials.",
+    ),
+) -> None:
+    """Interactive credential wizard. Tests both connections, then saves."""
+    if gui:
+        from .setup_gui import main as gui_main
+        raise typer.Exit(code=gui_main())
+    raise typer.Exit(code=run_setup(check_only=check, non_interactive=non_interactive, force=force))
+
+
+@config_app.command("show")
+def config_show() -> None:
+    """Show resolved config (secrets masked)."""
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    show_config(cfg, console)
+
+
+@config_app.command("path")
+def config_path_cmd() -> None:
+    """Print the config file path."""
+    console.print(str(config_path()))
+
+
+# ── shared loader ───────────────────────────────────────────────────────
+def _store() -> MemoryStore:
+    try:
+        return MemoryStore(Config.load())
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+
+def _run(fn, *args, **kwargs):
+    """Call a store method, translating NotFound/StoreError into clean exits."""
+    try:
+        return fn(*args, **kwargs)
+    except NotFound as exc:
+        console.print(f"[red]Not found: {exc}[/red]")
+        raise typer.Exit(code=2)
+    except StoreError as exc:
+        console.print(f"[red]Store error: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+
+# ── store ───────────────────────────────────────────────────────────────
+@app.command()
+def store(
+    content: str = typer.Option(..., "--content", "-c", help="Memory body (markdown)."),
+    title: Optional[str] = typer.Option(None, "--title", "-t"),
+    type: str = typer.Option("note", "--type", help="note|fact|decision|task|preference|reference|code|conversation"),
+    tag: List[str] = typer.Option([], "--tag", help="Tag (repeatable)."),
+    scope: Optional[str] = typer.Option(None, "--scope", help="global|project|agent|user"),
+    project: Optional[str] = typer.Option(None, "--project"),
+    agent: Optional[str] = typer.Option(None, "--agent"),
+    source: Optional[str] = typer.Option(None, "--source"),
+    metadata_json: Optional[str] = typer.Option(
+        None, "--metadata", help="JSON object of extra metadata."
+    ),
+) -> None:
+    """Store a new memory."""
+    metadata = json.loads(metadata_json) if metadata_json else None
+    result = _run(_store().store,
+        content=content, title=title, type=type, tags=tag or None,
+        scope=scope, project=project or _auto_project(),
+        agent=agent or _auto_agent(), source=source, metadata=metadata,
+    )
+    _print_json(result)
+
+
+# ── search ──────────────────────────────────────────────────────────────
+@app.command()
+def search(
+    query: str = typer.Argument("", help="Full-text query (empty = recent)."),
+    tag: List[str] = typer.Option([], "--tag"),
+    scope: Optional[str] = typer.Option(None, "--scope"),
+    project: Optional[str] = typer.Option(None, "--project"),
+    type: Optional[str] = typer.Option(None, "--type"),
+    limit: int = typer.Option(20, "--limit"),
+    table: bool = typer.Option(True, "--table/--json", help="Pretty table vs raw JSON."),
+) -> None:
+    """Search memories by full text + filters."""
+    results = _run(_store().search,
+        query, tags=tag or None, scope=scope, project=project, type=type, limit=limit,
+    )
+    if table:
+        _print_results_table(results)
+    else:
+        _print_json(results)
+
+
+# ── get ─────────────────────────────────────────────────────────────────
+@app.command()
+def get(
+    memory_id: str = typer.Argument(..., help="Memory id."),
+    metadata_only: bool = typer.Option(False, "--metadata-only", help="Skip R2 content fetch."),
+) -> None:
+    """Get a memory (metadata + content from R2 by default)."""
+    result = _run(_store().get, memory_id, include_content=not metadata_only)
+    _print_json(result)
+
+
+# ── download ────────────────────────────────────────────────────────────
+@app.command()
+def download(
+    memory_id: str = typer.Argument(...),
+    url: bool = typer.Option(False, "--url", help="Return a presigned URL instead of the body."),
+    out: Optional[Path] = typer.Option(
+        None, "--out", "-o", help="Write .md to this file (default: stdout)."
+    ),
+) -> None:
+    """Download a memory's .md content (or a presigned URL)."""
+    result = _run(_store().download, memory_id, url=url)
+    if url:
+        _print_json(result)
+        return
+    md = result["markdown"]
+    if out:
+        out.write_text(md, encoding="utf-8")
+        console.print(f"[green]Wrote {len(md)} bytes to {out}[/green]")
+    else:
+        sys.stdout.write(md)
+
+
+# ── update ──────────────────────────────────────────────────────────────
+@app.command()
+def update(
+    memory_id: str = typer.Argument(...),
+    content: Optional[str] = typer.Option(None, "--content", "-c"),
+    title: Optional[str] = typer.Option(None, "--title", "-t"),
+    type: Optional[str] = typer.Option(None, "--type"),
+    tag: Optional[List[str]] = typer.Option(None, "--tag"),
+    scope: Optional[str] = typer.Option(None, "--scope"),
+    project: Optional[str] = typer.Option(None, "--project"),
+    agent: Optional[str] = typer.Option(None, "--agent"),
+    source: Optional[str] = typer.Option(None, "--source"),
+    metadata_json: Optional[str] = typer.Option(None, "--metadata"),
+) -> None:
+    """Update an existing memory (only provided fields change)."""
+    metadata = json.loads(metadata_json) if metadata_json else None
+    result = _run(_store().update,
+        memory_id, content=content, title=title, type=type, tags=tag,
+        scope=scope, project=project, agent=agent, source=source, metadata=metadata,
+    )
+    _print_json(result)
+
+
+# ── delete ──────────────────────────────────────────────────────────────
+@app.command()
+def delete(
+    memory_id: str = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Delete a memory from both MongoDB and R2."""
+    if not yes:
+        if not typer.confirm(f"Delete memory {memory_id}?"):
+            raise typer.Exit(code=0)
+    result = _run(_store().delete, memory_id)
+    _print_json(result)
+
+
+# ── list ────────────────────────────────────────────────────────────────
+@app.command("list")
+def list_cmd(
+    tag: List[str] = typer.Option([], "--tag"),
+    scope: Optional[str] = typer.Option(None, "--scope"),
+    project: Optional[str] = typer.Option(None, "--project"),
+    type: Optional[str] = typer.Option(None, "--type"),
+    limit: int = typer.Option(50, "--limit"),
+    table: bool = typer.Option(True, "--table/--json"),
+) -> None:
+    """List memories by filter (newest first)."""
+    results = _run(_store().list,
+        tags=tag or None, scope=scope, project=project, type=type, limit=limit,
+    )
+    if table:
+        _print_results_table(results)
+    else:
+        _print_json(results)
+
+
+# ── stats ───────────────────────────────────────────────────────────────
+@app.command()
+def stats() -> None:
+    """Show aggregate counts by type / scope / project."""
+    _print_json(_run(_store().stats))
+
+
+# ── output helpers ──────────────────────────────────────────────────────
+def _print_json(obj) -> None:
+    console.print_json(data=obj, default=str)
+
+
+def _print_results_table(results: List[dict]) -> None:
+    if not results:
+        console.print("[yellow]No memories found.[/yellow]")
+        return
+    t = Table(show_lines=False, header_style="bold cyan")
+    t.add_column("id", overflow="fold", max_width=14)
+    t.add_column("type", max_width=11)
+    t.add_column("scope", max_width=8)
+    t.add_column("title / snippet", overflow="fold")
+    t.add_column("tags", overflow="fold", max_width=24)
+    for r in results:
+        snippet = r.get("snippet") or r.get("title") or ""
+        t.add_row(
+            r.get("id", "")[:12],
+            r.get("type", ""),
+            r.get("scope", ""),
+            snippet,
+            ", ".join(r.get("tags", []) or []),
+        )
+    console.print(t)
+    console.print(f"[dim]{len(results)} memor{'y' if len(results)==1 else 'ies'}.[/dim]")
+
+
+# ── auto-detection helpers ──────────────────────────────────────────────
+def _auto_project() -> Optional[str]:
+    """Derive a project id from cwd basename if not specified."""
+    try:
+        return Path.cwd().name or None
+    except Exception:
+        return None
+
+
+def _auto_agent() -> Optional[str]:
+    """Best-effort agent name from env."""
+    for key in ("MEMORY_AGENT", "LLM_TOOL", "AGENT_NAME"):
+        val = os.environ.get(key)
+        if val:
+            return val
+    return None
+
+
+# ── entry point ─────────────────────────────────────────────────────────
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

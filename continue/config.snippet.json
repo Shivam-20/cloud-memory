@@ -1,0 +1,15 @@
+{
+  "_comment": "Continue config snippet — merge into ~/.continue/config.json under 'experimental.modelContextProtocolServers'. The memory MCP server is a local stdio process; credentials are read from ~/.config/memory/config.toml (set via `memory setup`).",
+  "experimental": {
+    "modelContextProtocolServers": [
+      {
+        "transport": {
+          "type": "stdio",
+          "command": "python",
+          "args": ["-m", "memory_mcp.server"]
+        }
+      }
+    ]
+  },
+  "_usage": "After registering, the memory tools appear as memory_store, memory_search, memory_get, memory_download, memory_update, memory_delete, memory_list, memory_stats. CLI equivalents: `memory store`, `memory search`, … (run `memory setup` first)."
+}

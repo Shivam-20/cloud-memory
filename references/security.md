@@ -1,0 +1,88 @@
+# Security notes
+
+The memory skill handles credentials (Mongo URI, R2 keys) and stores whatever
+content agents write. Read this before deploying it shared or on a server.
+
+## Credential storage
+
+- The interactive `memory setup` writes `~/.config/memory/config.toml`.
+  - Directory is created with mode **0700**; the file with **0600** (owner
+    read/write only). On filesystems that don't support POSIX modes (some
+    Windows/network mounts) the chmod is a no-op — store the file elsewhere
+    (e.g. an encrypted volume) and point `MEMORY_CONFIG_DIR` at it.
+- **Env vars override the file.** This is intentional for CI/containers, but
+  means secrets may appear in process listings (`ps`) and shell history. Prefer
+  the config file for interactive use; use a secrets manager in CI.
+- `memory config show` **masks** secret values (`MONGODB_URI`,
+  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Never paste raw values into
+  issues, screenshots, or chat.
+- `.gitignore` excludes `.env`, `config.toml`, and common secret filenames.
+  Don't override this.
+
+## Network access
+
+- **MongoDB Atlas:** restrict the IP allowlist to the IPs you actually use
+  (per-machine or a VPN egress). `0.0.0.0/0` is acceptable **only** for a
+  throwaway test cluster; combine it with a strong DB password.
+- **Cloudflare R2:** scope the API token to the specific bucket (or at least to
+  Object Read & Write) rather than account-wide. Rotate the token if exposed.
+
+## Bucket visibility
+
+- The R2 bucket is **private** by default. Objects require signed requests.
+- Presigned URLs (`memory download --url`) are bearer tokens — anyone with the
+  URL can read that one object for `R2_PRESIGN_TTL` seconds. Keep the TTL
+  short for sensitive content.
+- Only set `R2_PUBLIC_BASE` (a public/custom domain on the bucket) if you want
+  **all** memories publicly readable at stable URLs. This is rarely what you
+  want for personal notes — leave it blank.
+
+## What gets stored
+
+- The skill stores **whatever an agent writes** via `memory_store`. Do not store
+  secrets, credentials, PII, or sensitive source unless you've secured the
+  backend accordingly. Treat the memory DB like any other shared notebook.
+- `source` and `metadata` are freeform — be careful not to copy secrets into
+  them either.
+- Mongo `$text` indexes `content`, `tags`, and `title`. Everything indexed is
+  searchable by anyone with DB access.
+
+## Scope model (information boundaries)
+
+| Scope | Intended visibility |
+|---|---|
+| `global` | all projects / agents on this backend (default; maximum recall) |
+| `project` | scoped to one project id |
+| `agent` | scoped to one agent/tool |
+| `user` | scoped to one user |
+
+These are **filters, not access control.** Anyone with DB credentials can query
+any scope. If you need hard isolation between users/teams, use **separate**
+Mongo databases + R2 buckets per tenant (separate configs) rather than relying
+on the `scope` field.
+
+## Backups
+
+- R2 supports bucket-level versioning and replication — enable versioning in
+  the Cloudflare dashboard if you want history/undo.
+- For Mongo, use Atlas continuous backups (paid tiers) or periodic
+  `mongodump`/Atlas export.
+
+## Auditing
+
+Each memory carries `agent` (which tool wrote it), `source`, and timestamps —
+use these to trace provenance. There is no built-in audit log of reads/writes;
+add one at the application layer if required.
+
+## Threat model summary
+
+- **Credential theft from disk:** mitigated by 0600 perms; raise by using an
+  encrypted home / secrets manager.
+- **Credential leak via process list:** avoid by preferring the config file
+  over env vars on shared machines.
+- **Unintended public exposure:** mitigated by private-bucket default; do not
+  set `R2_PUBLIC_BASE` casually.
+- **Cross-tenant leakage:** not solved by `scope`; use separate backends per
+  tenant.
+- **Injection via stored content:** content is rendered as data (markdown), not
+  executed. Downstream consumers should still sanitise before rendering in HTML.

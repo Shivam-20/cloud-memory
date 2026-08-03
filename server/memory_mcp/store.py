@@ -1,0 +1,522 @@
+"""Core memory store: MongoDB Atlas index + Cloudflare R2 content.
+
+This is the single place where Mongo and R2 are coordinated. The MCP
+server and the CLI both go through `MemoryStore`, so the consistency
+rules are defined once:
+
+    store/update:  write R2 FIRST, then Mongo index.
+                   → if R2 fails, nothing is indexed (no orphan index).
+                   → if Mongo fails after R2, an orphan .md may exist; a
+                     best-effort cleanup attempt removes it.
+
+    delete:        delete Mongo FIRST, then R2.
+                   → if Mongo fails, nothing is deleted (content is safe).
+                   → if R2 fails after Mongo, an orphan .md may remain;
+                     cleanup is best-effort and never raises.
+
+All public methods return plain dicts (via schema.public_view) so they're
+JSON-safe for both the MCP server and the typer CLI.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+import pymongo
+from pymongo import ASCENDING, MongoClient, TEXT
+from pymongo.errors import ConfigurationError, OperationFailure, ServerSelectionTimeoutError
+
+from . import schema
+from .config import Config
+from .r2 import R2Client, R2Error
+
+log = logging.getLogger(__name__)
+
+
+class StoreError(Exception):
+    """Raised for store-level failures (DB unreachable, etc.)."""
+
+
+class NotFound(Exception):
+    """Raised when a memory id does not exist."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _new_id() -> str:
+    # Short, URL-safe, sortable-ish. Use uuid4 hex for uniqueness.
+    return uuid.uuid4().hex
+
+
+class MongoDiagnosis:
+    """Structured result of diagnose_mongo()."""
+    def __init__(self, status: str, hint: str = "", *, uri_host: str = ""):
+        self.status = status  # ok | auth | network | config | error
+        self.hint = hint
+        self.uri_host = uri_host
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+    def message(self) -> str:
+        host = f" @ {self.uri_host}" if self.uri_host else ""
+        if self.ok:
+            return f"✓ MongoDB reachable{host}"
+        prefix = {"auth": "✗ MongoDB authentication/authorization failed",
+                  "network": "✗ MongoDB unreachable (network/IP)",
+                  "config": "✗ MongoDB configuration invalid",
+                  "error": "✗ MongoDB error"}.get(self.status, "✗ MongoDB")
+        return f"{prefix}{host}"
+
+
+def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
+    """Connect + ping, returning a structured diagnosis with actionable hints.
+
+    Distinguishes the common Atlas failure modes so the setup UI can tell the
+    user exactly what to fix.
+    """
+    if not cfg.is_mongo_configured():
+        return MongoDiagnosis("config", "MONGODB_URI is not set.")
+
+    host = _mongo_host(cfg.mongodb_uri)
+    d = MongoDiagnosis("error", uri_host=host)
+    try:
+        client = MongoClient(cfg.mongodb_uri, serverSelectionTimeoutMS=8000)
+        client.admin.command("ping")
+        d.status = "ok"
+        d.hint = ""
+        try:
+            client.close()
+        except Exception:
+            pass
+        return d
+    except OperationFailure as exc:
+        # Auth errors: code 18 = auth failed; various codes for authz.
+        code = getattr(exc, "code", None) or ""
+        msg = str(exc)
+        if code in (13, 18, 334, 18) or "auth" in msg.lower() or "not authorized" in msg.lower():
+            d.status = "auth"
+            d.hint = (
+                "Authentication failed. Check the username/password in MONGODB_URI.\n"
+                "  • Atlas → Database Access → confirm the user exists and the password matches.\n"
+                "  • The password in the URI must be URL-encoded (e.g. '@' → '%40', '/' → '%2F').\n"
+                f"  • Server said (code {code}): {msg}"
+            )
+        else:
+            d.status = "error"
+            d.hint = f"MongoDB rejected the operation (code {code}): {msg}"
+        return d
+    except pymongo.errors.ServerSelectionTimeoutError as exc:
+        d.status = "network"
+        d.hint = (
+            f"Could not reach MongoDB within 8s: {exc}\n"
+            "Most common causes:\n"
+            "  • Your IP is not in the Atlas allowlist. Atlas → Network Access → add your current IP "
+            "(or 0.0.0.0/0 for testing).\n"
+            "  • Wrong cluster host in the URI — re-copy it from Atlas → Connect → Drivers.\n"
+            "  • A firewall/proxy is blocking outbound port 27017 (or :443 for mongodb+srv)."
+        )
+        return d
+    except (ConfigurationError, ValueError) as exc:
+        d.status = "config"
+        d.hint = f"The MONGODB_URI is malformed: {exc}"
+        return d
+    except Exception as exc:  # noqa: BLE001
+        d.status = "error"
+        d.hint = f"Unexpected error: {type(exc).__name__}: {exc}"
+        return d
+
+
+def _mongo_host(uri: str) -> str:
+    """Best-effort extraction of the host portion of a Mongo URI for display."""
+    try:
+        no_creds = uri.split("@", 1)[-1]
+        return no_creds.split("/", 1)[0] or ""
+    except Exception:
+        return ""
+
+
+class MemoryStore:
+    """Coordinates Mongo index + R2 content for the memory skill."""
+
+    def __init__(self, cfg: Config, *, mongo_client: Optional[MongoClient] = None):
+        if not cfg.is_complete():
+            raise StoreError("Configuration incomplete: " + ", ".join(cfg.missing()))
+        self._cfg = cfg
+        # R2 client (lazy boto3 session).
+        self._r2 = R2Client(cfg)
+        # Mongo — allow injecting a mock client for tests.
+        self._client = mongo_client or MongoClient(cfg.mongodb_uri)
+        self._db = self._client[cfg.mongodb_db]
+        self._coll = self._db[cfg.memory_collection]
+        self._indexes_ready = False
+
+    # ── Indexes ──────────────────────────────────────────────────────
+    def ensure_indexes(self) -> None:
+        """Create Mongo indexes if missing. Idempotent."""
+        if self._indexes_ready:
+            return
+        coll = self._coll
+        # Text index across the searchable fields (weights favour content).
+        try:
+            coll.create_index(
+                [("content", TEXT), ("tags", TEXT), ("title", TEXT)],
+                name="text_content_tags",
+                weights={"content": 3, "tags": 2, "title": 2},
+                default_language="english",
+            )
+        except OperationFailure as exc:
+            # "already exists" with a different spec is the common case on
+            # re-runs; tolerate it.
+            if "already exists with different options" not in str(exc):
+                raise
+        coll.create_index(
+            [("scope", ASCENDING), ("project", ASCENDING), ("type", ASCENDING)],
+            name="scope_project_type",
+        )
+        coll.create_index([("tags", ASCENDING)], name="tags")
+        coll.create_index([("r2_key", ASCENDING)], name="r2_key_unique", unique=True)
+        coll.create_index(
+            [("expires_at", ASCENDING)], name="expires_ttl", expireAfterSeconds=0
+        )
+        self._indexes_ready = True
+
+    # ── Store ────────────────────────────────────────────────────────
+    def store(
+        self,
+        *,
+        content: str,
+        title: Optional[str] = None,
+        type: str = schema.DEFAULT_TYPE,
+        tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        agent: Optional[str] = None,
+        source: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        expires_at: Optional[datetime] = None,
+        memory_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a new memory: write .md to R2, then index in Mongo."""
+        self.ensure_indexes()
+        content = (content or "").strip()
+        if not content:
+            raise StoreError("content is required")
+        if not title:
+            title = content.splitlines()[0][:80] if content else None
+
+        mid = memory_id or _new_id()
+        key = schema.r2_key_for(mid)
+        now = _now()
+        scope = scope or self._cfg.default_scope or schema.DEFAULT_SCOPE
+
+        meta = {
+            "id": mid,
+            "type": type if schema.is_valid_type(type) else schema.DEFAULT_TYPE,
+            "tags": list(tags or []),
+            "scope": scope if schema.is_valid_scope(scope) else schema.DEFAULT_SCOPE,
+            "project": project,
+            "agent": agent,
+            "source": source,
+            "created_at": now,
+            "updated_at": now,
+            "expires_at": expires_at,
+        }
+        md = schema.render_markdown(meta, content)
+
+        # 1. R2 first.
+        try:
+            etag, size = self._r2.put_md(key, md)
+        except R2Error:
+            log.exception("store: R2 write failed for %s", key)
+            raise
+
+        # 2. Mongo index.
+        doc = schema.build_index_doc(
+            memory_id=mid,
+            content=content,
+            title=title,
+            type_=meta["type"],
+            tags=meta["tags"],
+            scope=meta["scope"],
+            project=project,
+            agent=agent,
+            source=source,
+            metadata=metadata or {},
+            r2_etag=etag,
+            bytes_=size,
+            created_at=now,
+            updated_at=now,
+            expires_at=expires_at,
+        )
+        try:
+            self._coll.insert_one(doc)
+        except Exception:
+            # Mongo failed after R2 wrote — clean up the orphan object.
+            log.exception("store: Mongo insert failed for %s; cleaning R2", mid)
+            try:
+                self._r2.delete(key)
+            except Exception:
+                log.warning("store: could not clean orphan R2 object %s", key)
+            raise StoreError(f"Failed to index memory {mid}") from None
+        return schema.public_view(doc)
+
+    # ── Search ───────────────────────────────────────────────────────
+    def search(
+        self,
+        query: str,
+        *,
+        tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        type: Optional[str] = None,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Full-text search. Returns preview dicts (no full content fetch).
+
+        v1 uses Mongo $text. v2 will add vector hybrid ranking.
+        """
+        self.ensure_indexes()
+        q = (query or "").strip()
+        filt: Dict[str, Any] = {}
+        if q:
+            filt["$text"] = {"$search": q}
+        if tags:
+            filt["tags"] = {"$in": list(tags)}
+        if scope:
+            filt["scope"] = scope
+        if project:
+            filt["project"] = project
+        if type:
+            filt["type"] = type
+
+        # Keep `content` so we can build a snippet, then drop it from the view.
+        cursor = self._coll.find(filt, {"embedding": 0})
+        if q:
+            cursor = cursor.sort([("score", {"$meta": "textScore"})])
+        cursor = cursor.limit(max(1, min(limit, 200)))
+
+        results: List[Dict[str, Any]] = []
+        for doc in cursor:
+            view = schema.public_view(doc)  # already drops `embedding`
+            view.pop("content", None)       # drop full content; keep snippet
+            view["snippet"] = schema.snippet(
+                doc.get("content", ""), length=160
+            )
+            if q:
+                view["score"] = doc.get("score")
+            results.append(view)
+        return results
+
+    # ── Get / download ───────────────────────────────────────────────
+    def get(self, memory_id: str, *, include_content: bool = True) -> Dict[str, Any]:
+        """Return the index doc (metadata). Content is fetched from R2
+        only when include_content=True."""
+        doc = self._require(memory_id)
+        view = schema.public_view(doc)
+        if include_content:
+            try:
+                view["content"] = self._r2.get_md(doc["r2_key"])
+            except R2Error as exc:
+                raise StoreError(f"Content missing in R2 for {memory_id}: {exc}") from exc
+        return view
+
+    def download(
+        self, memory_id: str, *, url: bool = False
+    ) -> Dict[str, Any]:
+        """Fetch the .md from R2 (body) and/or a presigned URL."""
+        doc = self._require(memory_id)
+        out: Dict[str, Any] = {"id": str(doc["_id"]), "r2_key": doc["r2_key"]}
+        if url:
+            out["url"] = self._r2.presign(doc["r2_key"])
+            public = self._r2.public_url(doc["r2_key"])
+            if public:
+                out["public_url"] = public
+        else:
+            try:
+                out["markdown"] = self._r2.get_md(doc["r2_key"])
+            except R2Error as exc:
+                raise StoreError(f"Content missing in R2 for {memory_id}: {exc}") from exc
+        return out
+
+    # ── Update ───────────────────────────────────────────────────────
+    def update(
+        self,
+        memory_id: str,
+        *,
+        content: Optional[str] = None,
+        title: Optional[str] = None,
+        type: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        agent: Optional[str] = None,
+        source: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        expires_at: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Update an existing memory: rewrite R2 .md, then update Mongo."""
+        doc = self._require(memory_id)
+        now = _now()
+
+        new_content = content.strip() if content is not None else doc.get("content", "")
+        if not new_content:
+            raise StoreError("content cannot be empty")
+        new_title = title if title is not None else doc.get("title")
+        if not new_title and new_content:
+            new_title = new_content.splitlines()[0][:80]
+
+        meta = {
+            "id": memory_id,
+            "type": type if (type and schema.is_valid_type(type)) else doc.get("type", schema.DEFAULT_TYPE),
+            "tags": list(tags) if tags is not None else doc.get("tags", []),
+            "scope": scope if (scope and schema.is_valid_scope(scope)) else doc.get("scope", schema.DEFAULT_SCOPE),
+            "project": project if project is not None else doc.get("project"),
+            "agent": agent if agent is not None else doc.get("agent"),
+            "source": source if source is not None else doc.get("source"),
+            "created_at": doc.get("created_at", now),
+            "updated_at": now,
+            "expires_at": expires_at if expires_at is not None else doc.get("expires_at"),
+        }
+        md = schema.render_markdown(meta, new_content)
+
+        # 1. R2 first.
+        etag, size = self._r2.put_md(doc["r2_key"], md)
+
+        # 2. Mongo.
+        update_set: Dict[str, Any] = {
+            "content": new_content,
+            "title": new_title,
+            "type": meta["type"],
+            "tags": meta["tags"],
+            "scope": meta["scope"],
+            "updated_at": now,
+            "r2_etag": etag,
+            "bytes": size,
+        }
+        if project is not None:
+            update_set["project"] = project
+        if agent is not None:
+            update_set["agent"] = agent
+        if source is not None:
+            update_set["source"] = source
+        if expires_at is not None:
+            update_set["expires_at"] = expires_at
+        if metadata is not None:
+            update_set["metadata"] = dict(metadata)
+
+        try:
+            updated = self._coll.find_one_and_update(
+                {"_id": memory_id},
+                {"$set": update_set},
+                return_document=pymongo.ReturnDocument.AFTER,
+            )
+        except Exception:
+            log.exception("update: Mongo update failed for %s", memory_id)
+            raise StoreError(f"Failed to update index for {memory_id}") from None
+        if updated is None:
+            # Vanished between _require and now — extremely unlikely.
+            raise NotFound(memory_id)
+        return schema.public_view(updated)
+
+    # ── Delete ───────────────────────────────────────────────────────
+    def delete(self, memory_id: str) -> Dict[str, Any]:
+        """Delete Mongo index FIRST, then R2 content."""
+        doc = self._require(memory_id)
+        key = doc["r2_key"]
+        try:
+            self._coll.delete_one({"_id": memory_id})
+        except Exception:
+            log.exception("delete: Mongo delete failed for %s", memory_id)
+            raise StoreError(f"Failed to delete index for {memory_id}") from None
+        # Best-effort R2 cleanup; never raise.
+        try:
+            self._r2.delete(key)
+        except Exception:
+            log.warning("delete: R2 cleanup failed for %s", key)
+        return {"id": memory_id, "deleted": True}
+
+    # ── List / stats ─────────────────────────────────────────────────
+    def list(
+        self,
+        *,
+        tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        type: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Filtered listing (no full-text). Returns previews."""
+        self.ensure_indexes()
+        filt: Dict[str, Any] = {}
+        if tags:
+            filt["tags"] = {"$in": list(tags)}
+        if scope:
+            filt["scope"] = scope
+        if project:
+            filt["project"] = project
+        if type:
+            filt["type"] = type
+        cursor = (
+            self._coll.find(filt, {"embedding": 0})
+            .sort("created_at", -1)
+            .limit(max(1, min(limit, 500)))
+        )
+        out: List[Dict[str, Any]] = []
+        for doc in cursor:
+            view = schema.public_view(doc)
+            view.pop("content", None)
+            view["snippet"] = schema.snippet(doc.get("content", ""), 120)
+            out.append(view)
+        return out
+
+    def stats(self) -> Dict[str, Any]:
+        """Aggregate counts by type / scope / project."""
+        self.ensure_indexes()
+        total = self._coll.count_documents({})
+        by_type = _group_counts(self._coll, "$type")
+        by_scope = _group_counts(self._coll, "$scope")
+        by_project = _group_counts(self._coll, "$project")
+        return {
+            "total": total,
+            "by_type": by_type,
+            "by_scope": by_scope,
+            "by_project": by_project,
+            "collection": self._cfg.memory_collection,
+            "database": self._cfg.mongodb_db,
+        }
+
+    # ── Health ───────────────────────────────────────────────────────
+    def ping(self) -> bool:
+        """Lightweight Mongo connectivity check."""
+        try:
+            self._client.admin.command("ping")
+            return True
+        except Exception:
+            return False
+
+    # ── Internals ────────────────────────────────────────────────────
+    def _require(self, memory_id: str) -> Dict[str, Any]:
+        doc = self._coll.find_one({"_id": memory_id})
+        if doc is None:
+            raise NotFound(memory_id)
+        return doc
+
+
+def _group_counts(coll, key_expr: str) -> Dict[str, int]:
+    """Run an $group aggregate; return {value: count}."""
+    try:
+        cursor = coll.aggregate(
+            [
+                {"$group": {"_id": key_expr, "n": {"$sum": 1}}},
+            ]
+        )
+        return {(str(g["_id"]) if g["_id"] is not None else "null"): g["n"] for g in cursor}
+    except Exception:
+        return {}

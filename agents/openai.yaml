@@ -1,0 +1,29 @@
+# agents/openai.yaml — agent UI metadata + MCP dependency declaration for the
+# `memory` skill. When this skill runs as an agent (e.g. in Codex/ChatGPT),
+# this file declares the MCP server it depends on and how to present it.
+
+interface:
+  display_name: "Memory"
+  short_description: "Global, searchable memory across all LLMs"
+  icon_small: ""
+  icon_large: ""
+  default_prompt: >-
+    Use the memory tools to store and recall persistent information. Search
+    before asking the user to repeat themselves; store decisions, facts, and
+    preferences so future sessions (and other tools) can find them.
+
+# The memory MCP server is a local stdio process (the Python package this
+# skill ships). Agents that support bundled MCP declarations can spin it up
+# directly; otherwise the user registers it via their tool's config — see
+# references/mcp-registration.md.
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "memory"
+      description: "Memory MCP server (MongoDB Atlas index + Cloudflare R2 content)"
+      transport: "stdio"
+      command: "python"
+      args: ["-m", "memory_mcp.server"]
+      # Required environment (provided by ~/.config/memory/config.toml at
+      # runtime; agents may instead inject these from a secret store):
+      #   MONGODB_URI, R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
