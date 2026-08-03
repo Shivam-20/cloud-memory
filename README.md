@@ -1,127 +1,302 @@
 # memory
 
-A cross-LLM **global memory** skill. Every LLM tool — ZCode, Claude Code, Codex, Copilot CLI, Cline, Roo, Kilocode, Continue, Antigravity, Opencode — stores and recalls memory in **one shared, searchable store**, accessible from anywhere.
+**One shared memory for every AI coding agent.**
 
-## How it works
+Store decisions, facts, preferences, and notes once — recall them from Claude Code, Codex, Copilot CLI, Cline, Roo, Kilocode, Continue, Opencode, Antigravity, ZCode, or the CLI. Each memory is a portable Markdown file in **Cloudflare R2**, indexed for full-text search in **MongoDB Atlas**.
 
-Two backing stores, cleanly separated:
+```bash
+memory store --type decision --tag auth \
+  --title "Use JWT for stateless auth" \
+  --content "RS256. Access 15m, refresh 30d. Rejected opaque sessions."
+
+memory search "authentication strategy"
+```
+
+---
+
+## Why this exists
+
+Agent context is ephemeral. Decisions made in Claude disappear when you open Codex. Project conventions get re-explained every session.
+
+`memory` gives you a **durable, searchable knowledge base** that every tool can read and write — same store, same IDs, same search.
+
+| Without memory | With memory |
+|---|---|
+| Re-explain decisions every session | Search “auth strategy” → full decision + rationale |
+| Knowledge locked in one tool’s chat | Claude stores → Codex recalls |
+| Copy-paste notes into random files | One `.md` per memory, downloadable, shareable |
+
+---
+
+## Features
+
+- **Cross-tool** — MCP server + CLI; works with major agent CLIs and IDE assistants
+- **Portable content** — every memory is a real `.md` file (YAML frontmatter + body) in R2
+- **Fast search** — MongoDB `$text` with filters (type, tags, scope, project)
+- **One-time setup** — `memory setup` wizard tests Atlas + R2 and writes a secure config
+- **Private by default** — R2 bucket stays private; downloads use presigned URLs
+- **Installer** — `./restore.sh` installs skill files and registers MCP across detected tools
+- **v2-ready** — `embedding` field reserved for hybrid vector + text search (no migration)
+
+---
+
+## Architecture
+
+Two stores, clean separation of concerns:
 
 | Store | Role | Why |
 |---|---|---|
-| **Cloudflare R2** | **Content store** — every memory is a `.md` file at `memories/{id}.md` | Source of truth; portable, downloadable, shareable |
-| **MongoDB Atlas** | **Search index** — one Mongo doc per memory with full-text + metadata + `r2_key` pointer | Fast search; snippets in results; full content fetched from R2 on demand |
-
-A small **Python MCP server + CLI** (one shared core) are thin clients each tool spawns locally. Because every client talks to the same Atlas DB + the same R2 bucket, memory is **global and consistent everywhere**.
+| **Cloudflare R2** | Content — `memories/{id}.md` | Source of truth; portable, downloadable |
+| **MongoDB Atlas** | Search index — metadata + full-text + `r2_key` | Fast search; snippets without fetching full files |
 
 ```
-        ┌───────────────────────────────────────────────────────┐
-        │  Any LLM tool (Claude / Codex / ZCode / Cline / ...)   │
-        └───────────────┬───────────────────────┬───────────────┘
-                        │ MCP (live)            │ CLI (manual)
-                        ▼                       ▼
-                 ┌─────────────────────────────────────┐
-                 │   memory MCP server + CLI (Python)   │
-                 │            shared core                │
-                 └──────────┬──────────────────┬────────┘
-                            │                  │
-                            ▼                  ▼
-                ┌───────────────────┐  ┌───────────────────┐
-                │   MongoDB Atlas    │  │  Cloudflare R2    │
-                │ search index       │  │ content (.md)     │
-                └───────────────────┘  └───────────────────┘
+   Claude · Codex · Copilot · Cline · Roo · Continue · CLI · …
+              │ MCP (stdio)              │ CLI
+              └────────────┬─────────────┘
+                           ▼
+              ┌────────────────────────┐
+              │  memory-mcp (Python)   │
+              │  shared core           │
+              └───────────┬────────────┘
+                    ┌─────┴─────┐
+                    ▼           ▼
+              MongoDB Atlas   Cloudflare R2
+              (search index)  (.md content)
 ```
 
-## Quickstart
+**Write order:** R2 first, then Mongo (no orphan index if R2 fails).  
+**Delete order:** Mongo first, then R2 (content preserved if index delete fails).
+
+---
+
+## Requirements
+
+- **Python 3.9+**
+- **MongoDB Atlas** cluster (free M0 is fine) — [create one](https://www.mongodb.com/atlas)
+- **Cloudflare R2** — account ID + API token (Object Read & Write)
+
+Detailed provisioning: [`references/setup.md`](references/setup.md)
+
+---
+
+## Install
 
 ```bash
-# 1. Install the Python package (server + CLI share one core)
-cd memory/server
-pip install -e .
+# 1. Clone
+git clone https://github.com/Shivam-20/memory.git
+cd memory
 
-# 2. Provision credentials (interactive wizard; tests both connections)
+# 2. Install server + CLI
+cd server && pip install -e . && cd ..
+
+# 3. Configure credentials (interactive; tests both connections)
 memory setup
+# optional GUI: memory setup --gui
 
-# 3. Store and search memory
-memory store --type decision --tag auth --tag backend \
-  --title "Use JWT for stateless auth" \
-  --content "Decided on JWT (RS256). Access 15m, refresh 30d. ..."
-memory search "authentication strategy"
-memory download <id>            # fetch the .md from R2
+# 4. Verify
+memory setup --check
+memory config show    # secrets masked
+```
 
-# 4. Register the MCP server in your LLM tool(s) — see references/mcp-registration.md
-#    or run the installer:
+Config is saved to `~/.config/memory/config.toml` (mode `0600`).  
+Env vars always override the file — see [`.env.example`](.env.example).
+
+### Wire into your agents
+
+```bash
+# Install skill files + register MCP for tools found on this machine
 ./restore.sh --global-only
+
+# Or register manually (Claude Code example)
+claude mcp add memory -- python -m memory_mcp.server
 ```
 
-## What lives where
+Full per-tool guide: [`references/mcp-registration.md`](references/mcp-registration.md)
 
+---
+
+## Quick start
+
+```bash
+# Store
+memory store \
+  --type decision \
+  --tag auth --tag backend \
+  --title "Use JWT for stateless auth" \
+  --content "Decided on JWT (RS256). Access 15m, refresh 30d. \
+Rotation every 90d. Rejected opaque session IDs (stateful)." \
+  --scope project --project myapp --agent claude
+
+# Search (previews + snippets)
+memory search "authentication strategy"
+memory search "" --tag auth --scope project
+
+# Full content / download
+memory get <id>
+memory download <id> --out decision.md
+memory download <id> --url          # presigned URL (default TTL 1h)
+
+# Browse & maintain
+memory list --type decision --limit 20
+memory update <id> --tag security
+memory delete <id>
+memory stats
 ```
-memory/
-├── SKILL.md                 # canonical skill doc (ZCode-native; primary trigger doc)
-├── agents/openai.yaml       # agent UI metadata + MCP dependency declaration
-├── restore.sh               # installer: global skill per tool + MCP registration
-├── server/                  # Python: MCP server + CLI + shared core
-│   ├── memory_mcp/
-│   │   ├── config.py        #   credential resolution (env → config.toml → defaults)
-│   │   ├── schema.py        #   doc schema, enums, index DDL, R2 key scheme, frontmatter
-│   │   ├── r2.py            #   R2/S3 client (boto3): put/get/delete/presign/head
-│   │   ├── store.py         #   CORE: Mongo index + R2 content CRUD + search
-│   │   ├── setup_wizard.py  #   interactive `memory setup` + connection tests
-│   │   ├── server.py        #   FastMCP server (8 tools)
-│   │   ├── cli.py           #   typer CLI (setup + 8 memory commands)
-│   │   └── __main__.py
-│   └── tests/
-├── scripts/memory.py        # thin shim → `python -m memory_mcp.cli`
-├── references/              # progressive-disclosure detail (read on demand)
-│   ├── setup.md             #   Atlas + R2 provisioning, `memory setup` walkthrough
-│   ├── r2.md                #   bucket, API token, endpoint, presigned URLs
-│   ├── tools.md             #   full MCP tool catalog w/ args + examples
-│   ├── cli.md               #   CLI command reference
-│   ├── schema.md            #   v1 schema + indexes + v2 vector roadmap
-│   ├── mcp-registration.md  #   register the server in each LLM tool
-│   └── security.md          #   config.toml perms, secrets, bucket ACL, scope rules
-└── <per-LLM dirs>           # claude/ codex/ copilot/ kilocode/ cline/ roo/ continue/ antigravity/ opencode/
-```
 
-## Memory model (v1)
+---
 
-Every memory is one `.md` file in R2, indexed by one Mongo doc:
+## CLI & MCP tools
 
-**Mongo index doc** (searchable):
-```python
-{
-  "_id": ObjectId,
-  "r2_key": "memories/{_id}.md",   # pointer to R2 object
-  "content": "...",                # searchable body (Mongo $text)
-  "title": "...", "type": "decision", "tags": ["auth","backend"],
-  "scope": "project", "project": "myapp", "agent": "claude",
-  "source": None, "metadata": {},
-  "r2_etag": "...", "bytes": 1234,
-  "embedding": None,               # RESERVED for v2 vector search
-  "created_at": ..., "updated_at": ..., "expires_at": None,
-}
-```
-**R2 object** `memories/{id}.md` (canonical, downloadable):
+Both surfaces share the same core. CLI for humans; MCP for live agents.
+
+| MCP tool | CLI | Purpose |
+|---|---|---|
+| `memory_store` | `memory store` | Write `.md` to R2 + index in Mongo |
+| `memory_search` | `memory search` | Full-text + filters → previews |
+| `memory_get` | `memory get <id>` | Full content (fetch from R2) |
+| `memory_download` | `memory download <id>` | Raw `.md` or presigned URL |
+| `memory_update` | `memory update <id>` | Patch fields; rewrite R2 + Mongo |
+| `memory_delete` | `memory delete <id>` | Remove from both stores |
+| `memory_list` | `memory list` | Filtered browse (no full-text) |
+| `memory_stats` | `memory stats` | Counts by type / scope / project |
+
+CLI-only: `memory setup`, `memory config show`, `memory config path`.
+
+Full args: [`references/tools.md`](references/tools.md) · [`references/cli.md`](references/cli.md)
+
+---
+
+## Memory model
+
+**Types:** `note` · `fact` · `decision` · `task` · `preference` · `reference` · `code` · `conversation`  
+**Scopes:** `global` (default) · `project` · `agent` · `user`
+
+**R2 object** `memories/{id}.md`:
+
 ```markdown
 ---
-id: <_id>
+id: 66b1…
 type: decision
 tags: [auth, backend]
 scope: project
 project: myapp
 agent: claude
-created_at: 2026-08-04T...
+created_at: 2026-08-04T12:00:00Z
 ---
 # Use JWT for stateless auth
 
 Decided on JWT (RS256). Access 15m, refresh 30d. ...
 ```
 
+**Mongo index doc** (searchable): `content`, `title`, `type`, `tags`, `scope`, `project`, `agent`, `r2_key`, timestamps, reserved `embedding` for v2.
+
+Schema details: [`references/schema.md`](references/schema.md)
+
+### Good practice
+
+- **One memory = one idea** — split compound captures
+- Prefer **`global`** unless the memory is truly project- or agent-specific
+- Tag for recall (`auth`, `deploy`, `api-design`)
+- Set `--agent` so writes are traceable across tools
+
+---
+
+## Supported tools
+
+| Tool | Skill / instructions | MCP |
+|---|---|---|
+| Claude Code | `claude/` | `claude mcp add` / `restore.sh` |
+| Codex | `codex/` | config / `restore.sh` |
+| Copilot CLI | `copilot/` | `restore.sh` |
+| Cline | `cline/` | see mcp-registration |
+| Roo | `roo/` | see mcp-registration |
+| Kilocode | `kilocode/` | see mcp-registration |
+| Continue | `continue/` | config snippet |
+| Opencode | `opencode/` | see mcp-registration |
+| Antigravity | `antigravity/` | see mcp-registration |
+| ZCode / agents | `SKILL.md`, `agents/` | MCP dependency in yaml |
+
+---
+
+## Project layout
+
+```
+memory/
+├── SKILL.md                 # Canonical skill doc (triggers + workflow)
+├── agents/openai.yaml       # Agent UI metadata + MCP dependency
+├── restore.sh               # Global skill install + MCP registration
+├── .env.example             # Env-var template (no secrets)
+├── server/                  # Python package: MCP + CLI + core
+│   ├── memory_mcp/
+│   │   ├── store.py         # Mongo + R2 CRUD + search
+│   │   ├── server.py        # FastMCP (8 tools)
+│   │   ├── cli.py           # Typer CLI
+│   │   ├── setup_wizard.py  # Interactive / GUI setup
+│   │   ├── r2.py            # S3-compatible R2 client
+│   │   ├── schema.py        # Types, indexes, frontmatter
+│   │   └── config.py        # env → config.toml resolution
+│   ├── tests/
+│   └── pyproject.toml
+├── scripts/
+│   ├── memory.py            # Thin shim → python -m memory_mcp.cli
+│   └── memctl.sh
+├── references/              # Deep docs (read on demand)
+└── <per-tool dirs>/         # claude, codex, copilot, …
+```
+
+---
+
+## Configuration & security
+
+| Source | Priority |
+|---|---|
+| Environment variables (`MONGODB_*`, `R2_*`) | Highest — override file |
+| `~/.config/memory/config.toml` | Written by `memory setup` |
+| Built-in defaults | DB/collection/bucket names |
+
+- Config file is `chmod 0600`; never commit secrets
+- R2 is **private** by default; use `memory download --url` for temporary access
+- Set `R2_PUBLIC_BASE` only if you intentionally expose a public/custom domain
+- `memory config show` masks credentials
+
+More: [`references/security.md`](references/security.md)
+
+---
+
+## Documentation
+
+| Doc | Contents |
+|---|---|
+| [`references/setup.md`](references/setup.md) | Atlas + R2 provisioning, wizard walkthrough |
+| [`references/r2.md`](references/r2.md) | Bucket, tokens, endpoints, presigned URLs |
+| [`references/tools.md`](references/tools.md) | Full MCP tool catalog |
+| [`references/cli.md`](references/cli.md) | CLI reference |
+| [`references/schema.md`](references/schema.md) | v1 schema + v2 vector roadmap |
+| [`references/mcp-registration.md`](references/mcp-registration.md) | Per-tool MCP wiring |
+| [`references/security.md`](references/security.md) | Secrets, ACLs, scope rules |
+| [`server/README.md`](server/README.md) | Package-level install notes |
+
+---
+
 ## Roadmap
 
-- **v1 (this build):** document store + full-text/tag/scope search; R2 content; CLI + MCP server; interactive setup wizard; per-LLM instruction files.
-- **v2 (designed-in):** embeddings via hosted API (OpenAI/Voyage/Cohere) on `store`; Atlas `$vectorSearch`; hybrid search. The `embedding` field is already reserved — no migration needed.
+| Version | Status | Scope |
+|---|---|---|
+| **v1** (current) | ✅ | R2 content + Mongo full-text/tag/scope search; CLI + MCP; setup wizard; multi-tool install |
+| **v2** (planned) | 🔲 | Embeddings on store; Atlas `$vectorSearch`; hybrid search. `embedding` already reserved — no schema migration |
+
+---
+
+## Development
+
+```bash
+cd server
+pip install -e ".[test]"
+pytest
+```
+
+---
 
 ## License
 
-MIT
+[MIT](LICENSE) — free to use, modify, and distribute.
