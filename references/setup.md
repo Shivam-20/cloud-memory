@@ -70,6 +70,21 @@ The wizard **live-tests both connections** before saving. If the R2 bucket is
 missing it offers to create it. On success it writes
 `~/.config/memory/config.toml` with mode 0600.
 
+The desktop GUI (`memory setup --gui`) has three tabs:
+
+- **Credentials** — the field form with per-field validation and error highlight,
+  per-row copy + show/hide for secrets, a live backend-completeness footer,
+  auto-derived R2 endpoint preview, and a progress bar across `Test MongoDB / R2 / All`.
+  `Enter` saves, `Ctrl+Enter` saves & tests.
+- **Config** — masked view of the resolved config with buttons to copy the path,
+  open the file/folder, or refresh.
+- **Memories** — browse/search (debounced), filter by type/scope, preview the
+  markdown body, copy id/content, and delete with confirmation.
+
+GUI preferences (theme + window size) persist in `~/.config/memory/gui.json`
+(next to config.toml, honouring `MEMORY_CONFIG_DIR`). A dark-mode toggle lives in
+the window header.
+
 ### Verify
 
 ```bash
