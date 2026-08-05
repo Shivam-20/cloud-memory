@@ -91,7 +91,8 @@ cd server && pip install -e . && cd ..
 
 # 3. Configure credentials (interactive; tests both connections)
 memory setup
-# optional GUI: memory setup --gui
+# optional GUI (light/dark theme, per-field validation, memories browser):
+memory setup --gui
 
 # 4. Verify
 memory setup --check
@@ -104,7 +105,14 @@ Env vars always override the file — see [`.env.example`](.env.example).
 ### Wire into your agents
 
 ```bash
-# Install skill files + register MCP for tools found on this machine
+# 1. Install the skill into every detected tool's global skills dir
+#    (Claude Code, Codex, Copilot CLI, Opencode, Antigravity, ZCode,
+#    Cline, Roo, Kilocode, Continue). Idempotent; see `./install.sh --help`.
+./install.sh
+./install.sh --list      # show what maps where / which tools are detected
+./install.sh --force     # update already-installed copies
+
+# 2. Register the MCP server for tools found on this machine
 ./restore.sh --global-only
 
 # Or register manually (Claude Code example)

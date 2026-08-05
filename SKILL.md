@@ -164,7 +164,8 @@ claude mcp add memory -- python -m memory_mcp.server
 ```
 
 For Continue/Cline/Roo/Kilocode/etc., see `references/mcp-registration.md`.
-The bundled `restore.sh` can also wire this up for all detected tools.
+The bundled `install.sh` copies this skill into every detected tool's global
+skills dir; `restore.sh` also registers the MCP server.
 
 ## Reference map (read on demand)
 
