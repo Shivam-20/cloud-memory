@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
 
 from .config import Config, ConfigError
-from .store import MemoryStore, NotFound, StoreError
+from .store import MemoryStore
 
 log = logging.getLogger(__name__)
 
@@ -67,10 +67,19 @@ def create_server() -> FastMCP:
             metadata: Freeform key/value extras.
         Returns the created memory (JSON).
         """
-        return _json(_store_obj().store(
-            content=content, title=title, type=type, tags=tags, scope=scope,
-            project=project, agent=agent, source=source, metadata=metadata,
-        ))
+        return _json(
+            _store_obj().store(
+                content=content,
+                title=title,
+                type=type,
+                tags=tags,
+                scope=scope,
+                project=project,
+                agent=agent,
+                source=source,
+                metadata=metadata,
+            )
+        )
 
     # ── memory_search ────────────────────────────────────────────────
     @mcp.tool()
@@ -90,9 +99,11 @@ def create_server() -> FastMCP:
             scope / project / type: Optional filters.
             limit: Max results (1–200, default 20).
         """
-        return _json(_store_obj().search(
-            query, tags=tags, scope=scope, project=project, type=type, limit=limit
-        ))
+        return _json(
+            _store_obj().search(
+                query, tags=tags, scope=scope, project=project, type=type, limit=limit
+            )
+        )
 
     # ── memory_get ───────────────────────────────────────────────────
     @mcp.tool()
@@ -135,10 +146,20 @@ def create_server() -> FastMCP:
 
         Only provided fields are changed; omitted fields keep their current value.
         """
-        return _json(_store_obj().update(
-            memory_id, content=content, title=title, type=type, tags=tags,
-            scope=scope, project=project, agent=agent, source=source, metadata=metadata,
-        ))
+        return _json(
+            _store_obj().update(
+                memory_id,
+                content=content,
+                title=title,
+                type=type,
+                tags=tags,
+                scope=scope,
+                project=project,
+                agent=agent,
+                source=source,
+                metadata=metadata,
+            )
+        )
 
     # ── memory_delete ────────────────────────────────────────────────
     @mcp.tool()
@@ -161,9 +182,11 @@ def create_server() -> FastMCP:
             tags / scope / project / type: Optional filters.
             limit: Max results (1–500, default 50).
         """
-        return _json(_store_obj().list(
-            tags=tags, scope=scope, project=project, type=type, limit=limit
-        ))
+        return _json(
+            _store_obj().list(
+                tags=tags, scope=scope, project=project, type=type, limit=limit
+            )
+        )
 
     # ── memory_stats ─────────────────────────────────────────────────
     @mcp.tool()
@@ -196,6 +219,7 @@ def main() -> None:
     except RuntimeError as exc:
         # Config/availability error surfaced at startup.
         import sys
+
         print(f"memory-mcp: {exc}", file=sys.stderr)
         sys.exit(1)
 

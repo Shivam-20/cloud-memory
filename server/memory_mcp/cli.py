@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -46,20 +45,27 @@ console = Console()
 # ── setup ───────────────────────────────────────────────────────────────
 @app.command()
 def setup(
-    check: bool = typer.Option(False, "--check", help="Only test current config; no prompts."),
+    check: bool = typer.Option(
+        False, "--check", help="Only test current config; no prompts."
+    ),
     non_interactive: bool = typer.Option(
         False, "--non-interactive", help="Read env/flags only; for CI."
     ),
     force: bool = typer.Option(False, "--force", help="Overwrite existing config."),
     gui: bool = typer.Option(
-        False, "--gui", help="Open the desktop GUI for entering/testing credentials.",
+        False,
+        "--gui",
+        help="Open the desktop GUI for entering/testing credentials.",
     ),
 ) -> None:
     """Interactive credential wizard. Tests both connections, then saves."""
     if gui:
         from .setup_gui import main as gui_main
+
         raise typer.Exit(code=gui_main())
-    raise typer.Exit(code=run_setup(check_only=check, non_interactive=non_interactive, force=force))
+    raise typer.Exit(
+        code=run_setup(check_only=check, non_interactive=non_interactive, force=force)
+    )
 
 
 @config_app.command("show")
@@ -69,7 +75,7 @@ def config_show() -> None:
         cfg = Config.load(allow_partial=True)
     except ConfigError as exc:
         console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from exc
     show_config(cfg, console)
 
 
@@ -85,7 +91,7 @@ def _store() -> MemoryStore:
         return MemoryStore(Config.load())
     except ConfigError as exc:
         console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from exc
 
 
 def _run(fn, *args, **kwargs):
@@ -94,10 +100,21 @@ def _run(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except NotFound as exc:
         console.print(f"[red]Not found: {exc}[/red]")
-        raise typer.Exit(code=2)
+        raise typer.Exit(code=2) from exc
     except StoreError as exc:
         console.print(f"[red]Store error: {exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from exc
+
+
+def _parse_metadata(metadata_json: Optional[str]) -> Optional[dict]:
+    """Parse --metadata JSON string, with clean error handling."""
+    if not metadata_json:
+        return None
+    try:
+        return json.loads(metadata_json)
+    except json.JSONDecodeError as exc:
+        console.print(f"[red]Invalid JSON for --metadata: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
 
 
 # ── store ───────────────────────────────────────────────────────────────
@@ -105,9 +122,15 @@ def _run(fn, *args, **kwargs):
 def store(
     content: str = typer.Option(..., "--content", "-c", help="Memory body (markdown)."),
     title: Optional[str] = typer.Option(None, "--title", "-t"),
-    type: str = typer.Option("note", "--type", help="note|fact|decision|task|preference|reference|code|conversation"),
+    type: str = typer.Option(
+        "note",
+        "--type",
+        help="note|fact|decision|task|preference|reference|code|conversation",
+    ),
     tag: List[str] = typer.Option([], "--tag", help="Tag (repeatable)."),
-    scope: Optional[str] = typer.Option(None, "--scope", help="global|project|agent|user"),
+    scope: Optional[str] = typer.Option(
+        None, "--scope", help="global|project|agent|user"
+    ),
     project: Optional[str] = typer.Option(None, "--project"),
     agent: Optional[str] = typer.Option(None, "--agent"),
     source: Optional[str] = typer.Option(None, "--source"),
@@ -116,11 +139,18 @@ def store(
     ),
 ) -> None:
     """Store a new memory."""
-    metadata = json.loads(metadata_json) if metadata_json else None
-    result = _run(_store().store,
-        content=content, title=title, type=type, tags=tag or None,
-        scope=scope, project=project or _auto_project(),
-        agent=agent or _auto_agent(), source=source, metadata=metadata,
+    metadata = _parse_metadata(metadata_json)
+    result = _run(
+        _store().store,
+        content=content,
+        title=title,
+        type=type,
+        tags=tag or None,
+        scope=scope,
+        project=project or _auto_project(),
+        agent=agent or _auto_agent(),
+        source=source,
+        metadata=metadata,
     )
     _print_json(result)
 
@@ -134,11 +164,19 @@ def search(
     project: Optional[str] = typer.Option(None, "--project"),
     type: Optional[str] = typer.Option(None, "--type"),
     limit: int = typer.Option(20, "--limit"),
-    table: bool = typer.Option(True, "--table/--json", help="Pretty table vs raw JSON."),
+    table: bool = typer.Option(
+        True, "--table/--json", help="Pretty table vs raw JSON."
+    ),
 ) -> None:
     """Search memories by full text + filters."""
-    results = _run(_store().search,
-        query, tags=tag or None, scope=scope, project=project, type=type, limit=limit,
+    results = _run(
+        _store().search,
+        query,
+        tags=tag or None,
+        scope=scope,
+        project=project,
+        type=type,
+        limit=limit,
     )
     if table:
         _print_results_table(results)
@@ -150,7 +188,9 @@ def search(
 @app.command()
 def get(
     memory_id: str = typer.Argument(..., help="Memory id."),
-    metadata_only: bool = typer.Option(False, "--metadata-only", help="Skip R2 content fetch."),
+    metadata_only: bool = typer.Option(
+        False, "--metadata-only", help="Skip R2 content fetch."
+    ),
 ) -> None:
     """Get a memory (metadata + content from R2 by default)."""
     result = _run(_store().get, memory_id, include_content=not metadata_only)
@@ -161,7 +201,9 @@ def get(
 @app.command()
 def download(
     memory_id: str = typer.Argument(...),
-    url: bool = typer.Option(False, "--url", help="Return a presigned URL instead of the body."),
+    url: bool = typer.Option(
+        False, "--url", help="Return a presigned URL instead of the body."
+    ),
     out: Optional[Path] = typer.Option(
         None, "--out", "-o", help="Write .md to this file (default: stdout)."
     ),
@@ -194,10 +236,19 @@ def update(
     metadata_json: Optional[str] = typer.Option(None, "--metadata"),
 ) -> None:
     """Update an existing memory (only provided fields change)."""
-    metadata = json.loads(metadata_json) if metadata_json else None
-    result = _run(_store().update,
-        memory_id, content=content, title=title, type=type, tags=tag,
-        scope=scope, project=project, agent=agent, source=source, metadata=metadata,
+    metadata = _parse_metadata(metadata_json)
+    result = _run(
+        _store().update,
+        memory_id,
+        content=content,
+        title=title,
+        type=type,
+        tags=tag,
+        scope=scope,
+        project=project,
+        agent=agent,
+        source=source,
+        metadata=metadata,
     )
     _print_json(result)
 
@@ -227,8 +278,13 @@ def list_cmd(
     table: bool = typer.Option(True, "--table/--json"),
 ) -> None:
     """List memories by filter (newest first)."""
-    results = _run(_store().list,
-        tags=tag or None, scope=scope, project=project, type=type, limit=limit,
+    results = _run(
+        _store().list,
+        tags=tag or None,
+        scope=scope,
+        project=project,
+        type=type,
+        limit=limit,
     )
     if table:
         _print_results_table(results)
@@ -268,7 +324,9 @@ def _print_results_table(results: List[dict]) -> None:
             ", ".join(r.get("tags", []) or []),
         )
     console.print(t)
-    console.print(f"[dim]{len(results)} memor{'y' if len(results)==1 else 'ies'}.[/dim]")
+    console.print(
+        f"[dim]{len(results)} memor{'y' if len(results) == 1 else 'ies'}.[/dim]"
+    )
 
 
 # ── auto-detection helpers ──────────────────────────────────────────────
@@ -276,7 +334,7 @@ def _auto_project() -> Optional[str]:
     """Derive a project id from cwd basename if not specified."""
     try:
         return Path.cwd().name or None
-    except Exception:
+    except OSError:
         return None
 
 

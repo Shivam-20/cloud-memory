@@ -10,7 +10,7 @@ One `R2Client` per process. Credentials come from `Config`.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import boto3
@@ -36,9 +36,10 @@ class R2Error(Exception):
 @dataclass
 class R2Diagnosis:
     """Structured result of R2Client.diagnose()."""
+
     endpoint: str
     bucket: str
-    status: str = "unknown"   # ok | missing_bucket | auth | network | error | unknown
+    status: str = "unknown"  # ok | missing_bucket | auth | network | error | unknown
     hint: str = ""
 
     @property
@@ -47,8 +48,12 @@ class R2Diagnosis:
 
     def message(self) -> str:
         prefix = {
-            "ok": "✓", "missing_bucket": "✗", "auth": "✗",
-            "network": "✗", "error": "✗", "unknown": "?",
+            "ok": "✓",
+            "missing_bucket": "✗",
+            "auth": "✗",
+            "network": "✗",
+            "error": "✗",
+            "unknown": "?",
         }.get(self.status, "?")
         base = f"{prefix} R2 bucket '{self.bucket}' @ {self.endpoint}"
         if self.ok:
@@ -78,8 +83,14 @@ class R2Client:
 
     # ── Bucket ───────────────────────────────────────────────────────
     def bucket_exists(self) -> bool:
+        """Check bucket existence via ListObjectsV2 (not HeadBucket).
+
+        R2 API tokens scoped to Object Read & Write are denied HeadBucket
+        (which needs admin access), so we use ListObjectsV2 which only needs
+        Object Read — the same approach as diagnose().
+        """
         try:
-            self._s3.head_bucket(Bucket=self._bucket)
+            self._s3.list_objects_v2(Bucket=self._bucket, MaxKeys=0)
             return True
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "")
@@ -89,7 +100,7 @@ class R2Client:
         except BotoCoreError as exc:
             raise R2Error(f"Network error checking bucket: {exc}") from exc
 
-    def diagnose(self) -> "R2Diagnosis":
+    def diagnose(self) -> R2Diagnosis:
         """Run a richer connectivity check, returning a structured result.
 
         Uses ListObjectsV2 (not HeadBucket) because R2 API tokens with only
@@ -113,9 +124,14 @@ class R2Client:
             # R2/S3 signals a missing bucket via NoSuchBucket/404.
             if code in ("404", "NoSuchBucket", "NoSuchKey"):
                 d.status = "missing_bucket"
-                d.hint = (f"Bucket '{self._bucket}' does not exist. Create it in the "
-                          "Cloudflare R2 dashboard, or let setup create it.")
-            elif code in ("403", "Forbidden", "AccessDenied", "AllAccessDisabled") or http == 403:
+                d.hint = (
+                    f"Bucket '{self._bucket}' does not exist. Create it in the "
+                    "Cloudflare R2 dashboard, or let setup create it."
+                )
+            elif (
+                code in ("403", "Forbidden", "AccessDenied", "AllAccessDisabled")
+                or http == 403
+            ):
                 # Disambiguate: a 403 here (on ListObjects, not HeadBucket) really
                 # does mean the token can't read objects — a genuine auth/scope problem.
                 d.status = "auth"
@@ -125,8 +141,10 @@ class R2Client:
                 d.hint = f"R2 returned {code} {http}: {msg}"
         except BotoCoreError as exc:
             d.status = "network"
-            d.hint = (f"Could not reach R2 at {self._cfg.r2_resolved_endpoint}: {exc}. "
-                      "Check R2_ACCOUNT_ID / R2_ENDPOINT and your network.")
+            d.hint = (
+                f"Could not reach R2 at {self._cfg.r2_resolved_endpoint}: {exc}. "
+                "Check R2_ACCOUNT_ID / R2_ENDPOINT and your network."
+            )
         return d
 
     def _auth_hint(self, code: str = "", http="") -> str:

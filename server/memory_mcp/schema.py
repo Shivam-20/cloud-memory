@@ -18,14 +18,14 @@ from typing import Any, Dict, List, Optional
 # ── Enums ────────────────────────────────────────────────────────────────
 # Kept as plain tuples (not Enums) so they serialise trivially to Mongo / JSON.
 MEMORY_TYPES = (
-    "note",        # freeform capture
-    "fact",        # a discrete piece of knowledge
-    "decision",    # a choice + rationale
-    "task",        # something to do
+    "note",  # freeform capture
+    "fact",  # a discrete piece of knowledge
+    "decision",  # a choice + rationale
+    "task",  # something to do
     "preference",  # a durable user/project preference
-    "reference",   # a link / citation / pointer
-    "code",        # a code snippet or pattern
-    "conversation",# a chat excerpt / summary
+    "reference",  # a link / citation / pointer
+    "code",  # a code snippet or pattern
+    "conversation",  # a chat excerpt / summary
 )
 
 SCOPES = ("global", "project", "agent", "user")
@@ -58,6 +58,7 @@ def r2_key_for(memory_id: str) -> str:
 
 FRONTMATTER_KEYS = (
     "id",
+    "title",
     "type",
     "tags",
     "scope",
@@ -185,45 +186,9 @@ def build_index_doc(
 
 
 # ── Index DDL ────────────────────────────────────────────────────────────
-# Run by `setup_wizard` and lazily by the store on first use.
-
-def index_definitions() -> List[Dict[str, Any]]:
-    """Return a list of {name, keys, options} dicts for `ensure_indexes()`."""
-    return [
-        # Full-text search over content + tags.
-        {
-            "name": "text_content_tags",
-            "keys": [("_", "text")],  # placeholder; see note in store.ensure_indexes
-            "options": {
-                "name": "text_content_tags",
-                "weights": {"content": 3, "tags": 2, "title": 2},
-            },
-        },
-        # Common filter combination: scope + project + type.
-        {
-            "name": "scope_project_type",
-            "keys": [("scope", 1), ("project", 1), ("type", 1)],
-            "options": {"name": "scope_project_type"},
-        },
-        # Tag filter.
-        {
-            "name": "tags",
-            "keys": [("tags", 1)],
-            "options": {"name": "tags"},
-        },
-        # Pointer back to R2 object.
-        {
-            "name": "r2_key_unique",
-            "keys": [("r2_key", 1)],
-            "options": {"name": "r2_key_unique", "unique": True},
-        },
-        # TTL: documents with expires_at are auto-deleted by Mongo.
-        {
-            "name": "expires_ttl",
-            "keys": [("expires_at", 1)],
-            "options": {"name": "expires_ttl", "expireAfterSeconds": 0},
-        },
-    ]
+# Index definitions live inline in MemoryStore.ensure_indexes() (store.py)
+# rather than as a separate data structure, so the exact create_index()
+# calls and their parameters stay visible at the point of use.
 
 
 def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:

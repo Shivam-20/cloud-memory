@@ -13,7 +13,7 @@ Modes:
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Optional, Tuple
+from typing import Optional
 
 from rich.console import Console
 from rich.panel import Panel
@@ -21,7 +21,6 @@ from rich.prompt import Confirm, Prompt
 
 from .config import Config, config_path, mask_secrets
 from .r2 import R2Client, R2Error
-from .store import MemoryStore, StoreError
 
 console = Console()
 
@@ -121,8 +120,11 @@ def _run_checks(cfg: Config, c: Console) -> int:
     ok &= _check_mongo(cfg, c)
     ok &= _check_r2(cfg, c)
     c.print()
-    c.print("[bold green]All checks passed.[/bold green]" if ok else
-            "[bold red]One or more checks failed.[/bold red]")
+    c.print(
+        "[bold green]All checks passed.[/bold green]"
+        if ok
+        else "[bold red]One or more checks failed.[/bold red]"
+    )
     return 0 if ok else 1
 
 
@@ -132,6 +134,7 @@ def _check_mongo(cfg: Config, c: Console) -> bool:
         return False
     c.print("[cyan]Testing MongoDB connection…[/cyan]")
     from .store import diagnose_mongo
+
     d = diagnose_mongo(cfg)
     c.print(d.message())
     if not d.ok and d.hint:
@@ -157,7 +160,9 @@ def _check_r2(cfg: Config, c: Console) -> bool:
                 r2.create_bucket()
                 c.print(f"[green]✓ Created bucket '{cfg.r2_bucket}'[/green]")
                 return True
-            c.print("[yellow]Skipping R2 — store operations will fail until the bucket exists.[/yellow]")
+            c.print(
+                "[yellow]Skipping R2 — store operations will fail until the bucket exists.[/yellow]"
+            )
             return False
         # auth / network / error
         c.print(f"[red]{d.message()}[/red]")
@@ -171,9 +176,11 @@ def _check_r2(cfg: Config, c: Console) -> bool:
 
 
 def _save_and_check(cfg: Config, force: bool, c: Console) -> int:
-    # Connection tests before persisting.
-    if not _run_checks(cfg, c):
-        c.print("\n[yellow]Config not saved — fix the issues above and re-run.[/yellow]")
+    # Connection tests before persisting. _run_checks returns 0 on success.
+    if _run_checks(cfg, c) != 0:
+        c.print(
+            "\n[yellow]Config not saved — fix the issues above and re-run.[/yellow]"
+        )
         return 1
 
     path = config_path()
@@ -186,9 +193,9 @@ def _save_and_check(cfg: Config, force: bool, c: Console) -> int:
     c.print(f"\n[green]✓ Saved config to {written} (chmod 0600)[/green]")
     c.print("\nNext steps:")
     c.print("  • [bold]memory store --title ... --content ...[/bold]")
-    c.print("  • [bold]memory search \"query\"[/bold]")
+    c.print('  • [bold]memory search "query"[/bold]')
     c.print("  • Register the MCP server — see references/mcp-registration.md")
-    c.print(f"  • Review with [bold]memory config show[/bold] (secrets masked)")
+    c.print("  • Review with [bold]memory config show[/bold] (secrets masked)")
     return 0
 
 
@@ -211,9 +218,13 @@ def show_config(cfg: Config, c: Optional[Console] = None) -> None:
     c = c or console
     data = mask_secrets(cfg.as_dict())
     # Show the resolved endpoint too.
-    data["r2_resolved_endpoint"] = cfg.r2_resolved_endpoint or "(derived from account id)"
-    c.print(Panel.fit(
-        "\n".join(f"[bold]{k}[/bold]: {v}" for k, v in data.items()),
-        title=f"config — {config_path()}",
-        border_style="cyan",
-    ))
+    data["r2_resolved_endpoint"] = (
+        cfg.r2_resolved_endpoint or "(derived from account id)"
+    )
+    c.print(
+        Panel.fit(
+            "\n".join(f"[bold]{k}[/bold]: {v}" for k, v in data.items()),
+            title=f"config — {config_path()}",
+            border_style="cyan",
+        )
+    )

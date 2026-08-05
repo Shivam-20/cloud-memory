@@ -64,7 +64,7 @@ register_mcp_cli() {
   # $1 = cli name (claude|codex), $2.. = args
   local cli="$1"; shift
   if command -v "$cli" >/dev/null 2>&1; then
-    if "$cli" mcp list 2>/dev/null | grep -qi "^$SKILL_NAME\b\|memory_store"; then
+    if "$cli" mcp list 2>/dev/null | grep -qiE "^${SKILL_NAME}\b|memory_store"; then
       warn "$cli: memory MCP already registered"
     else
       if "$cli" mcp add "$@" >/dev/null 2>&1; then
@@ -83,7 +83,7 @@ if [[ "$DO_GLOBAL" -eq 1 ]]; then
   if [[ -d "$HOME/.claude" || -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
     install_file "$SCRIPT_DIR/claude/SKILL.md" \
       "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$SKILL_NAME" "SKILL.md"
-    register_mcp_cli claude claude mcp add "$SKILL_NAME" -- python -m memory_mcp.server
+    register_mcp_cli claude "$SKILL_NAME" -- python -m memory_mcp.server
   else
     info "Claude Code not detected (skipped)"
   fi
@@ -92,7 +92,7 @@ if [[ "$DO_GLOBAL" -eq 1 ]]; then
   if [[ -d "$HOME/.codex" ]]; then
     install_file "$SCRIPT_DIR/codex/AGENTS.md" "$HOME/.codex/skills/$SKILL_NAME" "AGENTS.md"
     if command -v codex >/dev/null 2>&1; then
-      register_mcp_cli codex codex mcp add "$SKILL_NAME" -- python -m memory_mcp.server
+      register_mcp_cli codex "$SKILL_NAME" -- python -m memory_mcp.server
     fi
   else
     info "Codex not detected (skipped)"

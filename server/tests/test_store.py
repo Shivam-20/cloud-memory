@@ -16,16 +16,20 @@ def test_store_and_get_roundtrip(store):
     assert created["type"] == "decision"
     assert created["tags"] == ["auth", "backend"]
     assert created["r2_key"].endswith(f"{mid}.md")
-    # R2 object exists.
-    assert mid + ".md" in fake_r2.get_md(created["r2_key"])
+    # R2 object exists at the canonical key.
+    assert created["r2_key"] in fake_r2.objects
 
     got = s.get(mid)
     assert "Decided on JWT" in got["content"]
+    # get() returns only the body, not the frontmatter.
+    assert "---" not in got["content"]
+    assert "type: decision" not in got["content"]
     # The .md in R2 carries the frontmatter.
     md = fake_r2.get_md(created["r2_key"])
     assert md.startswith("---\n")
     assert "type: decision" in md
     assert "tags: [auth, backend]" in md
+    assert "title: Auth decision" in md
 
 
 def test_store_requires_content(store):
@@ -71,6 +75,26 @@ def test_search_returns_previews_without_content(store):
     assert len(res) == 1
     assert "content" not in res[0]
     assert "snippet" in res[0]
+
+
+def test_search_with_query_includes_score_key(store):
+    """When searching with a non-empty query, results include a 'score' key.
+
+    In mongomock (test) mode the score is None (no $text support); in production
+    with real MongoDB it would be a non-zero float from the text index.
+    """
+    s, _ = store
+    s.store(content="Postgres is great", type="decision", tags=["db"])
+    res = s.search("postgres")
+    assert len(res) == 1
+    assert "score" in res[0]
+    # Mongomock fallback: score is None (no text index). Real MongoDB would
+    # project a non-zero float here.
+    assert res[0]["score"] is None
+
+    # Empty query (match-all) should NOT include score.
+    res = s.search("")
+    assert "score" not in res[0]
 
 
 def test_update_rewrites_r2_and_index(store):

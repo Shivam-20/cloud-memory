@@ -1,7 +1,7 @@
 # CLI reference
 
 The `memory` command mirrors the MCP tools for manual / scripted use. Output is
-a rich table by default for listings; pass `--json` (or `-o`) for raw JSON.
+a rich table by default for listings; pass `--json` (or `--no-table`) for raw JSON.
 Setup/config commands are CLI-only.
 
 ## Global

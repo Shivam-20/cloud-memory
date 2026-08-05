@@ -93,7 +93,9 @@ def test_mask_secrets_redacts():
     masked = mask_secrets(cfg.as_dict())
     assert "verylongsecretpass" not in masked["mongodb_uri"]
     assert masked["mongodb_uri"].endswith("chars)")
-    assert "*" in masked["r2_access_key_id"]
+    # The access key (10 chars) is masked with ellipsis; the raw value must not survive.
+    assert masked["r2_access_key_id"] != cfg.r2_access_key_id
+    assert "SHORT" not in masked["r2_access_key_id"]
     assert masked["r2_secret_access_key"] != cfg.r2_secret_access_key
 
 

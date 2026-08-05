@@ -62,9 +62,13 @@ class FakeR2:
         pass
 
     def put_md(self, key: str, body: str) -> tuple[str, int]:
+        import hashlib
         data = body.encode("utf-8")
         self.objects[key] = data
-        return f"etag-{len(data):08x}", len(data)
+        # Use a content-derived hash so distinct uploads get distinct etags
+        # (real R2/S3 uses an MD5-based etag; a length-only scheme collides).
+        digest = hashlib.md5(data).hexdigest()[:8]
+        return f"etag-{digest}", len(data)
 
     def get_md(self, key: str) -> str:
         if key not in self.objects:
@@ -76,10 +80,12 @@ class FakeR2:
         self.objects.pop(key, None)
 
     def head(self, key):
+        import hashlib
         if key not in self.objects:
             return None
         data = self.objects[key]
-        return {"etag": f"etag-{len(data):08x}", "bytes": len(data), "content_type": "text/markdown"}
+        digest = hashlib.md5(data).hexdigest()[:8]
+        return {"etag": f"etag-{digest}", "bytes": len(data), "content_type": "text/markdown"}
 
     def presign(self, key: str, expires_in=None) -> str:
         return f"https://r2.example/{key}?presigned"

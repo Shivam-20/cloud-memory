@@ -26,8 +26,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import pymongo
-from pymongo import ASCENDING, MongoClient, TEXT
-from pymongo.errors import ConfigurationError, OperationFailure, ServerSelectionTimeoutError
+from pymongo import ASCENDING, TEXT, MongoClient
+from pymongo.errors import (
+    ConfigurationError,
+    OperationFailure,
+)
 
 from . import schema
 from .config import Config
@@ -55,6 +58,7 @@ def _new_id() -> str:
 
 class MongoDiagnosis:
     """Structured result of diagnose_mongo()."""
+
     def __init__(self, status: str, hint: str = "", *, uri_host: str = ""):
         self.status = status  # ok | auth | network | config | error
         self.hint = hint
@@ -68,10 +72,12 @@ class MongoDiagnosis:
         host = f" @ {self.uri_host}" if self.uri_host else ""
         if self.ok:
             return f"✓ MongoDB reachable{host}"
-        prefix = {"auth": "✗ MongoDB authentication/authorization failed",
-                  "network": "✗ MongoDB unreachable (network/IP)",
-                  "config": "✗ MongoDB configuration invalid",
-                  "error": "✗ MongoDB error"}.get(self.status, "✗ MongoDB")
+        prefix = {
+            "auth": "✗ MongoDB authentication/authorization failed",
+            "network": "✗ MongoDB unreachable (network/IP)",
+            "config": "✗ MongoDB configuration invalid",
+            "error": "✗ MongoDB error",
+        }.get(self.status, "✗ MongoDB")
         return f"{prefix}{host}"
 
 
@@ -93,14 +99,18 @@ def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
         d.hint = ""
         try:
             client.close()
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 — best-effort cleanup, non-fatal
+            log.debug("diagnose_mongo: client.close() failed (non-fatal)")
         return d
     except OperationFailure as exc:
         # Auth errors: code 18 = auth failed; various codes for authz.
         code = getattr(exc, "code", None) or ""
         msg = str(exc)
-        if code in (13, 18, 334, 18) or "auth" in msg.lower() or "not authorized" in msg.lower():
+        if (
+            code in (13, 18, 334, 18)
+            or "auth" in msg.lower()
+            or "not authorized" in msg.lower()
+        ):
             d.status = "auth"
             d.hint = (
                 "Authentication failed. Check the username/password in MONGODB_URI.\n"
@@ -138,7 +148,7 @@ def _mongo_host(uri: str) -> str:
     try:
         no_creds = uri.split("@", 1)[-1]
         return no_creds.split("/", 1)[0] or ""
-    except Exception:
+    except Exception:  # noqa: BLE001 — best-effort string parse
         return ""
 
 
@@ -218,6 +228,7 @@ class MemoryStore:
 
         meta = {
             "id": mid,
+            "title": title,
             "type": type if schema.is_valid_type(type) else schema.DEFAULT_TYPE,
             "tags": list(tags or []),
             "scope": scope if schema.is_valid_scope(scope) else schema.DEFAULT_SCOPE,
@@ -262,7 +273,7 @@ class MemoryStore:
             log.exception("store: Mongo insert failed for %s; cleaning R2", mid)
             try:
                 self._r2.delete(key)
-            except Exception:
+            except R2Error:
                 log.warning("store: could not clean orphan R2 object %s", key)
             raise StoreError(f"Failed to index memory {mid}") from None
         return schema.public_view(doc)
@@ -297,21 +308,42 @@ class MemoryStore:
             filt["type"] = type
 
         # Keep `content` so we can build a snippet, then drop it from the view.
-        cursor = self._coll.find(filt, {"embedding": 0})
-        if q:
-            cursor = cursor.sort([("score", {"$meta": "textScore"})])
-        cursor = cursor.limit(max(1, min(limit, 200)))
-
+        # Sort by text relevance when there's a query. Some backends (e.g.
+        # mongomock used in tests) don't implement $text or {"$meta": "textScore"};
+        # in that case fall back to a regex scan so search still returns results.
+        limit_n = max(1, min(limit, 200))
         results: List[Dict[str, Any]] = []
-        for doc in cursor:
-            view = schema.public_view(doc)  # already drops `embedding`
-            view.pop("content", None)       # drop full content; keep snippet
-            view["snippet"] = schema.snippet(
-                doc.get("content", ""), length=160
-            )
+
+        def _collect(cursor) -> None:
+            for doc in cursor:
+                view = schema.public_view(doc)  # already drops `embedding`
+                view.pop("content", None)  # drop full content; keep snippet
+                view["snippet"] = schema.snippet(doc.get("content", ""), length=160)
+                if q:
+                    view["score"] = doc.get("score")
+                results.append(view)
+
+        # Project the text score so it appears in returned docs (MongoDB
+        # requires explicit $meta projection, not just $sort).
+        projection: Dict[str, Any] = {"embedding": 0}
+        if q:
+            projection["score"] = {"$meta": "textScore"}
+        try:
+            cursor = self._coll.find(filt, projection)
             if q:
-                view["score"] = doc.get("score")
-            results.append(view)
+                cursor = cursor.sort([("score", {"$meta": "textScore"})])
+            _collect(cursor.limit(limit_n))
+        except (OperationFailure, TypeError):
+            # Backend doesn't support $text / textScore (e.g. mongomock).
+            # Fall back to a case-insensitive regex scan over content+title.
+            results.clear()
+            regex = {"$regex": q, "$options": "i"} if q else None
+            fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
+            if regex:
+                fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
+            cursor = self._coll.find(fb_filt, {"embedding": 0}).limit(limit_n)
+            _collect(cursor)
+
         return results
 
     # ── Get / download ───────────────────────────────────────────────
@@ -322,14 +354,18 @@ class MemoryStore:
         view = schema.public_view(doc)
         if include_content:
             try:
-                view["content"] = self._r2.get_md(doc["r2_key"])
+                md = self._r2.get_md(doc["r2_key"])
             except R2Error as exc:
-                raise StoreError(f"Content missing in R2 for {memory_id}: {exc}") from exc
+                raise StoreError(
+                    f"Content missing in R2 for {memory_id}: {exc}"
+                ) from exc
+            # Return just the body (strip YAML frontmatter); download() keeps
+            # the full .md.
+            _, body = schema.parse_markdown(md)
+            view["content"] = body
         return view
 
-    def download(
-        self, memory_id: str, *, url: bool = False
-    ) -> Dict[str, Any]:
+    def download(self, memory_id: str, *, url: bool = False) -> Dict[str, Any]:
         """Fetch the .md from R2 (body) and/or a presigned URL."""
         doc = self._require(memory_id)
         out: Dict[str, Any] = {"id": str(doc["_id"]), "r2_key": doc["r2_key"]}
@@ -342,7 +378,9 @@ class MemoryStore:
             try:
                 out["markdown"] = self._r2.get_md(doc["r2_key"])
             except R2Error as exc:
-                raise StoreError(f"Content missing in R2 for {memory_id}: {exc}") from exc
+                raise StoreError(
+                    f"Content missing in R2 for {memory_id}: {exc}"
+                ) from exc
         return out
 
     # ── Update ───────────────────────────────────────────────────────
@@ -374,15 +412,22 @@ class MemoryStore:
 
         meta = {
             "id": memory_id,
-            "type": type if (type and schema.is_valid_type(type)) else doc.get("type", schema.DEFAULT_TYPE),
+            "title": new_title,
+            "type": type
+            if (type and schema.is_valid_type(type))
+            else doc.get("type", schema.DEFAULT_TYPE),
             "tags": list(tags) if tags is not None else doc.get("tags", []),
-            "scope": scope if (scope and schema.is_valid_scope(scope)) else doc.get("scope", schema.DEFAULT_SCOPE),
+            "scope": scope
+            if (scope and schema.is_valid_scope(scope))
+            else doc.get("scope", schema.DEFAULT_SCOPE),
             "project": project if project is not None else doc.get("project"),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
-            "expires_at": expires_at if expires_at is not None else doc.get("expires_at"),
+            "expires_at": expires_at
+            if expires_at is not None
+            else doc.get("expires_at"),
         }
         md = schema.render_markdown(meta, new_content)
 
@@ -438,7 +483,7 @@ class MemoryStore:
         # Best-effort R2 cleanup; never raise.
         try:
             self._r2.delete(key)
-        except Exception:
+        except R2Error:
             log.warning("delete: R2 cleanup failed for %s", key)
         return {"id": memory_id, "deleted": True}
 
@@ -498,7 +543,7 @@ class MemoryStore:
         try:
             self._client.admin.command("ping")
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001 — any connectivity error means not reachable
             return False
 
     # ── Internals ────────────────────────────────────────────────────
@@ -517,6 +562,8 @@ def _group_counts(coll, key_expr: str) -> Dict[str, int]:
                 {"$group": {"_id": key_expr, "n": {"$sum": 1}}},
             ]
         )
-        return {(str(g["_id"]) if g["_id"] is not None else "null"): g["n"] for g in cursor}
-    except Exception:
+        return {
+            (str(g["_id"]) if g["_id"] is not None else "null"): g["n"] for g in cursor
+        }
+    except Exception:  # noqa: BLE001 — best-effort stats aggregation
         return {}

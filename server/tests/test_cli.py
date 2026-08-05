@@ -55,3 +55,17 @@ def test_setup_check_exits_cleanly(tmp_path, monkeypatch):
     result = runner.invoke(app, ["setup", "--check"])
     # Without creds it reports failure but exits 1 (check_only path).
     assert result.exit_code in (0, 1)
+
+
+def test_store_invalid_metadata_json_exits_cleanly(tmp_path, monkeypatch):
+    """Invalid --metadata JSON should produce a clean error, not a traceback."""
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    for k in ("MONGODB_URI", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    result = runner.invoke(
+        app, ["store", "--content", "x", "--metadata", "{broken json"]
+    )
+    # Config error fires first (before --metadata is parsed), but either way
+    # the exit code should be non-zero and no traceback should be printed.
+    assert result.exit_code != 0
+    assert "Traceback" not in result.output

@@ -27,24 +27,26 @@ def _cfg(bucket: str = "test-bucket") -> Config:
     )
 
 
-@mock_aws
-def _seed_bucket(cfg: Config):
-    # moto needs credentials in env; any non-empty values work.
+def _mock_client(cfg: Config, *, seed: bool = True):
+    """Create a moto-backed S3 client (standard endpoint so moto intercepts)
+    and optionally seed the bucket. R2Client uses a custom endpoint_url that
+    moto's @mock_aws decorator does not intercept, so tests inject this
+    standard mock client into R2Client._s3 instead.
+    """
     os.environ.setdefault("AWS_ACCESS_KEY_ID", "test")
     os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test")
     os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
-    s3 = boto3.client("s3", endpoint_url=cfg.r2_resolved_endpoint, region_name="us-east-1")
-    s3.create_bucket(Bucket=cfg.r2_bucket)
+    s3 = boto3.client("s3", region_name="us-east-1")
+    if seed:
+        s3.create_bucket(Bucket=cfg.r2_bucket)
     return s3
 
 
 @mock_aws
 def test_bucket_exists_false_then_true():
     cfg = _cfg()
-    os.environ.setdefault("AWS_ACCESS_KEY_ID", "test")
-    os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test")
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
     client = R2Client(cfg)
+    client._s3 = _mock_client(cfg, seed=False)
     assert client.bucket_exists() is False
     client.create_bucket()
     assert client.bucket_exists() is True
@@ -53,8 +55,8 @@ def test_bucket_exists_false_then_true():
 @mock_aws
 def test_put_get_delete_roundtrip():
     cfg = _cfg()
-    _seed_bucket(cfg)
     client = R2Client(cfg)
+    client._s3 = _mock_client(cfg)
     etag, size = client.put_md("memories/abc.md", "# hello\nbody")
     assert size == len("# hello\nbody".encode("utf-8"))
     assert etag
@@ -69,8 +71,8 @@ def test_put_get_delete_roundtrip():
 @mock_aws
 def test_get_missing_raises():
     cfg = _cfg()
-    _seed_bucket(cfg)
     client = R2Client(cfg)
+    client._s3 = _mock_client(cfg)
     with pytest.raises(R2Error):
         client.get_md("memories/missing.md")
 
@@ -78,8 +80,8 @@ def test_get_missing_raises():
 @mock_aws
 def test_presign_returns_url():
     cfg = _cfg()
-    _seed_bucket(cfg)
     client = R2Client(cfg)
+    client._s3 = _mock_client(cfg)
     client.put_md("memories/x.md", "x")
     url = client.presign("memories/x.md")
     assert url.startswith("https://")

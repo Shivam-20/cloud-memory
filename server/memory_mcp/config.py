@@ -16,7 +16,7 @@ safe to print.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -43,6 +43,7 @@ def config_dir() -> Path:
 def config_path() -> Path:
     """Resolve the config file path (lazy)."""
     return config_dir() / DEFAULT_CONFIG_FILE_NAME
+
 
 # Keys considered secret — masked in `config show`.
 SECRET_KEYS = {"mongodb_uri", "r2_access_key_id", "r2_secret_access_key"}
@@ -107,7 +108,9 @@ class Config:
         return bool(self.mongodb_uri)
 
     def is_r2_configured(self) -> bool:
-        return all([self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key])
+        return all(
+            [self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key]
+        )
 
     def is_complete(self) -> bool:
         return self.is_mongo_configured() and self.is_r2_configured()
@@ -130,7 +133,7 @@ class Config:
 
     # ── Load / save ──────────────────────────────────────────────────
     @classmethod
-    def load(cls, *, allow_partial: bool = False) -> "Config":
+    def load(cls, *, allow_partial: bool = False) -> Config:
         """Resolve config from env + file + defaults.
 
         Args:
