@@ -1,0 +1,448 @@
+"""API token store for LLM / machine access to the memory HTTP API.
+
+Tokens live in ``~/.config/memory/tokens.db`` (SQLite, mode 0600). Only a
+SHA-256 hash of the secret is stored; the plaintext ``mem_<id>_<secret>``
+string is returned once at create time.
+
+Scopes (ACL):
+  - memory:read   — list/search/get/stats
+  - memory:write  — store
+  - memory:delete — delete
+  - admin         — reserved; config/token admin routes require session cookie
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import secrets
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from ..config import config_dir
+
+TOKEN_DB_NAME = "tokens.db"
+TOKEN_PREFIX = "mem_"
+ALL_SCOPES = frozenset(
+    {"memory:read", "memory:write", "memory:delete", "admin"}
+)
+SCOPE_PRESETS: Dict[str, List[str]] = {
+    "read": ["memory:read"],
+    "write": ["memory:write"],
+    "read_write": ["memory:read", "memory:write"],
+    "full_memory": ["memory:read", "memory:write", "memory:delete"],
+    "admin": ["memory:read", "memory:write", "memory:delete", "admin"],
+}
+
+
+def tokens_path() -> Path:
+    return config_dir() / TOKEN_DB_NAME
+
+
+def _hash_secret(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _new_id() -> str:
+    return "tok_" + uuid.uuid4().hex[:16]
+
+
+def _new_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def normalize_scopes(scopes: Sequence[str]) -> List[str]:
+    cleaned = sorted({(s or "").strip() for s in scopes if (s or "").strip()})
+    bad = [s for s in cleaned if s not in ALL_SCOPES]
+    if bad:
+        raise ValueError(f"Unknown scopes: {', '.join(bad)}")
+    if not cleaned:
+        raise ValueError("At least one scope is required")
+    return cleaned
+
+
+def normalize_ips(ips: Optional[Sequence[str]]) -> List[str]:
+    """Validate IPs/CIDRs; return cleaned list (may be empty = allow all)."""
+    if not ips:
+        return []
+    out: List[str] = []
+    for raw in ips:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        try:
+            if "/" in s:
+                ipaddress.ip_network(s, strict=False)
+            else:
+                ipaddress.ip_address(s)
+        except ValueError as exc:
+            raise ValueError(f"Invalid IP/CIDR: {s}") from exc
+        out.append(s)
+    return out
+
+
+def ip_allowed(client_ip: str, allowed: Sequence[str]) -> bool:
+    if not allowed:
+        return True
+    try:
+        addr = ipaddress.ip_address(client_ip)
+    except ValueError:
+        return False
+    for entry in allowed:
+        try:
+            if "/" in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            else:
+                if addr == ipaddress.ip_address(entry):
+                    return True
+        except ValueError:
+            continue
+    return False
+
+
+def parse_bearer(raw: str) -> Optional[tuple[str, str]]:
+    """Parse ``mem_<id>_<secret>`` → (id, full_plaintext). None if malformed."""
+    token = (raw or "").strip()
+    if not token.startswith(TOKEN_PREFIX):
+        return None
+    body = token[len(TOKEN_PREFIX) :]
+    # Format: tok_<hex>_<secret>
+    parts = body.split("_", 2)
+    if len(parts) < 3:
+        return None
+    # id is "tok_<hex>"
+    token_id = f"{parts[0]}_{parts[1]}"
+    if not parts[0] == "tok" or not parts[1] or not parts[2]:
+        return None
+    return token_id, token
+
+
+@dataclass
+class TokenRecord:
+    id: str
+    name: str
+    token_hash: str
+    token_prefix: str
+    scopes: List[str]
+    expires_at: Optional[int]
+    created_at: int
+    revoked_at: Optional[int]
+    last_used_at: Optional[int]
+    last_used_ip: Optional[str]
+    allowed_ips: List[str]
+    created_by: str
+
+    @property
+    def status(self) -> str:
+        if self.revoked_at:
+            return "revoked"
+        if self.expires_at is not None and self.expires_at < _now():
+            return "expired"
+        return "active"
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "token_prefix": self.token_prefix,
+            "scopes": list(self.scopes),
+            "expires_at": self.expires_at,
+            "created_at": self.created_at,
+            "revoked_at": self.revoked_at,
+            "last_used_at": self.last_used_at,
+            "last_used_ip": self.last_used_ip,
+            "allowed_ips": list(self.allowed_ips),
+            "created_by": self.created_by,
+            "status": self.status,
+        }
+
+
+@dataclass
+class AuthIdentity:
+    """Resolved caller after middleware auth."""
+
+    kind: str  # "admin" | "token"
+    name: str
+    scopes: List[str]
+    token_id: Optional[str] = None
+
+    def has_scope(self, scope: str) -> bool:
+        if self.kind == "admin":
+            return True
+        return scope in self.scopes
+
+
+class TokenStore:
+    """SQLite-backed API token store."""
+
+    def __init__(self, path: Optional[Path] = None):
+        self._path = path or tokens_path()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _connect(self) -> sqlite3.Connection:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._path.parent.chmod(0o700)
+        except OSError:
+            pass
+        conn = sqlite3.connect(str(self._path))
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS api_tokens (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              token_hash TEXT NOT NULL,
+              token_prefix TEXT NOT NULL,
+              scopes TEXT NOT NULL,
+              expires_at INTEGER,
+              created_at INTEGER NOT NULL,
+              revoked_at INTEGER,
+              last_used_at INTEGER,
+              last_used_ip TEXT,
+              allowed_ips TEXT,
+              created_by TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
+        )
+        return conn
+
+    def _row_to_record(self, row: sqlite3.Row) -> TokenRecord:
+        scopes = json.loads(row["scopes"] or "[]")
+        allowed = json.loads(row["allowed_ips"] or "[]") if row["allowed_ips"] else []
+        return TokenRecord(
+            id=row["id"],
+            name=row["name"],
+            token_hash=row["token_hash"],
+            token_prefix=row["token_prefix"],
+            scopes=list(scopes),
+            expires_at=row["expires_at"],
+            created_at=row["created_at"],
+            revoked_at=row["revoked_at"],
+            last_used_at=row["last_used_at"],
+            last_used_ip=row["last_used_ip"],
+            allowed_ips=list(allowed or []),
+            created_by=row["created_by"] or "",
+        )
+
+    def create(
+        self,
+        *,
+        name: str,
+        scopes: Sequence[str],
+        expires_in_days: Optional[int] = None,
+        expires_at: Optional[int] = None,
+        allowed_ips: Optional[Sequence[str]] = None,
+        created_by: str = "admin",
+    ) -> tuple[TokenRecord, str]:
+        """Create a token. Returns (public record, plaintext once)."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("name is required")
+        scope_list = normalize_scopes(scopes)
+        ip_list = normalize_ips(allowed_ips)
+
+        if expires_at is None and expires_in_days is not None:
+            if expires_in_days <= 0:
+                raise ValueError("expires_in_days must be positive")
+            expires_at = _now() + int(expires_in_days) * 86400
+
+        token_id = _new_id()
+        secret = _new_secret()
+        plaintext = f"{TOKEN_PREFIX}{token_id}_{secret}"
+        thash = _hash_secret(plaintext)
+        prefix = plaintext[:16] + "…"
+        created = _now()
+
+        rec = TokenRecord(
+            id=token_id,
+            name=name,
+            token_hash=thash,
+            token_prefix=prefix,
+            scopes=scope_list,
+            expires_at=expires_at,
+            created_at=created,
+            revoked_at=None,
+            last_used_at=None,
+            last_used_ip=None,
+            allowed_ips=ip_list,
+            created_by=created_by or "admin",
+        )
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO api_tokens (
+                  id, name, token_hash, token_prefix, scopes, expires_at,
+                  created_at, revoked_at, last_used_at, last_used_ip,
+                  allowed_ips, created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
+                """,
+                (
+                    rec.id,
+                    rec.name,
+                    rec.token_hash,
+                    rec.token_prefix,
+                    json.dumps(rec.scopes),
+                    rec.expires_at,
+                    rec.created_at,
+                    json.dumps(rec.allowed_ips),
+                    rec.created_by,
+                ),
+            )
+        try:
+            self._path.chmod(0o600)
+        except OSError:
+            pass
+        return rec, plaintext
+
+    def list(self) -> List[TokenRecord]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM api_tokens ORDER BY created_at DESC"
+            ).fetchall()
+        return [self._row_to_record(r) for r in rows]
+
+    def get(self, token_id: str) -> Optional[TokenRecord]:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM api_tokens WHERE id = ?", (token_id,)
+            ).fetchone()
+        return self._row_to_record(row) if row else None
+
+    def revoke(self, token_id: str) -> Optional[TokenRecord]:
+        rec = self.get(token_id)
+        if not rec:
+            return None
+        if rec.revoked_at:
+            return rec
+        ts = _now()
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE api_tokens SET revoked_at = ? WHERE id = ?",
+                (ts, token_id),
+            )
+        rec.revoked_at = ts
+        return rec
+
+    def delete(self, token_id: str) -> bool:
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
+            return cur.rowcount > 0
+
+    def update(
+        self,
+        token_id: str,
+        *,
+        name: Optional[str] = None,
+        scopes: Optional[Sequence[str]] = None,
+        expires_at: Optional[int] = None,
+        clear_expiry: bool = False,
+        allowed_ips: Optional[Sequence[str]] = None,
+        unrevoke: bool = False,
+    ) -> Optional[TokenRecord]:
+        rec = self.get(token_id)
+        if not rec:
+            return None
+        if name is not None:
+            name = name.strip()
+            if not name:
+                raise ValueError("name cannot be empty")
+            rec.name = name
+        if scopes is not None:
+            rec.scopes = normalize_scopes(scopes)
+        if clear_expiry:
+            rec.expires_at = None
+        elif expires_at is not None:
+            rec.expires_at = int(expires_at)
+        if allowed_ips is not None:
+            rec.allowed_ips = normalize_ips(allowed_ips)
+        if unrevoke:
+            rec.revoked_at = None
+
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                UPDATE api_tokens SET
+                  name = ?, scopes = ?, expires_at = ?,
+                  allowed_ips = ?, revoked_at = ?
+                WHERE id = ?
+                """,
+                (
+                    rec.name,
+                    json.dumps(rec.scopes),
+                    rec.expires_at,
+                    json.dumps(rec.allowed_ips),
+                    rec.revoked_at,
+                    token_id,
+                ),
+            )
+        return rec
+
+    def verify(self, plaintext: str, client_ip: str = "") -> Optional[TokenRecord]:
+        """Verify a bearer token string. Updates last_used on success."""
+        parsed = parse_bearer(plaintext)
+        if not parsed:
+            return None
+        token_id, full = parsed
+        rec = self.get(token_id)
+        if not rec:
+            return None
+        if rec.status != "active":
+            return None
+        expected = rec.token_hash
+        actual = _hash_secret(full)
+        if not hmac.compare_digest(expected, actual):
+            return None
+        if not ip_allowed(client_ip or "0.0.0.0", rec.allowed_ips):
+            return None
+        self.touch(token_id, client_ip)
+        rec.last_used_at = _now()
+        rec.last_used_ip = client_ip or None
+        return rec
+
+    def touch(self, token_id: str, client_ip: str = "") -> None:
+        try:
+            with closing(self._connect()) as conn, conn:
+                conn.execute(
+                    "UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
+                    (_now(), client_ip or None, token_id),
+                )
+        except sqlite3.Error:
+            pass  # best-effort
+
+
+def client_ip_from_request(request: Any) -> str:
+    """Extract client IP; honour X-Forwarded-For only when MEMORY_TRUST_PROXY=1."""
+    trust = (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if trust:
+        xff = request.headers.get("x-forwarded-for") or request.headers.get(
+            "X-Forwarded-For"
+        )
+        if xff:
+            return xff.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return ""

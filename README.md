@@ -91,7 +91,9 @@ cd server && pip install -e . && cd ..
 
 # 3. Configure credentials (interactive; tests both connections)
 memory setup
-# optional GUI (light/dark theme, per-field validation, memories browser):
+# modern web UI (opens in your browser: light/dark, validation, memories browser):
+memory setup --web     # or simply:  memory ui
+# or the tkinter desktop GUI (needs python3-tk on Linux):
 memory setup --gui
 
 # 4. Verify
@@ -99,8 +101,9 @@ memory setup --check
 memory config show    # secrets masked
 ```
 
-Config is saved to `~/.config/memory/config.toml` (mode `0600`).  
-Env vars always override the file — see [`.env.example`](.env.example).
+Config is saved to `~/.config/memory/config.toml` (non-secret settings) and
+`~/.config/memory/creds.db` (backend credentials, SQLite), both mode `0600`.  
+Env vars always override both files — see [`.env.example`](.env.example).
 
 ### Wire into your agents
 
@@ -168,9 +171,35 @@ Both surfaces share the same core. CLI for humans; MCP for live agents.
 | `memory_list` | `memory list` | Filtered browse (no full-text) |
 | `memory_stats` | `memory stats` | Counts by type / scope / project |
 
-CLI-only: `memory setup`, `memory config show`, `memory config path`.
+CLI-only: `memory setup`, `memory config show`, `memory config path`, `memory ui`.
 
 Full args: [`references/tools.md`](references/tools.md) · [`references/cli.md`](references/cli.md)
+
+---
+
+## Setup UIs
+
+Three ways to enter and test your credentials — all write the same
+`~/.config/memory/config.toml` + `~/.config/memory/creds.db`:
+
+| Command | What it is | When to use |
+|---|---|---|
+| `memory setup` | Terminal wizard (`rich` prompts) | SSH / headless / CI |
+| `memory setup --web` · `memory ui` | **Modern web UI** — opens in your default browser (light/dark, live validation, connection tests, memories browser) | Recommended for desktop |
+| `memory setup --gui` | Tkinter desktop window | Fallback if a browser isn't available (needs `python3-tk` on Linux) |
+
+The web UI runs a localhost-only FastAPI server (no auth — same trust model
+as the desktop GUI) and auto-opens your browser:
+
+```bash
+memory ui                      # auto-pick a free port, open browser
+memory ui --port 8080          # use a specific port
+memory ui --no-browser         # just print the URL (SSH tunnel, etc.)
+```
+
+It has three tabs: **Credentials** (MongoDB + R2 form, per-field validation,
+Test MongoDB / R2 / All with live status chips), **Config** (masked resolved
+view + file actions), and **Memories** (search/filter/browse/preview/delete).
 
 ---
 
@@ -239,10 +268,12 @@ memory/
 │   │   ├── store.py         # Mongo + R2 CRUD + search
 │   │   ├── server.py        # FastMCP (8 tools)
 │   │   ├── cli.py           # Typer CLI
-│   │   ├── setup_wizard.py  # Interactive / GUI setup
+│   │   ├── setup_wizard.py  # Interactive terminal setup
+│   │   ├── setup_gui.py     # Tkinter desktop GUI (--gui)
+│   │   ├── web/             # Modern web UI (--web / ui): FastAPI + SPA
 │   │   ├── r2.py            # S3-compatible R2 client
 │   │   ├── schema.py        # Types, indexes, frontmatter
-│   │   └── config.py        # env → config.toml resolution
+│   │   └── config.py        # env → config.toml + creds.db (SQLite) resolution
 │   ├── tests/
 │   └── pyproject.toml
 ├── scripts/
@@ -258,8 +289,9 @@ memory/
 
 | Source | Priority |
 |---|---|
-| Environment variables (`MONGODB_*`, `R2_*`) | Highest — override file |
-| `~/.config/memory/config.toml` | Written by `memory setup` |
+| Environment variables (`MONGODB_*`, `R2_*`) | Highest — override files |
+| `~/.config/memory/creds.db` | SQLite credential store (secrets) |
+| `~/.config/memory/config.toml` | Non-secret settings, written by `memory setup` |
 | Built-in defaults | DB/collection/bucket names |
 
 - Config file is `chmod 0600`; never commit secrets

@@ -1,7 +1,8 @@
 """Interactive setup wizard: `memory setup`.
 
 Prompts for MongoDB + R2 credentials, live-tests both connections, and
-saves the result to ~/.config/memory/config.toml (mode 0600).
+saves the result: non-secret settings to ~/.config/memory/config.toml and
+backend credentials to ~/.config/memory/creds.db (both mode 0600).
 
 Modes:
     memory setup                 interactive (default)
@@ -19,7 +20,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
-from .config import Config, config_path, mask_secrets
+from .config import Config, config_path, creds_path, mask_secrets
 from .r2 import R2Client, R2Error
 
 console = Console()
@@ -190,7 +191,10 @@ def _save_and_check(cfg: Config, force: bool, c: Console) -> int:
             return 0
 
     written = cfg.save(path)
-    c.print(f"\n[green]✓ Saved config to {written} (chmod 0600)[/green]")
+    c.print(
+        f"\n[green]✓ Saved settings to {written} (chmod 0600)[/green]"
+    )
+    c.print(f"[green]✓ Saved credentials to {creds_path()} (SQLite, chmod 0600)[/green]")
     c.print("\nNext steps:")
     c.print("  • [bold]memory store --title ... --content ...[/bold]")
     c.print('  • [bold]memory search "query"[/bold]')
@@ -224,7 +228,7 @@ def show_config(cfg: Config, c: Optional[Console] = None) -> None:
     c.print(
         Panel.fit(
             "\n".join(f"[bold]{k}[/bold]: {v}" for k, v in data.items()),
-            title=f"config — {config_path()}",
+            title=f"config — {config_path()} (creds: {creds_path()})",
             border_style="cyan",
         )
     )

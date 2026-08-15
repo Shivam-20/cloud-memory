@@ -13,6 +13,7 @@
 #   memctl.sh logs
 #   memctl.sh env                       # print the env-file path + masked values
 #   memctl.sh gui                       # open the desktop GUI for creds + test
+#   memctl.sh web                       # open the modern web UI in your browser
 #
 # Credentials are stored in an env file (default ~/.config/memory/memory.env,
 # mode 0600). `start` and `test-creds` export these before invoking the Python
@@ -413,6 +414,14 @@ Install it first:  pip install -e \"$SERVER_DIR\""
   exec $cli setup --gui
 }
 
+cmd_web() {
+  local cli
+  cli="$(resolve_cli_cmd)" || die "memory CLI not installed.
+Install it first:  pip install -e \"$SERVER_DIR\""
+  info "Opening web UI ($cli ui)…"
+  exec $cli ui "$@"
+}
+
 usage() {
   sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 0
@@ -431,6 +440,7 @@ case "$cmd" in
   logs)        cmd_logs "$@" ;;
   env)         cmd_env "$@" ;;
   gui)         cmd_gui "$@" ;;
+  web)         cmd_web "$@" ;;
   help|-h|--help) usage ;;
   *) die "Unknown command '$cmd'. Try 'help'." 2 ;;
 esac

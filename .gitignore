@@ -108,3 +108,9 @@ data/
 *.db
 *.sqlite
 *.sqlite3
+
+# local UI drafts
+*.html.backup
+*.html.backup2
+.kilo/
+.zcode/

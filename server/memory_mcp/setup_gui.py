@@ -965,7 +965,7 @@ class SetupWindow(tk.Tk):
             self._set_status(f"✗ Save failed: {exc}", kind="err")
             return
         self._mark_required()
-        self._set_status(f"✓ Saved to {path}\n\nNow running Test All…", kind="ok")
+        self._set_status(f"✓ Saved to {path} (+ creds.db)\n\nNow running Test All…", kind="ok")
         self._on_test("all")
 
     def _on_save(self) -> None:
@@ -982,7 +982,7 @@ class SetupWindow(tk.Tk):
             return
         self._mark_required()
         self._set_status(
-            f"✓ Saved to {path} (chmod 0600)\n\n"
+            f"✓ Saved to {path} (+ creds.db)\n\n"
             "Next: register the MCP server in your LLM tool "
             "(see references/mcp-registration.md).",
             kind="ok",

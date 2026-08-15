@@ -1,0 +1,467 @@
+# ruff: noqa: EXE002
+"""Tests for the web UI API (FastAPI app in memory_mcp.web.app).
+
+These hit the JSON endpoints via FastAPI's TestClient. MongoDB/R2 are mocked
+with the same in-memory stand-ins used by test_store.py (mongomock + FakeR2).
+Config is redirected to a temp dir so tests never touch ~/.config/memory.
+
+Run: `pytest tests/test_web_api.py` from server/.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+fastapi = pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from memory_mcp.web import app as app_mod  # noqa: E402
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    """A TestClient with config redirected to a temp dir (clean slate)."""
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    return TestClient(app_mod.app)
+
+
+# ── Static / health / schema ──────────────────────────────────────────────
+def test_health(client) -> None:
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+
+
+def test_index_serves_html(client) -> None:
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "<html" in r.text.lower()
+    assert "memory" in r.text
+
+
+def test_schema_lists_all_fields(client) -> None:
+    r = client.get("/api/schema")
+    assert r.status_code == 200
+    data = r.json()
+    attrs = [f["attr"] for f in data["fields"]]
+    # The four required fields must be present.
+    for required in ("mongodb_uri", "r2_account_id", "r2_access_key_id", "r2_secret_access_key"):
+        assert required in attrs
+    assert "types" in data and "scopes" in data
+    assert "defaults" in data
+
+
+def test_static_assets_served(client) -> None:
+    for path in ("styles.css", "app.js"):
+        r = client.get(f"/static/{path}")
+        assert r.status_code == 200
+        assert len(r.text) > 0
+
+
+# ── Config endpoints ──────────────────────────────────────────────────────
+def test_get_config_when_empty(client) -> None:
+    r = client.get("/api/config")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["complete"] is False
+    assert "MONGODB_URI" in data["missing"]
+    assert "MongoDB ✗" in data["status_line"]
+
+
+def test_save_config_writes_file_with_secure_perms(client, tmp_path) -> None:
+    body = {
+        "mongodb_uri": "mongodb://u:p@cluster.example/",
+        "r2_account_id": "acct",
+        "r2_access_key_id": "keyid",
+        "r2_secret_access_key": "secret",
+        "r2_bucket": "my-bucket",
+    }
+    r = client.post("/api/config", json=body)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    cfg_path = tmp_path / "config.toml"
+    assert data["path"] == str(cfg_path)
+    assert cfg_path.exists()
+    # File should be mode 0600 on POSIX.
+    import os
+    if os.name == "posix":
+        mode = cfg_path.stat().st_mode & 0o777
+        assert mode == 0o600
+
+
+def test_save_config_allows_partial_mongo_only(client, tmp_path) -> None:
+    """Mongo can be saved (and later tested) before R2 is filled in."""
+    r = client.post("/api/config", json={"mongodb_uri": "mongodb://x"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["complete"] is False
+    assert "R2_ACCOUNT_ID" in data["missing"]
+    # Credential landed in SQLite store under the temp config dir.
+    from memory_mcp.config import Config
+
+    cfg = Config.load(allow_partial=True)
+    assert cfg.mongodb_uri == "mongodb://x"
+
+
+def test_save_config_strips_spaces_from_mongodb_uri(client) -> None:
+    """Common paste error: space after user: in Atlas URI."""
+    r = client.post(
+        "/api/config",
+        json={"mongodb_uri": "mongodb+srv://test11: test11@host.mongodb.net"},
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    from memory_mcp.config import Config
+
+    cfg = Config.load(allow_partial=True)
+    assert cfg.mongodb_uri == "mongodb+srv://test11:test11@host.mongodb.net"
+
+
+def test_get_config_masks_secrets(client) -> None:
+    client.post("/api/config", json={
+        "mongodb_uri": "mongodb://user:supersecret@host/",
+        "r2_account_id": "acct",
+        "r2_access_key_id": "AKIAKEY",
+        "r2_secret_access_key": "shhhtopsecret",
+    })
+    r = client.get("/api/config")
+    body = r.text
+    assert "supersecret" not in body
+    assert "shhhtopsecret" not in body
+    # Masked values keep their length annotation.
+    assert "chars" in body
+
+
+def test_get_raw_config_unmasked_for_form(client) -> None:
+    client.post("/api/config", json={
+        "mongodb_uri": "mongodb://user:supersecret@host/",
+        "r2_account_id": "acct",
+        "r2_access_key_id": "AKIAKEY",
+        "r2_secret_access_key": "shhhtopsecret",
+    })
+    r = client.get("/api/config/raw")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["values"]["mongodb_uri"] == "mongodb://user:supersecret@host/"
+    assert data["values"]["r2_secret_access_key"] == "shhhtopsecret"
+
+
+def test_config_path_endpoint(client, tmp_path) -> None:
+    r = client.get("/api/config/path")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["path"] == str(tmp_path / "config.toml")
+    assert data["exists"] is False
+    # After saving, exists flips.
+    client.post("/api/config", json={
+        "mongodb_uri": "mongodb://x", "r2_account_id": "a",
+        "r2_access_key_id": "k", "r2_secret_access_key": "s",
+    })
+    assert client.get("/api/config/path").json()["exists"] is True
+
+
+def test_derive_endpoint(client) -> None:
+    r = client.post("/api/derive-endpoint", json={"account_id": "acct123", "endpoint": ""})
+    assert r.json()["endpoint"] == "https://acct123.r2.cloudflarestorage.com"
+    r = client.post("/api/derive-endpoint", json={"account_id": "acct123", "endpoint": "https://custom/"})
+    assert r.json()["endpoint"] == "https://custom"
+
+
+# ── Test endpoints ────────────────────────────────────────────────────────
+def test_test_missing_config_returns_error(client) -> None:
+    r = client.post("/api/test", json={"target": "mongo"})
+    data = r.json()
+    assert data["ok"] is False
+    assert "MONGODB_URI" in data["missing"]
+
+
+def test_test_unknown_target(client) -> None:
+    r = client.post("/api/test", json={"target": "bogus"})
+    assert r.json()["ok"] is False
+
+
+# ── Memories endpoints (mocked store) ─────────────────────────────────────
+@pytest.fixture
+def web_with_store(store, monkeypatch):
+    """Wire the in-memory store into the web app's _store() factory.
+
+    `store` is the conftest fixture returning (MemoryStore, FakeR2). We also
+    save its cfg to disk so the web app's Config.load() finds it.
+    """
+    s, fake_r2 = store
+    # Persist the fake config so Config.load() inside the app resolves it.
+    s._cfg.save()
+    # Force the app to use our store for every request.
+    monkeypatch.setattr(app_mod, "_store", lambda: s)
+    return TestClient(app_mod.app), s
+
+
+def test_api_guide_is_public(client) -> None:
+    r = client.get("/api/guide")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    guide = data["guide"]
+    assert "endpoints" in guide
+    assert guide["auth"]["header"].startswith("Authorization")
+    assert any(e["path"] == "/api/memories" for e in guide["endpoints"])
+
+
+def test_skill_prompt_json_and_text(client) -> None:
+    r = client.get("/api/skill-prompt")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert "remote-memory" in data["prompt"] or "memory" in data["prompt"].lower()
+    assert "Authorization" in data["prompt"]
+    assert data["base_url"]
+
+    r2 = client.get("/api/skill-prompt?format=text")
+    assert r2.status_code == 200
+    assert "text/markdown" in r2.headers.get("content-type", "")
+    assert "GET" in r2.text and "/api/memories" in r2.text
+
+
+def test_openapi_and_docs_available(client) -> None:
+    r = client.get("/openapi.json")
+    assert r.status_code == 200
+    schema = r.json()
+    assert "paths" in schema
+    assert "/api/memories" in schema["paths"]
+    assert "/api/guide" in schema["paths"]
+    # Swagger UI shell
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+
+
+def test_list_memories_empty(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.get("/api/memories")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["count"] == 0
+    assert data["total"] == 0
+    assert data["page"] == 1
+    assert data["rows"] == []
+
+
+def test_list_memories_pagination(web_with_store) -> None:
+    client, store = web_with_store
+    for i in range(5):
+        store.store(content=f"Memory number {i}", title=f"m{i}", type="note")
+
+    r1 = client.get("/api/memories?limit=2&page=1")
+    d1 = r1.json()
+    assert d1["ok"] is True
+    assert d1["count"] == 2
+    assert d1["total"] == 5
+    assert d1["page"] == 1
+    assert d1["page_size"] == 2
+    assert d1["total_pages"] == 3
+    assert d1["has_prev"] is False
+    assert d1["has_next"] is True
+    ids1 = {row["id"] for row in d1["rows"]}
+
+    r2 = client.get("/api/memories?limit=2&page=2")
+    d2 = r2.json()
+    assert d2["count"] == 2
+    assert d2["page"] == 2
+    assert d2["has_prev"] is True
+    assert d2["has_next"] is True
+    ids2 = {row["id"] for row in d2["rows"]}
+    assert ids1.isdisjoint(ids2)
+
+    r3 = client.get("/api/memories?limit=2&page=3")
+    d3 = r3.json()
+    assert d3["count"] == 1
+    assert d3["page"] == 3
+    assert d3["has_next"] is False
+
+
+def test_store_then_list_and_get_and_delete(web_with_store) -> None:
+    client, store = web_with_store
+    # Insert a memory directly via the store.
+    created = store.store(
+        content="Decided on JWT (RS256) for auth.",
+        title="Use JWT",
+        type="decision",
+        tags=["auth", "backend"],
+        scope="global",
+    )
+    mid = created["id"]
+
+    # List reflects it.
+    r = client.get("/api/memories")
+    data = r.json()
+    assert data["count"] == 1
+    assert data["rows"][0]["id"] == mid
+
+    # Get returns content.
+    r = client.get(f"/api/memories/{mid}")
+    data = r.json()
+    assert data["ok"] is True
+    assert "JWT" in data["memory"]["content"]
+
+    # Delete removes it.
+    r = client.delete(f"/api/memories/{mid}")
+    assert r.json()["ok"] is True
+    assert client.get("/api/memories").json()["count"] == 0
+
+
+def test_search_with_query(web_with_store) -> None:
+    client, store = web_with_store
+    store.store(content="Authentication uses JWT tokens.", title="Auth", type="note")
+    store.store(content="Database connection pooling notes.", title="DB", type="note")
+    r = client.get("/api/memories?q=JWT")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["count"] >= 1
+    assert any("JWT" in (row.get("snippet") or "") or "JWT" in (row.get("title") or "")
+               for row in data["rows"])
+
+
+def test_get_missing_memory_returns_error(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.get("/api/memories/does-not-exist")
+    data = r.json()
+    assert data["ok"] is False
+    assert "not found" in data["error"].lower()
+
+
+def test_delete_missing_memory_returns_error(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.delete("/api/memories/does-not-exist")
+    data = r.json()
+    assert data["ok"] is False
+
+
+def test_list_filters_by_type(web_with_store) -> None:
+    client, store = web_with_store
+    store.store(content="A note.", title="n1", type="note")
+    store.store(content="A decision.", title="d1", type="decision")
+    r = client.get("/api/memories?type=decision")
+    data = r.json()
+    assert data["ok"] is True
+    assert all(row["type"] == "decision" for row in data["rows"])
+
+
+def test_store_memory_endpoint(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.post("/api/memories", json={
+        "content": "Use JWT for auth.",
+        "title": "JWT decision",
+        "type": "decision",
+        "scope": "global",
+        "tags": ["auth", "backend"],
+    })
+    data = r.json()
+    assert data["ok"] is True
+    mid = data["memory"]["id"]
+    assert mid
+
+    listed = client.get("/api/memories").json()
+    assert listed["count"] == 1
+    assert listed["rows"][0]["id"] == mid
+
+
+def test_store_memory_requires_content(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.post("/api/memories", json={"content": "", "type": "note"})
+    data = r.json()
+    assert data["ok"] is False
+    assert "content" in data["error"].lower()
+
+
+def test_stats_endpoint(web_with_store) -> None:
+    client, store = web_with_store
+    store.store(content="note one.", title="n1", type="note", scope="global")
+    store.store(content="note two.", title="n2", type="note", scope="project")
+    store.store(content="a decision.", title="d1", type="decision", scope="global")
+
+    r = client.get("/api/stats")
+    data = r.json()
+    assert data["ok"] is True
+    stats = data["stats"]
+    assert stats["total"] == 3
+    assert stats["by_type"]["note"] == 2
+    assert stats["by_type"]["decision"] == 1
+
+
+def test_list_returns_clean_error_when_backend_down(monkeypatch) -> None:
+    """Regression: the `type` query param must not shadow the builtin type()
+    in the except handler — an unreachable backend must return a clean error
+    envelope, not crash with a 500 / TypeError."""
+    import os
+    import tempfile
+    tmp = tempfile.mkdtemp()
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", tmp)
+    # Write a complete-but-bogus config so the store is constructed and then
+    # fails when it tries to reach the (nonexistent) Mongo.
+    cfg_path = os.path.join(tmp, "config.toml")
+    with open(cfg_path, "w") as f:
+        f.write(
+            'mongodb_uri = "mongodb://nonexistent-host-xyz:27017"\n'
+            'r2_account_id = "a"\nr2_access_key_id = "k"\n'
+            'r2_secret_access_key = "s"\n'
+        )
+    client = TestClient(app_mod.app)
+    # Don't follow into a real 30s Mongo timeout — override the store factory
+    # to raise an unexpected (non-Store) exception and confirm the handler
+    # returns ok:false rather than 500ing.
+    def boom():
+        raise RuntimeError("simulated backend explosion")
+
+    monkeypatch.setattr(app_mod, "_store", boom)
+    r = client.get("/api/memories")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is False
+    assert "RuntimeError" in data["error"]
+
+
+# ── Auth ──────────────────────────────────────────────────────────────────
+def test_me_reports_auth_disabled(client) -> None:
+    r = client.get("/api/me")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["auth_enabled"] is False
+    assert data["authenticated"] is True
+
+
+def test_protected_routes_401_when_auth_enabled(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    c = TestClient(app_mod.app)
+    assert c.get("/api/config").status_code == 401
+    assert c.get("/api/memories").status_code == 401
+    # Public routes stay open.
+    assert c.get("/api/health").status_code == 200
+    assert c.get("/api/me").status_code == 200
+
+
+def test_login_flow(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    c = TestClient(app_mod.app)
+
+    # Wrong password is rejected.
+    r = c.post("/api/login", json={"username": "admin", "password": "nope"})
+    assert r.json()["ok"] is False
+
+    # Correct password sets a session cookie.
+    r = c.post("/api/login", json={"username": "admin", "password": "secret-pw"})
+    assert r.json()["ok"] is True
+
+    # Session cookie now grants access to protected routes.
+    me = c.get("/api/me").json()
+    assert me["authenticated"] is True
+    assert c.get("/api/config").status_code == 200
+
+    # Logout clears the session.
+    c.post("/api/logout")
+    assert c.get("/api/config").status_code == 401

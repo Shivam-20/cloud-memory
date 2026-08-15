@@ -29,6 +29,9 @@ dependencies = [
     # Config file (TOML) — tomli is stdlib in 3.11+ as tomllib; keep for 3.9/3.10
     "tomli>=2.0; python_version < '3.11'",
     "tomli_w>=1.0",
+    # Web UI (`memory setup --web` / `memory ui`)
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
 ]
 
 [project.optional-dependencies]
@@ -38,8 +41,10 @@ test = [
     "moto[s3]>=5.0",
     "mongomock>=4.1",
 ]
-# The tkinter GUI (memory setup --gui) uses Python's stdlib tkinter.
-# On most platforms it's included; on Debian/Ubuntu Linux install it:
+# The modern web UI (`memory setup --web` / `memory ui`) is part of the core
+# dependencies above (fastapi + uvicorn). The legacy tkinter desktop GUI
+# (`memory setup --gui`) uses Python's stdlib tkinter — on most platforms it's
+# included; on Debian/Ubuntu Linux install it:
 #     sudo apt install python3-tk
 gui = []
 

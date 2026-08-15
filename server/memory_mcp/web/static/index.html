@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>memory — Web UI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="apple-touch-icon" href="/static/logo.svg" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-relevant="additions"></div>
+
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="memory home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="brand-logo" viewBox="0 0 64 64" width="36" height="36" xmlns="http://www.w3.org/2000/svg" focusable="false">
+          <defs>
+            <linearGradient id="hdr-mg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#FFFFFF"/>
+              <stop offset="1" stop-color="#D6E8FF"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="rgba(255,255,255,0.16)"/>
+          <rect x="6" y="6" width="52" height="52" rx="13" fill="rgba(255,255,255,0.08)"/>
+          <g stroke="url(#hdr-mg)" stroke-width="2.4" stroke-linecap="round" fill="none">
+            <path d="M20 28 L32 18 L44 28"/>
+            <path d="M20 28 L32 38 L44 28"/>
+            <path d="M32 18 L32 38"/>
+            <path d="M20 28 L20 44 L32 50 L44 44 L44 28"/>
+          </g>
+          <g fill="#FFFFFF">
+            <circle cx="32" cy="18" r="3.4"/>
+            <circle cx="20" cy="28" r="3.2"/>
+            <circle cx="44" cy="28" r="3.2"/>
+            <circle cx="32" cy="38" r="3.8"/>
+            <circle cx="20" cy="44" r="2.8"/>
+            <circle cx="44" cy="44" r="2.8"/>
+            <circle cx="32" cy="50" r="3.0"/>
+          </g>
+          <circle cx="32" cy="38" r="7" stroke="rgba(255,255,255,0.55)" stroke-width="1.5" fill="none"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1 class="brand-title">memory</h1>
+        <p class="brand-sub">MongoDB Atlas · Cloudflare R2</p>
+      </div>
+    </a>
+    <div class="header-actions">
+      <span id="global-status" class="hchip hchip--idle" title="Backend readiness">
+        <span class="hchip-dot" aria-hidden="true"></span>
+        <span class="hchip-label">checking…</span>
+      </span>
+      <span id="auth-user" class="hchip hchip--user hidden" title="Signed in as">
+        <span class="hchip-ico" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 1.5c-2.5 0-4.5 1.4-4.5 3.1V14h9v-1.4c0-1.7-2-3.1-4.5-3.1z"/></svg>
+        </span>
+        <span class="hchip-label"></span>
+      </span>
+      <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle theme">
+        <span class="theme-icon theme-icon--moon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M17.3 13.2A7.5 7.5 0 0 1 6.8 2.7a7.5 7.5 0 1 0 10.5 10.5z"/></svg>
+        </span>
+        <span class="theme-icon theme-icon--sun" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M10 3.2a.8.8 0 0 1 .8-.8h0a.8.8 0 0 1 .8.8v1.4a.8.8 0 0 1-.8.8h0a.8.8 0 0 1-.8-.8V3.2zm0 11.4a.8.8 0 0 1 .8-.8h0a.8.8 0 0 1 .8.8v1.4a.8.8 0 0 1-.8.8h0a.8.8 0 0 1-.8-.8v-1.4zM3.2 10a.8.8 0 0 1-.8-.8h0a.8.8 0 0 1 .8-.8h1.4a.8.8 0 0 1 .8.8h0a.8.8 0 0 1-.8.8H3.2zm11.4 0a.8.8 0 0 1-.8-.8h0a.8.8 0 0 1 .8-.8h1.4a.8.8 0 0 1 .8.8h0a.8.8 0 0 1-.8.8h-1.4zM5.1 5.1a.8.8 0 0 1 0-1.1h0a.8.8 0 0 1 1.1 0l1 1a.8.8 0 0 1 0 1.1h0a.8.8 0 0 1-1.1 0l-1-1zm7.7 7.7a.8.8 0 0 1 0-1.1h0a.8.8 0 0 1 1.1 0l1 1a.8.8 0 0 1 0 1.1h0a.8.8 0 0 1-1.1 0l-1-1zM5.1 14.9l1-1a.8.8 0 0 1 1.1 0h0a.8.8 0 0 1 0 1.1l-1 1a.8.8 0 0 1-1.1 0h0a.8.8 0 0 1 0-1.1zm8.7-9.8l1-1a.8.8 0 0 1 1.1 0h0a.8.8 0 0 1 0 1.1l-1 1a.8.8 0 0 1-1.1 0h0a.8.8 0 0 1 0-1.1zM10 6.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6z"/></svg>
+        </span>
+      </button>
+      <button id="logout-btn" class="icon-button hidden" type="button" title="Sign out" aria-label="Sign out">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 3.5a.75.75 0 0 0-1.5 0v13a.75.75 0 0 0 1.5 0v-5h5.2l-1.6 1.6a.75.75 0 1 0 1.06 1.06l2.9-2.9a.75.75 0 0 0 0-1.06l-2.9-2.9A.75.75 0 1 0 11.6 8.4L13.2 10H8V3.5zM4 4.75A1.75 1.75 0 0 1 5.75 3h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h1.5a.75.75 0 0 1 0 1.5h-1.5A1.75 1.75 0 0 1 4 15.25V4.75z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab tab--active" role="tab" aria-selected="true" data-tab="dashboard"><span class="tab-ico" aria-hidden="true">⌂</span><span class="tab-label">Dashboard</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="configure"><span class="tab-ico" aria-hidden="true">⚙</span><span class="tab-label">Configure</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="memories"><span class="tab-ico" aria-hidden="true">☰</span><span class="tab-label">Memories</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tokens"><span class="tab-ico" aria-hidden="true">🔑</span><span class="tab-label">Tokens</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="skill"><span class="tab-ico" aria-hidden="true">✦</span><span class="tab-label">Skill</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-label">Help</span></button>
+  </nav>
+
+  <main class="content" id="main-content">
+    <aside class="sidebar" id="dash-sidebar">
+      <h2>Overview</h2>
+      <div id="dash-stats" class="stats-grid">
+        <div class="stat-card"><div class="stat-value">—</div><div class="stat-label">Total</div></div>
+      </div>
+      <h2>Recent Activity</h2>
+      <div id="dash-activity" class="activity-list">
+        <p class="muted small">Loading…</p>
+      </div>
+    </aside>
+
+    <section class="panels">
+      <!-- Dashboard -->
+      <div class="panel panel--active" id="tab-dashboard">
+        <div class="panel-card">
+          <div class="main-header">
+            <h2>Dashboard</h2>
+            <div class="toolbar toolbar--stack-sm">
+              <button class="btn btn--accent" id="store-memory-btn" type="button">Store New Memory</button>
+              <button class="btn" id="test-connections-btn" type="button">Test Connections</button>
+              <button class="btn btn--ghost" id="browse-memories-btn" type="button">Browse Memories</button>
+            </div>
+          </div>
+          <div id="dash-config-status" class="completeness">Loading…</div>
+          <h3 class="section-title">Recent memories</h3>
+          <div class="card-list" id="dash-memories">
+            <p class="muted small empty-inline">Loading…</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Configure -->
+      <div class="panel" id="tab-configure">
+        <div class="panel-card">
+          <h2>Configure</h2>
+          <p class="form-intro muted">Connect MongoDB Atlas (search index) and Cloudflare R2 (content store). Credentials go to <code>creds.db</code>; settings to <code>config.toml</code> (0600).</p>
+          <form id="creds-form">
+            <div id="creds-fields"></div>
+            <div class="form-row--hint"><span id="endpoint-hint" class="muted small"></span></div>
+
+            <div class="test-bar">
+              <div class="test-buttons">
+                <button type="button" class="btn" data-test="mongo">Test Mongo</button>
+                <button type="button" class="btn" data-test="r2">Test R2</button>
+                <button type="button" class="btn" data-test="all">Test All</button>
+              </div>
+              <div class="chips">
+                <span id="chip-mongo" class="chip chip-idle">mongo idle</span>
+                <span id="chip-r2" class="chip chip-idle">r2 idle</span>
+              </div>
+            </div>
+            <div id="test-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
+
+            <div id="completeness-text" class="completeness"></div>
+
+            <div class="actions actions--sticky">
+              <button type="submit" class="btn btn--accent">Save</button>
+              <button type="button" class="btn btn--accent" id="save-and-test">Save &amp; Test All</button>
+              <button type="button" class="btn" id="reload-creds">Reload</button>
+              <label class="checkbox"><input type="checkbox" id="show-secrets" /> Show secrets</label>
+              <span class="actions-spacer"></span>
+              <button type="button" class="btn btn--ghost" id="copy-config-path">Copy config path</button>
+              <button type="button" class="btn btn--ghost" id="open-config">Config file</button>
+            </div>
+            <div id="status-log" class="status-log" aria-live="polite"></div>
+          </form>
+
+          <h3 class="section-title">Resolved config</h3>
+          <div class="actions">
+            <button type="button" class="btn" id="cfg-refresh">Refresh</button>
+            <button type="button" class="btn btn--ghost" id="cfg-copy-path">Copy path</button>
+            <button type="button" class="btn btn--ghost" id="cfg-open-file">Open file</button>
+            <button type="button" class="btn btn--ghost" id="cfg-open-folder">Open folder</button>
+          </div>
+          <div id="config-rows" class="config-rows"></div>
+          <div id="config-status" class="config-status muted"></div>
+        </div>
+      </div>
+
+      <!-- Memories -->
+      <div class="panel" id="tab-memories">
+        <div class="panel-card">
+          <div class="main-header">
+            <h2>Memories</h2>
+            <div class="toolbar">
+              <button class="btn btn--accent" id="mem-store-btn" type="button">Store New Memory</button>
+            </div>
+          </div>
+
+          <div class="mem-toolbar">
+            <input type="search" id="mem-query" class="input mem-search" placeholder="Search memories…" />
+            <label class="inline-field"><span class="muted">type</span>
+              <select id="mem-type" class="select"></select>
+            </label>
+            <label class="inline-field"><span class="muted">scope</span>
+              <select id="mem-scope" class="select"></select>
+            </label>
+            <label class="inline-field"><span class="muted">per page</span>
+              <select id="mem-page-size" class="select">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+            <button type="button" class="btn" id="mem-refresh">Refresh</button>
+          </div>
+          <div id="mem-filter-chips" class="filter-chips" aria-live="polite"></div>
+
+          <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
+          <p id="mem-status" class="mem-status muted" aria-live="polite"></p>
+
+          <div class="mem-body" id="mem-body">
+            <div class="mem-list-pane">
+              <div id="mem-list" class="mem-list" role="listbox" aria-label="Memory list">
+                <div class="empty-state">
+                  <div class="empty-state-title">No memories loaded</div>
+                  <div class="empty-state-desc muted">Search or refresh to load memories.</div>
+                </div>
+              </div>
+              <div class="pager" id="mem-pager" aria-label="Pagination">
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-first" title="First page">«</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-prev" title="Previous page">‹ Prev</button>
+                <span class="pager-info muted small" id="mem-page-info">Page 1</span>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-next" title="Next page">Next ›</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-last" title="Last page">»</button>
+              </div>
+            </div>
+            <div class="mem-detail-wrap" id="mem-detail-wrap">
+              <div class="mem-detail-bar">
+                <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="mem-back">← Back</button>
+                <div class="mem-detail-actions">
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
+                  <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
+                </div>
+              </div>
+              <div id="mem-detail-meta" class="mem-detail-meta muted small">Select a memory to preview.</div>
+              <div id="mem-detail" class="mem-detail md-body muted">Select a memory to preview.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- API Tokens -->
+      <div class="panel" id="tab-tokens">
+        <div class="panel-card">
+          <div class="main-header">
+            <h2>API Tokens</h2>
+            <div class="toolbar">
+              <button class="btn" id="tok-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+          <p class="form-intro muted">
+            Issue Bearer tokens for LLMs and scripts. Tokens never access Configure;
+            use scopes for memory read / write / delete. Secret is shown once at create.
+          </p>
+
+          <h3 class="section-title">Create token</h3>
+          <form id="tok-form" class="tok-form">
+            <div class="tok-form-grid">
+              <label class="inline-field"><span class="muted">Name</span>
+                <input id="tok-name" class="input" type="text" placeholder="e.g. claude-code" required />
+              </label>
+              <label class="inline-field"><span class="muted">Preset</span>
+                <select id="tok-preset" class="select">
+                  <option value="read">Read only</option>
+                  <option value="write">Write only</option>
+                  <option value="read_write" selected>Read + write</option>
+                  <option value="full_memory">Full memory (read/write/delete)</option>
+                </select>
+              </label>
+              <label class="inline-field"><span class="muted">Expires</span>
+                <select id="tok-expiry" class="select">
+                  <option value="30" selected>30 days</option>
+                  <option value="7">7 days</option>
+                  <option value="90">90 days</option>
+                  <option value="never">Never (not recommended)</option>
+                </select>
+              </label>
+            </div>
+            <label class="inline-field tok-ips"><span class="muted">Allowed IPs (optional, one per line or CIDR)</span>
+              <textarea id="tok-ips" class="input tok-textarea" rows="2" placeholder="leave empty = any IP"></textarea>
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn btn--accent">Create token</button>
+            </div>
+            <p id="tok-form-status" class="mem-status muted" aria-live="polite"></p>
+          </form>
+
+          <h3 class="section-title">Issued tokens</h3>
+          <div id="tok-list" class="card-list tok-card-list">
+            <p class="muted small empty-inline">Loading…</p>
+          </div>
+          <div class="mem-table-wrap tok-table-wrap">
+            <table class="mem-table" id="tok-table">
+              <thead>
+                <tr>
+                  <th>name</th>
+                  <th>prefix</th>
+                  <th>scopes</th>
+                  <th>expires</th>
+                  <th>last used</th>
+                  <th>status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="tok-tbody">
+                <tr><td colspan="7" class="muted">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 class="section-title">LLM usage</h3>
+          <pre class="mem-detail" id="tok-usage-example">curl -H "Authorization: Bearer mem_…" \
+  "http://HOST:8080/api/memories?q=search"</pre>
+        </div>
+      </div>
+
+      <!-- Skill prompt + OpenAPI -->
+      <div class="panel" id="tab-skill">
+        <div class="panel-card">
+          <div class="main-header">
+            <h2>LLM Skill prompt</h2>
+            <div class="toolbar">
+              <button type="button" class="btn btn--accent" id="skill-copy-prompt">Copy prompt</button>
+              <button type="button" class="btn" id="skill-refresh">Refresh</button>
+            </div>
+          </div>
+          <p class="form-intro muted">
+            Paste this prompt into Claude / Cursor / ChatGPT (or save as a skill) so the model
+            uses <strong>this server</strong> as remote memory via the HTTP API.
+            Create a Bearer token under <strong>Tokens</strong> first, then put it in
+            <code>MEMORY_API_TOKEN</code>.
+          </p>
+
+          <div class="skill-links">
+            <a class="btn btn--ghost" id="skill-link-docs" href="/docs" target="_blank" rel="noopener">OpenAPI Swagger UI</a>
+            <a class="btn btn--ghost" id="skill-link-openapi" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
+            <a class="btn btn--ghost" id="skill-link-guide" href="/api/guide" target="_blank" rel="noopener">JSON API guide</a>
+            <a class="btn btn--ghost" id="skill-link-prompt-raw" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">Raw prompt</a>
+            <button type="button" class="btn btn--ghost" id="skill-copy-guide-url">Copy guide URL</button>
+          </div>
+          <p id="skill-status" class="mem-status muted" aria-live="polite"></p>
+
+          <h3 class="section-title">Prompt (copy whole block)</h3>
+          <pre class="mem-detail skill-prompt-pre" id="skill-prompt-body">Loading…</pre>
+
+          <h3 class="section-title">API quick reference</h3>
+          <div id="skill-api-summary" class="skill-api-summary muted small">Loading…</div>
+        </div>
+      </div>
+
+      <!-- Help -->
+      <div class="panel" id="tab-help">
+        <div class="panel-card">
+          <div class="help-content">
+            <h2>Help &amp; Documentation</h2>
+            <p>Use this UI to configure the memory system and browse, search, store, and delete memories.</p>
+
+            <h3>Getting Started</h3>
+            <ol>
+              <li>Open the <strong>Configure</strong> tab and enter your MongoDB Atlas connection string and Cloudflare R2 credentials.</li>
+              <li>Click <strong>Test All</strong> to verify both backends, then <strong>Save</strong>.</li>
+              <li>Use <strong>Store New Memory</strong> to add a memory, and the <strong>Memories</strong> tab to search, browse, and delete.</li>
+              <li>Open <strong>API Tokens</strong> to issue a Bearer token for LLM clients.</li>
+            </ol>
+
+            <h3>Memory Types</h3>
+            <ul>
+              <li><strong>note</strong> — general information, meeting notes, ideas</li>
+              <li><strong>fact</strong> — verified information, data points</li>
+              <li><strong>decision</strong> — choices made + rationale</li>
+              <li><strong>task</strong> — action items, todo items</li>
+              <li><strong>preference</strong> — durable user/project preferences</li>
+              <li><strong>reference</strong> — links, citations, pointers</li>
+              <li><strong>code</strong> — code snippets or patterns</li>
+              <li><strong>conversation</strong> — chat excerpts / summaries</li>
+            </ul>
+
+            <h3>Scopes</h3>
+            <p>Memories are scoped to <code>global</code>, <code>project</code>, <code>agent</code>, or <code>user</code> to control sharing across agents.</p>
+
+            <h3>API tokens for LLMs</h3>
+            <p>Open <strong>Tokens</strong> to create a Bearer token. Example:</p>
+            <pre class="mem-detail" id="help-token-example">curl -H "Authorization: Bearer mem_…" \
+  "http://HOST:8080/api/memories?q=search"</pre>
+            <p class="muted small">Configure and token admin always require the admin session — tokens only access memory APIs.</p>
+
+            <h3>Keyboard Shortcuts</h3>
+            <ul>
+              <li><strong>Ctrl/Cmd + K</strong> — focus search bar</li>
+              <li><strong>Escape</strong> — close dialogs / preview</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Store New Memory modal -->
+  <div class="modal hidden" id="store-modal" role="dialog" aria-modal="true" aria-labelledby="store-modal-title">
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="store-modal-title">Store New Memory</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-modal>✕</button>
+      </div>
+      <form id="store-form">
+        <div class="field">
+          <label class="field-label" for="store-title">Title</label>
+          <div class="field-control"><input id="store-title" type="text" placeholder="Optional (defaults to first line)" /></div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="store-type">Type</label>
+          <div class="field-control"><select id="store-type" class="select"></select></div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="store-scope">Scope</label>
+          <div class="field-control"><select id="store-scope" class="select"></select></div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="store-tags">Tags</label>
+          <div class="field-control"><input id="store-tags" type="text" placeholder="comma, separated" /></div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="store-content">Content</label>
+          <div class="field-control"><textarea id="store-content" class="input" rows="8" placeholder="Markdown body…"></textarea></div>
+        </div>
+        <div id="store-error" class="status-err hidden"></div>
+        <div class="actions" style="margin-top: 12px;">
+          <button type="submit" class="btn btn--accent" id="store-submit">Store</button>
+          <button type="button" class="btn btn--ghost" data-close-modal>Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- One-time API token reveal -->
+  <div class="modal hidden" id="tok-secret-modal" role="dialog" aria-modal="true" aria-labelledby="tok-secret-title">
+    <div class="modal-backdrop" data-close-tok-secret></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="tok-secret-title">Copy your API token</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-tok-secret>✕</button>
+      </div>
+      <p class="muted">This secret is shown <strong>once</strong>. Store it in your LLM client env — it cannot be retrieved later.</p>
+      <pre class="mem-detail tok-secret-value" id="tok-secret-value"></pre>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--accent" id="tok-copy-secret">Copy token</button>
+        <button type="button" class="btn btn--ghost" data-close-tok-secret>Done</button>
+      </div>
+      <p id="tok-secret-status" class="mem-status muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Login overlay -->
+  <div class="login hidden" id="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/static/logo.svg" width="44" height="44" alt="" class="brand-logo brand-logo--login" />
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">memory</h1>
+          <p>Admin sign in</p>
+        </div>
+      </div>
+      <form id="login-form" class="login-form">
+        <label class="login-field">
+          <span>Username</span>
+          <input id="login-username" type="text" autocomplete="username" placeholder="admin" />
+        </label>
+        <label class="login-field">
+          <span>Password</span>
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <div id="login-error" class="status-err hidden"></div>
+        <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

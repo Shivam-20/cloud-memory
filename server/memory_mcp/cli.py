@@ -55,10 +55,19 @@ def setup(
     gui: bool = typer.Option(
         False,
         "--gui",
-        help="Open the desktop GUI for entering/testing credentials.",
+        help="Open the tkinter desktop GUI for entering/testing credentials.",
+    ),
+    web: bool = typer.Option(
+        False,
+        "--web",
+        help="Open the modern web UI (localhost) in your default browser.",
     ),
 ) -> None:
     """Interactive credential wizard. Tests both connections, then saves."""
+    if web:
+        from .web.run import launch
+
+        raise typer.Exit(code=launch())
     if gui:
         from .setup_gui import main as gui_main
 
@@ -66,6 +75,22 @@ def setup(
     raise typer.Exit(
         code=run_setup(check_only=check, non_interactive=non_interactive, force=force)
     )
+
+
+@app.command()
+def ui(
+    port: int = typer.Option(0, "--port", help="Port (0 = auto-pick a free one)."),
+    host: str = typer.Option(
+        "127.0.0.1", "--host", help="Bind address (use 0.0.0.0 to expose on a network)."
+    ),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Do not auto-open the browser."
+    ),
+) -> None:
+    """Launch the modern web UI (same as `memory setup --web`)."""
+    from .web.run import launch
+
+    raise typer.Exit(code=launch(host=host, port=port, open_browser=not no_browser))
 
 
 @config_app.command("show")

@@ -1,0 +1,724 @@
+"""FastAPI app: JSON endpoints backing the memory skill web UI.
+
+Every endpoint wraps the existing Config / MemoryStore / R2Client / diagnose_mongo
+logic and returns a uniform ``{"ok": bool, ...}`` envelope so the frontend has
+one shape to handle. Errors never raise 500s for expected user-facing failures
+(bad config, missing creds, store errors) — they return ``ok: false`` with an
+``error`` message instead, matching how the tkinter GUI surfaces the same flows.
+
+The server binds 127.0.0.1 by default for local use. When hosted publicly,
+set ``MEMORY_ADMIN_PASSWORD`` (and optionally ``MEMORY_ADMIN_USERNAME``) to
+require an admin login; see ``web/auth.py``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, Request, Response
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+# Pure helpers (no tkinter dependency) — see web/helpers.py for rationale.
+from . import auth
+from .api_guide import build_api_guide, build_skill_prompt
+from .api_tokens import SCOPE_PRESETS, TokenStore
+from .helpers import (
+    clamp_limit,
+    coerce_ttl,
+    completeness_text,
+    derive_endpoint,
+)
+from ..config import (
+    DEFAULTS,
+    Config,
+    ConfigError,
+    config_dir,
+    config_path,
+    creds_path,
+    mask_secrets,
+)
+from ..r2 import R2Client, R2Error
+from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo
+# Capture the builtin before any function parameter named `type` shadows it
+# (the /api/memories query param is `type`). Handlers use _type(exc) to report
+# unexpected exception class names without tripping the shadow.
+_type = type
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+app = FastAPI(
+    title="memory HTTP API",
+    description=(
+        "Global searchable memory for LLMs (MongoDB Atlas + Cloudflare R2). "
+        "Machine clients use `Authorization: Bearer mem_tok_…` issued in the "
+        "admin UI. Human-friendly guide: `GET /api/guide`. "
+        "LLM skill install prompt: `GET /api/skill-prompt`."
+    ),
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
+# Expose static assets (index.html is served separately at "/" so we control
+# the exact root response; CSS/JS live under /static).
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+def _request_base_url(request: Request) -> str:
+    """Public base URL for this request (respects reverse-proxy headers lightly)."""
+    # Prefer explicit public URL if set (optional deploy env).
+    import os
+
+    forced = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if forced:
+        return forced
+    # X-Forwarded-* when behind a proxy (optional).
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if host:
+        return f"{proto}://{host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def custom_openapi() -> Dict[str, Any]:
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version or "1.0.0",
+        description=app.description,
+        routes=app.routes,
+    )
+    schema.setdefault("components", {}).setdefault("securitySchemes", {})[
+        "BearerAuth"
+    ] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "mem_tok_…",
+        "description": (
+            "API token from admin UI → API Tokens. "
+            "Scopes: memory:read, memory:write, memory:delete."
+        ),
+    }
+    # Document bearer on memory routes (informational; enforcement is middleware).
+    for path, methods in schema.get("paths", {}).items():
+        if path.startswith("/api/memories") or path == "/api/stats":
+            for method, op in methods.items():
+                if method in ("get", "post", "put", "patch", "delete"):
+                    op.setdefault("security", [{"BearerAuth": []}])
+    schema["externalDocs"] = {
+        "description": "JSON API guide (auth, request/response examples)",
+        "url": "/api/guide",
+    }
+    app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi  # type: ignore[method-assign]
+
+
+# ── Auth ───────────────────────────────────────────────────────────────────
+# Middleware guards /api/* when MEMORY_ADMIN_PASSWORD is set.
+# Accepts admin session cookie OR Bearer API token (scoped). Config / token
+# admin routes require cookie only. SPA + static stay public.
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
+        identity, err, status = auth.authorize_request(request)
+        if err:
+            return JSONResponse(status_code=status, content=_err(err))
+        request.state.auth = identity
+    return await call_next(request)
+
+# ── Response envelope helper ──────────────────────────────────────────────
+def _ok(**data: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ok": True}
+    out.update(data)
+    return out
+
+
+def _err(message: str, **data: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ok": False, "error": message}
+    out.update(data)
+    return out
+
+
+# ── Request models ────────────────────────────────────────────────────────
+# Field names mirror Config attributes (see config.py). All strings optional
+# so a partial save round-trips; the backend coerces TTL to int.
+class SaveConfigBody(BaseModel):
+    mongodb_uri: Optional[str] = None
+    mongodb_db: Optional[str] = None
+    memory_collection: Optional[str] = None
+    r2_account_id: Optional[str] = None
+    r2_access_key_id: Optional[str] = None
+    r2_secret_access_key: Optional[str] = None
+    r2_bucket: Optional[str] = None
+    r2_endpoint: Optional[str] = None
+    r2_public_base: Optional[str] = None
+    r2_presign_ttl: Optional[Any] = None
+
+
+class TestBody(BaseModel):
+    target: str = "all"  # "mongo" | "r2" | "all"
+
+
+class StoreMemoryBody(BaseModel):
+    content: str = ""
+    title: Optional[str] = None
+    type: Optional[str] = None
+    scope: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+class LoginBody(BaseModel):
+    username: str = ""
+    password: str = ""
+
+
+class CreateTokenBody(BaseModel):
+    name: str = ""
+    scopes: Optional[List[str]] = None
+    preset: Optional[str] = None  # read | write | read_write | full_memory | admin
+    expires_in_days: Optional[int] = None
+    expires_at: Optional[int] = None
+    allowed_ips: Optional[List[str]] = None
+
+
+class UpdateTokenBody(BaseModel):
+    name: Optional[str] = None
+    scopes: Optional[List[str]] = None
+    expires_at: Optional[int] = None
+    clear_expiry: bool = False
+    allowed_ips: Optional[List[str]] = None
+    unrevoke: bool = False
+
+# ── Field metadata shared with the frontend ───────────────────────────────
+# (label, attr, secret?, help text, section). Kept in sync with setup_gui.FIELDS
+# but defined here so the web UI is self-contained and tested independently.
+FIELDS = [
+    ("MongoDB URI *", "mongodb_uri", True, "Atlas connection string (Connect → Drivers)", "MongoDB"),
+    ("MongoDB database", "mongodb_db", False, "e.g. llm_memory", "MongoDB"),
+    ("Collection name", "memory_collection", False, "e.g. memories", "MongoDB"),
+    ("R2 account ID *", "r2_account_id", False, "Cloudflare dashboard → R2", "Cloudflare R2"),
+    ("R2 access key ID *", "r2_access_key_id", True, "from an R2 API token", "Cloudflare R2"),
+    ("R2 secret access key *", "r2_secret_access_key", True, "from an R2 API token", "Cloudflare R2"),
+    ("R2 bucket", "r2_bucket", False, "e.g. llm-memory", "Cloudflare R2"),
+    ("R2 endpoint", "r2_endpoint", False, "blank = auto: https://<acct>.r2.cloudflarestorage.com", "Cloudflare R2"),
+    ("R2 public base URL", "r2_public_base", False, "blank = private bucket", "Cloudflare R2"),
+    ("Presigned URL TTL (sec)", "r2_presign_ttl", False, "default 3600", "Cloudflare R2"),
+]
+
+TYPES = ["note", "fact", "decision", "task", "preference", "reference", "code", "conversation"]
+SCOPES = ["global", "project", "agent", "user"]
+
+
+# ── Health ────────────────────────────────────────────────────────────────
+@app.get("/api/health", tags=["meta"])
+def health() -> Dict[str, Any]:
+    """Lightweight liveness probe used by the launcher's wait-for-ready loop."""
+    return _ok(status="ok")
+
+
+# ── Public API docs for LLMs / integrators ────────────────────────────────
+@app.get("/api/guide", tags=["meta"])
+def api_guide(request: Request) -> Dict[str, Any]:
+    """Open API guide: auth, scopes, endpoints, request/response examples.
+
+    Public (no auth). Prefer this for LLM tooling; OpenAPI is also at
+    ``/openapi.json`` and Swagger UI at ``/docs``.
+    """
+    base = _request_base_url(request)
+    return _ok(guide=build_api_guide(base))
+
+
+@app.get("/api/skill-prompt", tags=["meta"])
+def skill_prompt(
+    request: Request,
+    format: str = "json",
+    token_env: str = "MEMORY_API_TOKEN",
+) -> Any:
+    """Paste-ready prompt that teaches an LLM to use this host as memory.
+
+    Query:
+      - ``format=json`` (default) → ``{ok, prompt, base_url, ...}``
+      - ``format=text`` or ``markdown`` → raw markdown body
+      - ``token_env`` → env var name referenced in the prompt
+    """
+    base = _request_base_url(request)
+    prompt = build_skill_prompt(base, token_env=token_env or "MEMORY_API_TOKEN")
+    fmt = (format or "json").strip().lower()
+    if fmt in ("text", "md", "markdown", "plain"):
+        return PlainTextResponse(prompt, media_type="text/markdown; charset=utf-8")
+    return _ok(
+        prompt=prompt,
+        base_url=base,
+        token_env=token_env or "MEMORY_API_TOKEN",
+        openapi_url=f"{base}/openapi.json",
+        docs_url=f"{base}/docs",
+        guide_url=f"{base}/api/guide",
+    )
+
+
+# ── Auth ──────────────────────────────────────────────────────────────────
+@app.post("/api/login")
+def login(body: LoginBody, request: Request, response: Response) -> Dict[str, Any]:
+    """Verify admin credentials and set the session cookie."""
+    if not auth.is_enabled():
+        return _ok(message="Auth is not enabled.")
+    if not auth.verify(body.username, body.password):
+        return _err("Invalid username or password.")
+    token = auth.create_token(body.username or auth.username())
+    # Secure cookies when the public URL is HTTPS (direct or via reverse proxy).
+    import os
+
+    trust_proxy = (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    is_https = request.url.scheme == "https" or (
+        trust_proxy and xf_proto == "https"
+    ) or (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").startswith("https://")
+    response.set_cookie(
+        auth.COOKIE_NAME,
+        token,
+        max_age=auth.SESSION_TTL,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
+    return _ok(username=auth.username())
+
+
+@app.post("/api/logout")
+def logout(response: Response) -> Dict[str, Any]:
+    """Clear the session cookie."""
+    response.delete_cookie(auth.COOKIE_NAME)
+    return _ok()
+
+
+@app.get("/api/me")
+def me(request: Request) -> Dict[str, Any]:
+    """Report auth state so the frontend can show/hide the login screen."""
+    if not auth.is_enabled():
+        return _ok(auth_enabled=False, authenticated=True, username=None)
+    token = request.cookies.get(auth.COOKIE_NAME)
+    user = auth.verify_token(token) if token else None
+    return _ok(auth_enabled=True, authenticated=bool(user), username=user)
+
+
+# ── Schema ────────────────────────────────────────────────────────────────
+@app.get("/api/schema")
+def schema() -> Dict[str, Any]:
+    """Static form definition so the frontend renders fields dynamically."""
+    return _ok(
+        fields=[
+            {"label": label, "attr": attr, "secret": secret, "help": help_text, "section": section}
+            for label, attr, secret, help_text, section in FIELDS
+        ],
+        types=TYPES,
+        scopes=SCOPES,
+        defaults=DEFAULTS,
+    )
+
+
+# ── Config ────────────────────────────────────────────────────────────────
+@app.get("/api/config")
+def get_config() -> Dict[str, Any]:
+    """Resolved config (secrets masked) + a one-line backend-status summary."""
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        return _err(f"Could not read config: {exc}")
+    data = mask_secrets(cfg.as_dict())
+    # Also surface the resolved endpoint (derived from account id if blank).
+    data["r2_resolved_endpoint"] = cfg.r2_resolved_endpoint or "(derived from account id)"
+    return _ok(
+        config=data,
+        complete=cfg.is_complete(),
+        missing=cfg.missing(),
+        status_line=completeness_text(cfg),
+        mongo_configured=cfg.is_mongo_configured(),
+        r2_configured=cfg.is_r2_configured(),
+    )
+
+
+@app.get("/api/config/raw")
+def get_raw_config() -> Dict[str, Any]:
+    """Unmasked current values for populating the edit form.
+
+    Served on a separate endpoint from the masked view so the form can
+    prefill real secrets while the read-only Config tab stays masked.
+    """
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        return _err(f"Could not read config: {exc}")
+    raw: Dict[str, Any] = {}
+    for _, attr, _, _, _ in FIELDS:
+        val = getattr(cfg, attr, "")
+        if attr == "r2_presign_ttl" and not val:
+            val = DEFAULTS["r2_presign_ttl"]
+        raw[attr] = val if val is not None else ""
+    return _ok(values=raw)
+
+
+@app.post("/api/config")
+def save_config(body: SaveConfigBody) -> Dict[str, Any]:
+    """Save the submitted fields (creds → creds.db, settings → config.toml).
+
+    Partial saves are allowed so Mongo can be filled and tested before R2
+    (and vice versa). ``complete`` / ``missing`` in the response reflect
+    overall readiness; they do not block the write.
+    """
+    try:
+        current = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        return _err(f"Could not read existing config: {exc}")
+
+    # Apply only the fields the frontend sent; preserve the rest.
+    updates: Dict[str, Any] = {}
+    for _, attr, _, _, _ in FIELDS:
+        raw = getattr(body, attr, None)
+        if raw is None:
+            continue
+        raw = str(raw).strip()
+        # Common paste mistake: space after "user: " in mongodb+srv URIs.
+        if attr == "mongodb_uri" and raw:
+            raw = raw.replace(" ", "")
+        if attr == "r2_presign_ttl":
+            updates[attr] = coerce_ttl(raw)
+        else:
+            updates[attr] = raw
+
+    # Build the new Config via dataclass replacement.
+    from dataclasses import replace
+
+    new_cfg = replace(current, **updates)
+
+    try:
+        path = new_cfg.save()
+    except Exception as exc:  # noqa: BLE001 — surface any save failure cleanly
+        return _err(f"Save failed: {exc}")
+    return _ok(
+        path=str(path),
+        complete=new_cfg.is_complete(),
+        missing=new_cfg.missing(),
+    )
+
+@app.get("/api/config/path")
+def config_path_info() -> Dict[str, Any]:
+    """Config file + credential-store paths and whether they exist."""
+    path = config_path()
+    cpath = creds_path()
+    folder = config_dir()
+    return _ok(
+        path=str(path),
+        creds_path=str(cpath),
+        folder=str(folder),
+        exists=path.exists(),
+        creds_exists=cpath.exists(),
+    )
+
+
+# ── API tokens (admin cookie only) ────────────────────────────────────────
+@app.get("/api/tokens")
+def list_tokens() -> Dict[str, Any]:
+    """List API tokens (metadata only — no secrets)."""
+    rows = [t.to_public_dict() for t in TokenStore().list()]
+    return _ok(tokens=rows, presets=SCOPE_PRESETS)
+
+
+@app.post("/api/tokens")
+def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
+    """Create a token. Plaintext secret is returned once."""
+    scopes = body.scopes
+    if body.preset:
+        preset = SCOPE_PRESETS.get((body.preset or "").strip())
+        if not preset:
+            return _err(
+                f"Unknown preset: {body.preset}. "
+                f"Choose one of: {', '.join(SCOPE_PRESETS)}"
+            )
+        scopes = preset
+    if not scopes:
+        return _err("scopes or preset is required")
+    created_by = "admin"
+    identity = getattr(request.state, "auth", None)
+    if identity and getattr(identity, "name", None):
+        created_by = identity.name
+    try:
+        rec, plaintext = TokenStore().create(
+            name=body.name,
+            scopes=scopes,
+            expires_in_days=body.expires_in_days,
+            expires_at=body.expires_at,
+            allowed_ips=body.allowed_ips,
+            created_by=created_by,
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"Could not create token: {exc}")
+    data = rec.to_public_dict()
+    data["token"] = plaintext
+    return _ok(
+        token=data,
+        warning="Copy the token now — it will not be shown again.",
+    )
+
+
+@app.patch("/api/tokens/{token_id}")
+def update_token(token_id: str, body: UpdateTokenBody) -> Dict[str, Any]:
+    """Update token metadata (name, scopes, expiry, IPs). Does not rotate secret."""
+    try:
+        rec = TokenStore().update(
+            token_id,
+            name=body.name,
+            scopes=body.scopes,
+            expires_at=body.expires_at,
+            clear_expiry=body.clear_expiry,
+            allowed_ips=body.allowed_ips,
+            unrevoke=body.unrevoke,
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    if not rec:
+        return _err("Token not found")
+    return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/revoke")
+def revoke_token(token_id: str) -> Dict[str, Any]:
+    rec = TokenStore().revoke(token_id)
+    if not rec:
+        return _err("Token not found")
+    return _ok(token=rec.to_public_dict())
+
+
+@app.delete("/api/tokens/{token_id}")
+def delete_token(token_id: str) -> Dict[str, Any]:
+    if not TokenStore().delete(token_id):
+        return _err("Token not found")
+    return _ok(deleted=True, id=token_id)
+
+
+# ── Connection tests ──────────────────────────────────────────────────────
+def _run_one_test(cfg: Config, target: str) -> Dict[str, Any]:
+    """Run a single backend test and return a result dict."""
+    if target == "mongo":
+        if not cfg.is_mongo_configured():
+            return {"target": "mongo", "ok": False, "message": "MongoDB URI is not set."}
+        md = diagnose_mongo(cfg)
+        msg = md.message()
+        if not md.ok and md.hint:
+            msg += "\n" + md.hint
+        return {"target": "mongo", "ok": md.ok, "message": msg}
+    if target == "r2":
+        if not cfg.is_r2_configured():
+            return {
+                "target": "r2",
+                "ok": False,
+                "message": "R2 is not fully configured (account id, access key id, secret access key).",
+            }
+        try:
+            r2 = R2Client(cfg)
+            rd = r2.diagnose()
+            return {"target": "r2", "ok": rd.ok, "message": rd.message()}
+        except R2Error as exc:
+            return {"target": "r2", "ok": False, "message": f"✗ R2 error: {exc}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"target": "r2", "ok": False, "message": f"✗ R2 error: {exc}"}
+    return {"target": target, "ok": False, "message": f"Unknown test target: {target}"}
+
+
+@app.post("/api/test")
+def test_connections(body: TestBody) -> Dict[str, Any]:
+    """Test one backend ('mongo' / 'r2') or 'all'. Returns per-backend results."""
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        return _err(f"Could not read config: {exc}")
+
+    target = (body.target or "all").strip().lower()
+    targets = ["mongo", "r2"] if target == "all" else [target]
+    if target not in ("mongo", "r2", "all"):
+        return _err(f"Unknown test target: {target}")
+
+    # Validate required fields up front for a friendlier message.
+    missing: List[str] = []
+    if "mongo" in targets and not cfg.is_mongo_configured():
+        missing.append("MONGODB_URI")
+    if "r2" in targets and not cfg.is_r2_configured():
+        missing += ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]
+    if missing:
+        return _err(f"Missing required for this test: {', '.join(missing)}", missing=missing)
+
+    results = [_run_one_test(cfg, t) for t in targets]
+    all_ok = all(r["ok"] for r in results)
+    return _ok(results=results, all_ok=all_ok)
+
+
+# ── Memories ──────────────────────────────────────────────────────────────
+def _store() -> MemoryStore:
+    """Load a MemoryStore, translating config errors into a clean marker.
+
+    The endpoint wraps the result and converts this into ``ok: false``.
+    """
+    return MemoryStore(Config.load())
+
+
+@app.get("/api/memories", tags=["memories"])
+def list_memories(
+    q: str = "",
+    type: Optional[str] = None,
+    scope: Optional[str] = None,
+    limit: int = 20,
+    page: int = 1,
+    skip: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Search (when ``q`` is non-empty) or list memories with filters.
+
+    Pagination: ``page`` (1-based) + ``limit`` (page size), or absolute ``skip``.
+    Response includes ``total``, ``page``, ``page_size``, ``total_pages``.
+    """
+    limit = clamp_limit(str(limit), minimum=1, maximum=200)
+    page_n = max(1, int(page or 1))
+    if skip is not None:
+        skip_n = max(0, int(skip))
+        page_n = (skip_n // limit) + 1
+    else:
+        skip_n = (page_n - 1) * limit
+    type_v = None if type in (None, "", "all") else type
+    scope_v = None if scope in (None, "", "all") else scope
+    query = (q or "").strip()
+    try:
+        store = _store()
+        total = store.count(query=query, scope=scope_v, type=type_v)
+        if query:
+            rows = store.search(
+                query, scope=scope_v, type=type_v, limit=limit, skip=skip_n
+            )
+        else:
+            rows = store.list(scope=scope_v, type=type_v, limit=limit, skip=skip_n)
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    total_pages = max(1, (total + limit - 1) // limit) if total else 1
+    if total == 0:
+        total_pages = 1
+    return _ok(
+        rows=rows,
+        count=len(rows),
+        total=total,
+        page=page_n,
+        page_size=limit,
+        total_pages=total_pages,
+        has_prev=page_n > 1,
+        has_next=page_n < total_pages and total > 0,
+    )
+
+
+@app.post("/api/memories", tags=["memories"])
+def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
+    """Store a new memory (R2 content + Mongo index)."""
+    content = (body.content or "").strip()
+    if not content:
+        return _err("content is required")
+    tags = [t.strip() for t in (body.tags or []) if t and t.strip()]
+    try:
+        doc = _store().store(
+            content=content,
+            title=(body.title or "").strip() or None,
+            type=(body.type or "").strip() or "note",
+            tags=tags,
+            scope=(body.scope or "").strip() or None,
+        )
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(memory=doc)
+
+
+@app.get("/api/stats", tags=["memories"])
+def stats() -> Dict[str, Any]:
+    """Aggregate counts by type / scope / project for the dashboard."""
+    try:
+        result = _store().stats()
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(stats=result)
+
+
+@app.get("/api/memories/{memory_id}", tags=["memories"])
+def get_memory(memory_id: str) -> Dict[str, Any]:
+    """Fetch a single memory (metadata + R2 content)."""
+    try:
+        doc = _store().get(memory_id, include_content=True)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(memory=doc)
+
+
+@app.delete("/api/memories/{memory_id}", tags=["memories"])
+def delete_memory(memory_id: str) -> Dict[str, Any]:
+    """Delete a memory from MongoDB + R2."""
+    try:
+        result = _store().delete(memory_id)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(deleted=result.get("deleted", True), id=memory_id)
+
+
+@app.post("/api/derive-endpoint")
+def derive(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve an R2 endpoint from account id + explicit endpoint.
+
+    Lets the form show a live 'Resolved endpoint' hint without duplicating
+    the derivation logic in JS.
+    """
+    account_id = str(body.get("account_id") or "")
+    endpoint = str(body.get("endpoint") or "")
+    return _ok(endpoint=derive_endpoint(account_id, endpoint))
+
+
+# ── SPA root ──────────────────────────────────────────────────────────────
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.exception_handler(404)
+def not_found_handler(_request, _exc):  # type: ignore[no-untyped-def]
+    # Single-page app: unknown non-/api routes fall back to index.html so deep
+    # links work. (API routes are not under this handler's typical paths.)
+    return JSONResponse(status_code=404, content=_err("Not found"))

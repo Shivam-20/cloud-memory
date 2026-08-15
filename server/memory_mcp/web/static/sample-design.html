@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>memory — Redesigned UI Sample</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    /* Sample-specific styles to illustrate the design */
+    :root {
+      --radius: 8px;
+      --gap: 16px;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    body {
+      font-family: var(--font-sans);
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      background: var(--background, #fafafa);
+      color: var(--foreground, #111);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: var(--gap) 24px;
+      background: var(--card-background, #fff);
+      border-bottom: 1px solid var(--border, #eee);
+    }
+    .brand {
+      display: flex;
+      align-items: gap;
+      gap: 12px;
+    }
+    .brand-mark {
+      font-size: 1.5rem;
+    }
+    .brand-text h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+    .brand-text p {
+      margin: 4px 0 0;
+      font-size: 0.9rem;
+      color: var(--muted, #666);
+    }
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border, #eee);
+      background: var(--card-background, #fff);
+    }
+    .tab {
+      flex: 1;
+      padding: 16px 24px;
+      font-size: 0.95rem;
+      font-weight: 500;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      position: relative;
+      color: var(--muted, #666);
+      transition: all 0.2s ease;
+    }
+    .tab:hover {
+      color: var(--foreground, #111);
+      background: var(--secondary-background, #f8f9ff);
+    }
+    .tab--active {
+      color: var(--foreground, #111);
+    }
+    .tab--active::after {
+      content: '';
+      position: absolute;
+      bottom: -1px;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: var(--primary, #0066ff);
+      border-radius: var(--radius) var(--radius) 0 0;
+    }
+    .tab-panels {
+      flex: 1;
+      overflow: hidden;
+      background: var(--background, #fafafa);
+    }
+    .tab-panel {
+      display: none;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+    }
+    .tab-panel--active {
+      display: block;
+    }
+    .content {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+    .sidebar {
+      width: 280px;
+      border-right: 1px solid var(--border, #eee);
+      background: var(--card-background, #fff);
+      overflow-y: auto;
+      padding: var(--gap);
+    }
+    .sidebar h2 {
+      margin-top: 0;
+      font-size: 1.1rem;
+      color: var(--foreground, #111);
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: var(--gap);
+      margin: var(--gap) 0;
+    }
+    .stat-card {
+      background: var(--secondary-background, #f8f9ff);
+      border-radius: var(--radius);
+      padding: 16px;
+      text-align: center;
+    }
+    .stat-value {
+      font-size: 1.5rem;
+      font-weight: 600;
+      color: var(--primary, #0066ff);
+    }
+    .stat-label {
+      font-size: 0.85rem;
+      color: var(--muted, #666);
+      margin-top: 4px;
+    }
+    .activity-list {
+      margin-top: var(--gap);
+    }
+    .activity-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border, #eee);
+    }
+    .activity-item:last-child {
+      border-bottom: none;
+    }
+    .activity-icon {
+      flex-shrink: 0;
+      width: 32px;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.9rem;
+    }
+    .activity-content {
+      flex: 1;
+    }
+    .activity-title {
+      font-weight: 500;
+      margin-bottom: 4px;
+    }
+    .activity-time {
+      font-size: 0.85rem;
+      color: var(--muted, #666);
+    }
+    .main-content {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: var(--gap);
+    }
+    .main-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: var(--gap);
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .main-header h2 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 600;
+    }
+    .toolbar {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .toolbar .input {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 12px;
+      border: 1px solid var(--border, #ddd);
+      border-radius: var(--radius);
+      font-size: 0.95rem;
+    }
+    .toolbar .btn {
+      padding: 8px 16px;
+      font-size: 0.9rem;
+      cursor: pointer;
+      border: none;
+      border-radius: var(--radius);
+      transition: all 0.2s ease;
+    }
+    .toolbar .btn:hover {
+      opacity: 0.9;
+      transform: translateY(-1px);
+    }
+    .toolbar .btn--accent {
+      background: var(--primary, #0066ff);
+      color: white;
+    }
+    .toolbar .btn--ghost {
+      background: transparent;
+      color: var(--foreground, #111);
+      border: 1px solid var(--border, #ddd);
+    }
+    .mem-body {
+      flex: 1;
+      display: flex;
+      gap: var(--gap);
+      overflow: hidden;
+    }
+    .mem-table-wrap {
+      flex: 0 0 380px;
+      border-right: 1px solid var(--border, #eee);
+    }
+    .mem-detail-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 12px 16px;
+      text-align: left;
+      font-size: 0.9rem;
+      border-bottom: 1px solid var(--border, #eee);
+    }
+    th {
+      font-weight: 600;
+      background: var(--table-header-background, #f8f9fa);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+    tr:hover {
+      background: var(--table-row-hover, #f5f5f5);
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+    .badge--note { background: #e3f2fd; color: #0d47a1; }
+    .badge--fact { background: #e8f5e9; color: #1b5e20; }
+    .badge--decision { background: #fff3e0; color: #e65100; }
+    .badge--task { background: #f3e5f5; color: #4a148c; }
+    .badge--reference { background: #fce4ec; color: #880e4f; }
+    .mem-detail {
+      background: var(--secondary-background, #f8f9ff);
+      border-radius: var(--radius);
+      padding: 16px;
+      overflow: auto;
+      height: 100%;
+      white-space: pre-wrap;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 0.9rem;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 48px 24px;
+      color: var(--muted, #666);
+    }
+    .empty-state-icon {
+      font-size: 4rem;
+      margin-bottom: 16px;
+    }
+    .empty-state-title {
+      font-size: 1.25rem;
+      margin-bottom: 8px;
+    }
+    .empty-state-desc {
+      font-size: 0.95rem;
+      line-height: 1.5;
+    }
+    .config-section {
+      margin-bottom: var(--gap);
+    }
+    .config-section h3 {
+      margin-top: 0;
+      margin-bottom: 12px;
+      font-size: 1.1rem;
+      color: var(--foreground, #111);
+    }
+    .config-group {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .config-label {
+      flex: 0 0 150px;
+      font-weight: 500;
+      color: var(--muted, #666);
+    }
+    .config-value {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 12px;
+      border: 1px solid var(--border, #ddd);
+      border-radius: var(--radius);
+      font-size: 0.95rem;
+      background: var(--card-background, #fff);
+    }
+    .help-content {
+      line-height: 1.6;
+      color: var(--foreground, #111);
+    }
+    .help-content h3 {
+      margin-top: 24px;
+      margin-bottom: 12px;
+      color: var(--foreground, #111);
+    }
+    .help-content p {
+      margin-bottom: 16px;
+    }
+    .help-content code {
+      background: var(--secondary-background, #f8f9ff);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 0.9rem;
+    }
+    @media (max-width: 900px) {
+      .content {
+        flex-direction: column;
+      }
+      .sidebar {
+        width: 100%;
+        height: 200px;
+        border-right: none;
+        border-bottom: 1px solid var(--border, #eee);
+      }
+      .main-content {
+        flex: 1;
+      }
+      .mem-body {
+        flex-direction: column;
+      }
+      .mem-table-wrap {
+        flex: none;
+        height: 200px;
+        border-right: none;
+        border-bottom: 1px solid var(--border, #eee);
+      }
+      .mem-detail-wrap {
+        height: calc(100% - 200px);
+      }
+      .config-label {
+        flex: 0 0 100px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🧠</span>
+      <div class="brand-text">
+        <h1>memory</h1>
+        <p>MongoDB Atlas search index + Cloudflare R2 content store</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="global-status" class="chip chip-idle" title="Backend readiness">checking…</span>
+      <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle theme">
+        <span class="theme-icon theme-icon--moon">🌙</span>
+        <span class="theme-icon theme-icon--sun">☀️</span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab tab--active" role="tab" aria-selected="true" data-tab="dashboard">Dashboard</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="configure">Configure</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="memories">Memories</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="help">Help</button>
+  </nav>
+
+  <main class="content">
+    <aside class="sidebar">
+      <h2>Overview</h2>
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-value">1,243</div>
+          <div class="stat-label">Total Memories</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value">456</div>
+          <div class="stat-label">Decisions</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value">321</div>
+          <div class="stat-label">Tasks</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value">187</div>
+          <div class="stat-label">References</div>
+        </div>
+      </div>
+      <h2>Recent Activity</h2>
+      <div class="activity-list">
+        <div class="activity-item">
+          <div class="activity-icon badge badge--decision">D</div>
+          <div class="activity-content">
+            <div class="activity-title">Configured memory system</div>
+            <div class="activity-time">2 hours ago</div>
+          </div>
+        </div>
+        <div class="activity-item">
+          <div class="activity-icon badge badge--note">N</div>
+          <div class="activity-content">
+            <div class="activity-title">Stored meeting notes</div>
+            <div class="activity-time">5 hours ago</div>
+          </div>
+        </div>
+        <div class="activity-item">
+          <div class="activity-icon badge badge--task">T</div>
+          <div class="activity-content">
+            <div class="activity-title">Updated project documentation</div>
+            <div class="activity-time">1 day ago</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <section class="tab-panels">
+      <!-- Dashboard Tab Panel -->
+      <div class="tab-panel tab-panel--active" id="dashboard-panel">
+        <div class="main-content">
+          <div class="main-header">
+            <h2>Dashboard</h2>
+            <div class="toolbar">
+              <button class="btn btn--accent">Store New Memory</button>
+              <button class="btn">Test Connections</button>
+              <button class="btn btn--ghost">Browse Memories</button>
+            </div>
+          </div>
+
+          <div class="mem-body">
+            <!-- Memories List Placeholder -->
+            <div class="mem-table-wrap">
+              <table class="mem-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Title</th>
+                    <th>Tags</th>
+                    <th>Updated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="badge badge--decision">D</span></td>
+                    <td>Use JWT for stateless auth</td>
+                    <td><span class="badge">auth</span><span class="badge">backend</span></td>
+                    <td>2 hours ago</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--note">N</span></td>
+                    <td>Meeting notes: Project kickoff</td>
+                    <td><span class="badge">meeting</span><span class="badge">planning</span></td>
+                    <td>5 hours ago</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--task">T</span></td>
+                    <td>Setup MongoDB Atlas cluster</td>
+                    <td><span class="badge">devops</span><span class="badge">database</span></td>
+                    <td>1 day ago</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Memory Detail Preview -->
+            <div class="mem-detail-wrap">
+              <p class="muted small">Preview (frontmatter + markdown body):</p>
+              <div class="mem-detail">
+---
+id: a1b2c3d4
+type: decision
+tags: [auth, backend]
+scope: project
+project: myapp
+agent: claude
+created_at: 2026-08-14T10:30:00Z
+---
+# Use JWT for stateless auth
+
+Decided on JWT (RS256). Access 15m, refresh 30d. Rotation every 90d. Rejected opaque session IDs (stateful).
+              </div>
+              <button class="btn btn--ghost mt-4">Copy Content</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Configure Tab Panel -->
+      <div class="tab-panel" id="configure-panel">
+        <div class="main-content">
+          <div class="main-header">
+            <h2>Configure</h2>
+          </div>
+
+          <div class="config-section">
+            <h3>MongoDB Atlas</h3>
+            <div class="config-group">
+              <div class="config-label">Connection URI</div>
+              <input type="text" class="config-value" value="mongodb+srv://test11:*****@encryptofy.dkgjyx7.mongodb.net/llm_memory" placeholder="Enter MongoDB connection string" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Database Name</div>
+              <input type="text" class="config-value" value="llm_memory" placeholder="Database name" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Collection Name</div>
+              <input type="text" class="config-value" value="memories" placeholder="Collection name" />
+            </div>
+          </div>
+
+          <div class="config-section">
+            <h3>Cloudflare R2</h3>
+            <div class="config-group">
+              <div class="config-label">Account ID</div>
+              <input type="text" class="config-value" value="*****" placeholder="Cloudflare Account ID" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Access Key ID</div>
+              <input type="text" class="config-value" value="*****" placeholder="Access Key ID" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Secret Access Key</div>
+              <input type="password" class="config-value" value="*****" placeholder="Secret Access Key" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Bucket Name</div>
+              <input type="text" class="config-value" value="memory-bucket" placeholder="Bucket name" />
+            </div>
+          </div>
+
+          <div class="config-section">
+            <h3>Search Settings</h3>
+            <div class="config-group">
+              <div class="config-label">Default Limit</div>
+              <input type="number" class="config-value" value="10" min="1" max="100" />
+            </div>
+            <div class="config-group">
+              <div class="config-label">Search Timeout (s)</div>
+              <input type="number" class="config-value" value="30" min="5" max="300" />
+            </div>
+          </div>
+
+          <div class="toolbar" style="margin-top: 24px;">
+            <button class="btn btn--accent">Save Configuration</button>
+            <button class="btn">Test All Connections</button>
+            <button class="btn btn--ghost">Reset to Defaults</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Memories Tab Panel -->
+      <div class="tab-panel" id="memories-panel">
+        <div class="main-content">
+          <div class="main-header">
+            <h2>Memories</h2>
+            <div class="toolbar">
+              <input type="text" class="input" placeholder="Search memories..." />
+              <button class="btn btn--accent">Store New Memory</button>
+              <button class="btn">Advanced Search</button>
+            </div>
+          </div>
+
+          <div class="mem-body">
+            <!-- Memories List -->
+            <div class="mem-table-wrap">
+              <table class="mem-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Title</th>
+                    <th>Tags</th>
+                    <th>Updated</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="badge badge--decision">D</span></td>
+                    <td>Use JWT for stateless auth</td>
+                    <td><span class="badge">auth</span><span class="badge">backend</span></td>
+                    <td>2 hours ago</td>
+                    <td>2.1 KB</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--note">N</span></td>
+                    <td>Meeting notes: Project kickoff</td>
+                    <td><span class="badge">meeting</span><span class="badge">planning</span></td>
+                    <td>5 hours ago</td>
+                    <td>15.3 KB</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--task">T</span></td>
+                    <td>Setup MongoDB Atlas cluster</td>
+                    <td><span class="badge">devops</span><span class="badge">database</span></td>
+                    <td>1 day ago</td>
+                    <td>8.7 KB</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--fact">F</span></td>
+                    <td>Python 3.11 performance improvements</td>
+                    <td><span class="badge">python</span><span class="badge">performance</span></td>
+                    <td>2 days ago</td>
+                    <td>3.2 KB</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--reference">R</span></td>
+                    <td>Project architecture diagram</td>
+                    <td><span class="badge">diagram</span><span class="badge">architecture</span></td>
+                    <td>3 days ago</td>
+                    <td>1.2 MB</td>
+                  </tr>
+                  <tr>
+                    <td><span class="badge badge--note">N</span></td>
+                    <td>API endpoint design notes</td>
+                    <td><span class="badge">api</span><span class="badge">design</span></td>
+                    <td>4 days ago</td>
+                    <td>7.8 KB</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Memory Detail Preview -->
+            <div class="mem-detail-wrap">
+              <p class="muted small">Preview (select a memory to view details):</p>
+              <div class="mem-detail">
+Select a memory from the list above to view its detailed content here.
+The preview will show the frontmatter metadata and formatted markdown body.
+              </div>
+              <div class="toolbar" style="margin-top: 16px;">
+                <button class="btn btn--ghost">Copy Content</button>
+                <button class="btn btn--ghost">Edit Memory</button>
+                <button class="btn btn--ghost">Delete Memory</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Help Tab Panel -->
+      <div class="tab-panel" id="help-panel">
+        <div class="main-content">
+          <div class="main-header">
+            <h2>Help & Documentation</h2>
+          </div>
+
+          <div class="help-content">
+            <p>Welcome to the memory system help documentation. This guide will help you understand how to use the memory system effectively.</p>
+
+            <h3>Getting Started</h3>
+            <p>The memory system allows you to store and retrieve information using natural language queries. Memories can be of different types:</p>
+            <ul>
+              <li><strong>Notes</strong> (N): General information, meeting notes, ideas</li>
+              <li><strong>Facts</strong> (F): Verified information, data points, references</li>
+              <li><strong>Decisions</strong> (D): Choices made, conclusions, resolutions</li>
+              <li><strong>Tasks</strong> (T): Action items, todo items, work to be done</li>
+              <li><strong>References</strong> (R): Files, documents, links to external resources</li>
+            </ul>
+
+            <h3>Storing Memories</h3>
+            <p>To store a new memory, click the "Store New Memory" button in the Dashboard or Memories tab. You'll be prompted to:</p>
+            <ol>
+              <li>Select a memory type</li>
+              <li>Enter a title</li>
+              <li>Add tags (optional)</li>
+              <li>Enter the content in markdown format</li>
+              <li>Click "Store" to save the memory</li>
+            </ol>
+
+            <h3>Searching Memories</h3>
+            <p>Use the search bar in the Memories tab to find memories by:</p>
+            <ul>
+              <li>Title or content</li>
+              <li>Tags</li>
+              <li>Memory type</li>
+              <li>Date ranges</li>
+            </ul>
+            <p>Advanced search options are available by clicking the "Advanced Search" button.</p>
+
+            <h3>Configuration</h3>
+            <p>The Configure tab allows you to set up connections to:</p>
+            <ul>
+              <li><strong>MongoDB Atlas</strong>: For storing memory metadata and enabling text search</li>
+              <li><strong>Cloudflare R2</strong>: For storing large memory content (files, images, etc.)</li>
+            </ul>
+            <p>Both services offer free tiers suitable for getting started.</p>
+
+            <h3>Keyboard Shortcuts</h3>
+            <ul>
+              <li><strong>Ctrl + N</strong>: Store new memory</li>
+              <li><strong>Ctrl + F</strong>: Focus search bar</li>
+              <li><strong>Ctrl + S</strong>: Save configuration</li>
+              <li><strong>Escape</strong>: Close dialogs/popovers</li>
+            </ul>
+
+            <h3>Support</h3>
+            <p>For additional help, please refer to the official documentation or contact support.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Tab switching functionality
+    document.addEventListener('DOMContentLoaded', function() {
+      const tabs = document.querySelectorAll('.tab');
+      const tabPanels = document.querySelectorAll('.tab-panel');
+
+      tabs.forEach(tab => {
+        tab.addEventListener('click', function() {
+          // Remove active class from all tabs
+          tabs.forEach(t => t.classList.remove('tab--active'));
+          // Add active class to clicked tab
+          this.classList.add('tab--active');
+
+          // Hide all tab panels
+          tabPanels.forEach(panel => panel.classList.remove('tab-panel--active'));
+          // Show the selected tab panel
+          const tabId = this.getAttribute('data-tab') + '-panel';
+          document.getElementById(tabId).classList.add('tab-panel--active');
+        });
+      });
+    });
+  </script>
+</body>
+</html>

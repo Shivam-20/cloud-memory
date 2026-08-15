@@ -5,19 +5,22 @@ content agents write. Read this before deploying it shared or on a server.
 
 ## Credential storage
 
-- The interactive `memory setup` writes `~/.config/memory/config.toml`.
-  - Directory is created with mode **0700**; the file with **0600** (owner
+- The interactive `memory setup` writes backend credentials to
+  `~/.config/memory/creds.db` (SQLite) and non-secret settings to
+  `~/.config/memory/config.toml`.
+  - Directory is created with mode **0700**; both files with **0600** (owner
     read/write only). On filesystems that don't support POSIX modes (some
-    Windows/network mounts) the chmod is a no-op — store the file elsewhere
+    Windows/network mounts) the chmod is a no-op — store the files elsewhere
     (e.g. an encrypted volume) and point `MEMORY_CONFIG_DIR` at it.
-- **Env vars override the file.** This is intentional for CI/containers, but
+- **Env vars override both files.** This is intentional for CI/containers, but
   means secrets may appear in process listings (`ps`) and shell history. Prefer
-  the config file for interactive use; use a secrets manager in CI.
+  the credential store / config file for interactive use; use a secrets manager
+  in CI.
 - `memory config show` **masks** secret values (`MONGODB_URI`,
   `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Never paste raw values into
   issues, screenshots, or chat.
-- `.gitignore` excludes `.env`, `config.toml`, and common secret filenames.
-  Don't override this.
+- `.gitignore` excludes `.env`, `config.toml`, `*.sqlite*`, and common secret
+  filenames. Don't override this.
 
 ## Network access
 
@@ -74,12 +77,25 @@ Each memory carries `agent` (which tool wrote it), `source`, and timestamps —
 use these to trace provenance. There is no built-in audit log of reads/writes;
 add one at the application layer if required.
 
+## HTTP API tokens (hosted UI)
+
+When the web UI is exposed with `MEMORY_ADMIN_PASSWORD`, issue **Bearer API
+tokens** for LLMs instead of sharing the admin password. See
+`references/api-tokens.md`.
+
+- Secrets are stored as SHA-256 hashes in `~/.config/memory/tokens.db` (0600).
+- Plaintext is shown **once** at create time.
+- Scopes: `memory:read`, `memory:write`, `memory:delete` (config stays admin-cookie-only).
+- Optional per-token IP/CIDR allowlist; set `MEMORY_TRUST_PROXY=1` only behind a
+  trusted reverse proxy so `X-Forwarded-For` is honoured.
+- Revoke immediately if a token leaks; prefer expiry for LLM keys.
+
 ## Threat model summary
 
 - **Credential theft from disk:** mitigated by 0600 perms; raise by using an
   encrypted home / secrets manager.
-- **Credential leak via process list:** avoid by preferring the config file
-  over env vars on shared machines.
+- **Credential leak via process list:** avoid by preferring the credential
+  store / config file over env vars on shared machines.
 - **Unintended public exposure:** mitigated by private-bucket default; do not
   set `R2_PUBLIC_BASE` casually.
 - **Cross-tenant leakage:** not solved by `scope`; use separate backends per

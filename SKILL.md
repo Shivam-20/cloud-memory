@@ -59,8 +59,9 @@ memory setup
 ```
 
 The interactive wizard prompts for the MongoDB URI + DB/collection and the
-R2 account/keys/bucket, **live-tests both connections**, and saves the result
-to `~/.config/memory/config.toml` (chmod 0600). It can also create the R2
+R2 account/keys/bucket, **live-tests both connections**, and saves the result:
+credentials to `~/.config/memory/creds.db` (SQLite) and settings to
+`~/.config/memory/config.toml` (both chmod 0600). It can also create the R2
 bucket if it doesn't exist.
 
 Alternatives: set the `MONGODB_*` / `R2_*` env vars directly (they override the

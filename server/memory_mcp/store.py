@@ -288,10 +288,12 @@ class MemoryStore:
         project: Optional[str] = None,
         type: Optional[str] = None,
         limit: int = 20,
+        skip: int = 0,
     ) -> List[Dict[str, Any]]:
         """Full-text search. Returns preview dicts (no full content fetch).
 
         v1 uses Mongo $text. v2 will add vector hybrid ranking.
+        ``skip`` enables offset pagination (page * page_size).
         """
         self.ensure_indexes()
         q = (query or "").strip()
@@ -311,7 +313,8 @@ class MemoryStore:
         # Sort by text relevance when there's a query. Some backends (e.g.
         # mongomock used in tests) don't implement $text or {"$meta": "textScore"};
         # in that case fall back to a regex scan so search still returns results.
-        limit_n = max(1, min(limit, 200))
+        limit_n = max(1, min(int(limit), 200))
+        skip_n = max(0, int(skip))
         results: List[Dict[str, Any]] = []
 
         def _collect(cursor) -> None:
@@ -332,6 +335,8 @@ class MemoryStore:
             cursor = self._coll.find(filt, projection)
             if q:
                 cursor = cursor.sort([("score", {"$meta": "textScore"})])
+            if skip_n:
+                cursor = cursor.skip(skip_n)
             _collect(cursor.limit(limit_n))
         except (OperationFailure, TypeError):
             # Backend doesn't support $text / textScore (e.g. mongomock).
@@ -341,10 +346,46 @@ class MemoryStore:
             fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
             if regex:
                 fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
-            cursor = self._coll.find(fb_filt, {"embedding": 0}).limit(limit_n)
-            _collect(cursor)
+            cursor = self._coll.find(fb_filt, {"embedding": 0})
+            if skip_n:
+                cursor = cursor.skip(skip_n)
+            _collect(cursor.limit(limit_n))
 
         return results
+
+    def count(
+        self,
+        *,
+        query: str = "",
+        tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        type: Optional[str] = None,
+    ) -> int:
+        """Count memories matching the same filters as list/search."""
+        self.ensure_indexes()
+        q = (query or "").strip()
+        base: Dict[str, Any] = {}
+        if tags:
+            base["tags"] = {"$in": list(tags)}
+        if scope:
+            base["scope"] = scope
+        if project:
+            base["project"] = project
+        if type:
+            base["type"] = type
+
+        if q:
+            filt = dict(base)
+            filt["$text"] = {"$search": q}
+            try:
+                return int(self._coll.count_documents(filt))
+            except Exception:  # noqa: BLE001 — mongomock / no $text index
+                regex = {"$regex": q, "$options": "i"}
+                fb_filt = dict(base)
+                fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
+                return int(self._coll.count_documents(fb_filt))
+        return int(self._coll.count_documents(base))
 
     # ── Get / download ───────────────────────────────────────────────
     def get(self, memory_id: str, *, include_content: bool = True) -> Dict[str, Any]:
@@ -496,8 +537,12 @@ class MemoryStore:
         project: Optional[str] = None,
         type: Optional[str] = None,
         limit: int = 50,
+        skip: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Filtered listing (no full-text). Returns previews."""
+        """Filtered listing (no full-text). Returns previews.
+
+        ``skip`` enables offset pagination (page * page_size).
+        """
         self.ensure_indexes()
         filt: Dict[str, Any] = {}
         if tags:
@@ -508,10 +553,13 @@ class MemoryStore:
             filt["project"] = project
         if type:
             filt["type"] = type
+        limit_n = max(1, min(int(limit), 500))
+        skip_n = max(0, int(skip))
         cursor = (
             self._coll.find(filt, {"embedding": 0})
             .sort("created_at", -1)
-            .limit(max(1, min(limit, 500)))
+            .skip(skip_n)
+            .limit(limit_n)
         )
         out: List[Dict[str, Any]] = []
         for doc in cursor:

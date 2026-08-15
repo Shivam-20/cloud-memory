@@ -1,0 +1,121 @@
+# API tokens (LLM / machine access)
+
+The hosted memory web UI can issue **Bearer API tokens** so LLMs and scripts
+call the HTTP API without the admin password or browser session.
+
+Admin login (cookie) is still used for Configure, connection tests, and token
+management. Tokens only access **memory** endpoints, according to their scopes.
+
+## Create a token
+
+1. Sign in to the web UI as admin.
+2. Open **API Tokens**.
+3. Name the token (e.g. `claude-code`), pick a preset, optional expiry and IPs.
+4. Click **Create token** and **copy the secret once** — it is never shown again.
+
+Plaintext format:
+
+```text
+mem_tok_<id>_<secret>
+```
+
+Stored on the server: SHA-256 hash only, in `~/.config/memory/tokens.db` (mode 0600).
+
+## Use from an LLM or script
+
+```http
+Authorization: Bearer mem_tok_…
+```
+
+Examples:
+
+```bash
+# Search / list (needs memory:read)
+curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  "http://HOST:8080/api/memories?q=authentication&limit=10"
+
+# Store (needs memory:write)
+curl -sS -X POST -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Use JWT","type":"decision","content":"RS256 for APIs","tags":["auth"]}' \
+  "http://HOST:8080/api/memories"
+
+# Get one (memory:read)
+curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  "http://HOST:8080/api/memories/<id>"
+
+# Delete (memory:delete)
+curl -sS -X DELETE -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  "http://HOST:8080/api/memories/<id>"
+
+# Stats (memory:read)
+curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  "http://HOST:8080/api/stats"
+```
+
+## Scopes (ACL)
+
+| Scope | Endpoints |
+|-------|-----------|
+| `memory:read` | `GET /api/memories`, `GET /api/memories/{id}`, `GET /api/stats` |
+| `memory:write` | `POST /api/memories` |
+| `memory:delete` | `DELETE /api/memories/{id}` |
+| `admin` | Reserved; **config and token admin still require the admin cookie** |
+
+### UI presets
+
+| Preset | Scopes |
+|--------|--------|
+| Read only | `memory:read` |
+| Write only | `memory:write` |
+| Read + write | `memory:read`, `memory:write` |
+| Full memory | read + write + delete |
+
+Missing scope → HTTP **403**. Expired / revoked / bad token → **401**.
+
+## Optional IP allowlist
+
+When creating a token you can restrict callers to specific IPs or CIDRs
+(e.g. `203.0.113.10` or `10.0.0.0/8`). Empty = any IP.
+
+If the server sits behind a reverse proxy, set:
+
+```bash
+Environment=MEMORY_TRUST_PROXY=1
+```
+
+so the client IP is taken from the first `X-Forwarded-For` hop. Without this,
+only the direct TCP peer is checked (often the proxy itself).
+
+## Admin API (cookie session only)
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/api/tokens` | List (no secrets) |
+| `POST` | `/api/tokens` | Create; returns plaintext once |
+| `PATCH` | `/api/tokens/{id}` | Update name/scopes/expiry/IPs |
+| `POST` | `/api/tokens/{id}/revoke` | Soft revoke |
+| `DELETE` | `/api/tokens/{id}` | Hard delete |
+
+Create body example:
+
+```json
+{
+  "name": "cursor",
+  "preset": "read_write",
+  "expires_in_days": 30,
+  "allowed_ips": ["203.0.113.0/24"]
+}
+```
+
+Or pass explicit `"scopes": ["memory:read", "memory:write"]` instead of `preset`.
+
+## Security notes
+
+- Prefer short expiry for LLM keys; revoke when a tool is decommissioned.
+- Never commit tokens or put them in screenshots/logs.
+- Prefer HTTPS in front of the UI before using tokens over the public internet.
+- Stdio MCP (`memory-mcp`) does **not** use these tokens — it talks to Mongo/R2
+  with local config. Tokens are only for the **hosted HTTP API**.
+
+See also `references/security.md`.

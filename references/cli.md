@@ -19,7 +19,7 @@ datetimes are ISO-8601. Exit codes: 0 ok, 1 store/config error, 2 not found.
 memory setup [--check] [--non-interactive] [--force] [--gui]
 ```
 
-- (default) prompts for Mongo + R2 in the terminal, tests both, saves `~/.config/memory/config.toml`
+- (default) prompts for Mongo + R2 in the terminal, tests both, saves `~/.config/memory/config.toml` + `~/.config/memory/creds.db`
 - `--check` — only test the current config (no prompts)
 - `--non-interactive` — read env/flags only; error if incomplete (CI)
 - `--force` — overwrite an existing config file

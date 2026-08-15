@@ -11,6 +11,7 @@ from memory_mcp.config import (
     Config,
     ConfigError,
     config_path,
+    creds_path,
     mask_secrets,
 )
 
@@ -104,3 +105,77 @@ def test_resolved_endpoint_derived_from_account():
     assert cfg.r2_resolved_endpoint == "https://abc123.r2.cloudflarestorage.com"
     cfg2 = Config(r2_account_id="abc123", r2_endpoint="https://custom.example/")
     assert cfg2.r2_resolved_endpoint == "https://custom.example"
+
+
+# ── SQLite credential store ───────────────────────────────────────────────
+def test_credentials_saved_to_sqlite_not_toml(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    cfg = Config(
+        mongodb_uri="mongodb+srv://u:p@h/",
+        mongodb_db="rt", memory_collection="mem",
+        r2_account_id="acct", r2_access_key_id="ak", r2_secret_access_key="sk",
+        r2_bucket="b",
+    )
+    cfg.save()
+    # Secrets must not land in config.toml.
+    toml_text = (tmp_path / "config.toml").read_text()
+    assert "mongodb+srv://u:p@h/" not in toml_text
+    assert "sk" not in toml_text
+    assert "ak" not in toml_text
+    # But they round-trip through Config.load() from creds.db.
+    cfg2 = Config.load(allow_partial=True)
+    assert cfg2.mongodb_uri == "mongodb+srv://u:p@h/"
+    assert cfg2.r2_secret_access_key == "sk"
+    assert cfg2.r2_bucket == "b"
+    assert cfg2.is_complete()
+
+
+def test_credentials_store_file_perms(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    cfg = Config(
+        mongodb_uri="mongodb://x", r2_account_id="a",
+        r2_access_key_id="k", r2_secret_access_key="s",
+    )
+    cfg.save()
+    cpath = creds_path()
+    assert cpath == tmp_path / "creds.db"
+    assert cpath.exists()
+    mode = cpath.stat().st_mode & 0o777
+    assert mode == 0o600
+
+
+def test_sqlite_creds_override_legacy_toml(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    # A pre-SQLite install has creds in config.toml; creds.db holds the current
+    # value and must win.
+    (tmp_path / "config.toml").write_text(
+        'mongodb_uri = "mongodb://stale"\n'
+        'r2_account_id = "a"\nr2_access_key_id = "k"\nr2_secret_access_key = "s"\n'
+    )
+    cfg = Config(
+        mongodb_uri="mongodb://fresh",
+        r2_account_id="a", r2_access_key_id="k", r2_secret_access_key="s",
+    )
+    cfg.save()
+    loaded = Config.load(allow_partial=True)
+    assert loaded.mongodb_uri == "mongodb://fresh"
+
+
+def test_clearing_credential_removes_from_store(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    cfg = Config(
+        mongodb_uri="mongodb://x", r2_account_id="a",
+        r2_access_key_id="k", r2_secret_access_key="s",
+    )
+    cfg.save()
+    assert Config.load(allow_partial=True).mongodb_uri == "mongodb://x"
+
+    # Re-save with the URI cleared → removed from creds.db, not left stale.
+    cleared = Config(
+        mongodb_uri="",
+        r2_account_id="a", r2_access_key_id="k", r2_secret_access_key="s",
+    )
+    cleared.save()
+    reloaded = Config.load(allow_partial=True)
+    assert reloaded.mongodb_uri == ""
+    assert not reloaded.is_complete()

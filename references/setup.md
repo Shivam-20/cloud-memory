@@ -67,8 +67,9 @@ You'll be prompted for:
 | `R2_PRESIGN_TTL` | seconds; default 3600 |
 
 The wizard **live-tests both connections** before saving. If the R2 bucket is
-missing it offers to create it. On success it writes
-`~/.config/memory/config.toml` with mode 0600.
+missing it offers to create it. On success it writes backend credentials to
+`~/.config/memory/creds.db` (SQLite) and non-secret settings to
+`~/.config/memory/config.toml`, both with mode 0600.
 
 The desktop GUI (`memory setup --gui`) has three tabs:
 
@@ -82,8 +83,8 @@ The desktop GUI (`memory setup --gui`) has three tabs:
   markdown body, copy id/content, and delete with confirmation.
 
 GUI preferences (theme + window size) persist in `~/.config/memory/gui.json`
-(next to config.toml, honouring `MEMORY_CONFIG_DIR`). A dark-mode toggle lives in
-the window header.
+(next to config.toml and creds.db, honouring `MEMORY_CONFIG_DIR`). A dark-mode
+toggle lives in the window header.
 
 ### Verify
 

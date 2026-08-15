@@ -2,8 +2,8 @@
 
 The server is a local **stdio** process: `python -m memory_mcp.server`
 (console script: `memory-mcp`). After `memory setup`, register it once per
-tool you use. Credentials are read from `~/.config/memory/config.toml` (or
-env vars) at startup — you do **not** put secrets in the MCP config.
+tool you use. Credentials are read from `~/.config/memory/creds.db` (SQLite)
+or env vars at startup — you do **not** put secrets in the MCP config.
 
 The bundled `restore.sh --global-only` can auto-register for several tools;
 the manual snippets below cover the rest.
@@ -131,8 +131,8 @@ Add to `.kilocode/mcp.json` (or the Kilocode MCP settings UI):
 
 ## Passing credentials via env (optional)
 
-If a tool can't see `~/.config/memory/config.toml` (e.g. sandboxed), inject the
-env vars in the server definition:
+If a tool can't see `~/.config/memory/creds.db` / `config.toml` (e.g. sandboxed),
+inject the env vars in the server definition:
 
 ```json
 "env": {

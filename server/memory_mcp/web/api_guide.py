@@ -1,0 +1,434 @@
+"""Public API guide + LLM skill-install prompt for the hosted memory HTTP API.
+
+Used by:
+  - GET /api/guide  — machine-readable docs (auth, endpoints, request/response)
+  - GET /api/skill-prompt — ready-to-paste prompt that teaches an LLM to use this API
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+
+MEMORY_TYPES = [
+    "note",
+    "fact",
+    "decision",
+    "task",
+    "preference",
+    "reference",
+    "code",
+    "conversation",
+]
+MEMORY_SCOPES = ["global", "project", "agent", "user"]
+
+SCOPES_DOC = [
+    {
+        "scope": "memory:read",
+        "allows": [
+            "GET /api/memories",
+            "GET /api/memories/{id}",
+            "GET /api/stats",
+            "GET /api/guide",
+            "GET /api/skill-prompt",
+        ],
+    },
+    {
+        "scope": "memory:write",
+        "allows": ["POST /api/memories"],
+    },
+    {
+        "scope": "memory:delete",
+        "allows": ["DELETE /api/memories/{id}"],
+    },
+]
+
+
+def build_api_guide(base_url: str) -> Dict[str, Any]:
+    """Structured API reference for humans and LLM tools."""
+    base = (base_url or "").rstrip("/")
+    return {
+        "name": "memory HTTP API",
+        "version": "1",
+        "base_url": base,
+        "description": (
+            "Global searchable memory for LLMs. Content lives in Cloudflare R2 "
+            "(.md files); MongoDB Atlas provides full-text search. Clients "
+            "authenticate with a Bearer API token issued in the admin UI."
+        ),
+        "auth": {
+            "type": "http",
+            "scheme": "bearer",
+            "header": "Authorization: Bearer <token>",
+            "token_format": "mem_tok_<id>_<secret>",
+            "how_to_get_token": (
+                "Sign in to the web UI as admin → API Tokens tab → Create token "
+                "(choose scopes; secret is shown once)."
+            ),
+            "scopes": SCOPES_DOC,
+            "errors": {
+                "401": "Missing/invalid/expired/revoked token",
+                "403": "Valid token but missing required scope, or admin-only route",
+            },
+            "admin_only": [
+                "/api/config*",
+                "/api/test",
+                "/api/tokens*",
+                "/api/schema",
+                "/api/derive-endpoint",
+            ],
+            "public_no_auth": [
+                "/api/health",
+                "/api/login",
+                "/api/me",
+                "/api/guide",
+                "/api/skill-prompt",
+                "/openapi.json",
+                "/docs",
+                "/redoc",
+            ],
+        },
+        "envelope": {
+            "success": {"ok": True, "...": "endpoint-specific fields"},
+            "error": {"ok": False, "error": "human-readable message"},
+        },
+        "memory_types": MEMORY_TYPES,
+        "memory_scopes": MEMORY_SCOPES,
+        "openapi": f"{base}/openapi.json",
+        "swagger_ui": f"{base}/docs",
+        "redoc": f"{base}/redoc",
+        "endpoints": _endpoints(base),
+        "quickstart": {
+            "env": {
+                "MEMORY_API_BASE": base,
+                "MEMORY_API_TOKEN": "mem_tok_… (from API Tokens tab)",
+            },
+            "search": (
+                f'curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" '
+                f'"{base}/api/memories?q=authentication&limit=10&page=1"'
+            ),
+            "store": (
+                f"curl -sS -X POST -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
+                f"-H 'Content-Type: application/json' "
+                f"-d '{{\"title\":\"Use JWT\",\"type\":\"decision\","
+                f"\"content\":\"RS256 for APIs\",\"tags\":[\"auth\"]}}' "
+                f'"{base}/api/memories"'
+            ),
+        },
+    }
+
+
+def _endpoints(base: str) -> List[Dict[str, Any]]:
+    b = base
+    return [
+        {
+            "method": "GET",
+            "path": "/api/health",
+            "auth": None,
+            "use": "Liveness probe.",
+            "request": {"query": {}, "body": None},
+            "response_ok": {"ok": True, "status": "ok"},
+        },
+        {
+            "method": "GET",
+            "path": "/api/guide",
+            "auth": None,
+            "use": "This document — full API usage guide as JSON.",
+            "request": {"query": {}, "body": None},
+            "response_ok": {"ok": True, "guide": {"...": "..."}},
+        },
+        {
+            "method": "GET",
+            "path": "/api/skill-prompt",
+            "auth": None,
+            "use": "Returns a paste-ready prompt for teaching an LLM to use this memory API.",
+            "request": {
+                "query": {
+                    "token_placeholder": "optional; default MEMORY_API_TOKEN env name",
+                },
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "prompt": "...markdown skill prompt...",
+                "base_url": b,
+            },
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories",
+            "auth": "memory:read",
+            "use": (
+                "List or full-text search memories. Empty q = recent list; "
+                "non-empty q = search. Paginated."
+            ),
+            "request": {
+                "query": {
+                    "q": "string (optional) search text",
+                    "type": f"optional one of {MEMORY_TYPES}",
+                    "scope": f"optional one of {MEMORY_SCOPES}",
+                    "limit": "page size 1–200 (default 20)",
+                    "page": "1-based page number (default 1)",
+                    "skip": "optional absolute offset (overrides page)",
+                },
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "rows": [
+                    {
+                        "id": "hex",
+                        "title": "...",
+                        "type": "decision",
+                        "tags": ["auth"],
+                        "scope": "global",
+                        "snippet": "preview…",
+                        "created_at": "ISO-8601",
+                        "updated_at": "ISO-8601",
+                    }
+                ],
+                "count": 2,
+                "total": 42,
+                "page": 1,
+                "page_size": 20,
+                "total_pages": 3,
+                "has_prev": False,
+                "has_next": True,
+            },
+            "example": f'GET {b}/api/memories?q=auth&limit=10&page=1',
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories",
+            "auth": "memory:write",
+            "use": "Store a new memory (writes R2 .md + Mongo index).",
+            "request": {
+                "headers": {
+                    "Authorization": "Bearer <token>",
+                    "Content-Type": "application/json",
+                },
+                "body": {
+                    "content": "string, required — markdown body",
+                    "title": "string, optional",
+                    "type": f"optional, default note; one of {MEMORY_TYPES}",
+                    "scope": f"optional, default global; one of {MEMORY_SCOPES}",
+                    "tags": ["optional", "string array"],
+                },
+            },
+            "response_ok": {
+                "ok": True,
+                "memory": {
+                    "id": "hex",
+                    "title": "...",
+                    "type": "decision",
+                    "content": "...",
+                    "tags": ["auth"],
+                    "scope": "global",
+                },
+            },
+            "example_body": {
+                "title": "Use JWT for auth",
+                "type": "decision",
+                "tags": ["auth", "backend"],
+                "scope": "global",
+                "content": "Decided on JWT (RS256). Access 15m, refresh 30d.",
+            },
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories/{memory_id}",
+            "auth": "memory:read",
+            "use": "Fetch one memory including full content from R2.",
+            "request": {
+                "path_params": {"memory_id": "memory id from list/search"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "memory": {
+                    "id": "hex",
+                    "title": "...",
+                    "type": "note",
+                    "content": "full markdown body…",
+                    "tags": [],
+                    "scope": "global",
+                },
+            },
+        },
+        {
+            "method": "DELETE",
+            "path": "/api/memories/{memory_id}",
+            "auth": "memory:delete",
+            "use": "Delete memory from Mongo + R2.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "deleted": True, "id": "hex"},
+        },
+        {
+            "method": "GET",
+            "path": "/api/stats",
+            "auth": "memory:read",
+            "use": "Aggregate counts by type / scope / project.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "stats": {
+                    "total": 42,
+                    "by_type": {"note": 10, "decision": 5},
+                    "by_scope": {"global": 40},
+                    "by_project": {},
+                },
+            },
+        },
+    ]
+
+
+def build_skill_prompt(
+    base_url: str,
+    *,
+    token_env: str = "MEMORY_API_TOKEN",
+    token_hint: Optional[str] = None,
+) -> str:
+    """Markdown prompt that instructs an LLM to install/use this as a skill."""
+    base = (base_url or "").rstrip("/")
+    token_line = (
+        f"Use the API token from env `{token_env}` "
+        f"(Bearer token issued in the memory admin UI → API Tokens)."
+    )
+    if token_hint:
+        token_line = (
+            f"Use Bearer token `{token_hint}` (or prefer env `{token_env}` if set)."
+        )
+
+    return f"""# Skill: remote-memory (HTTP)
+
+You have access to a **global remote memory store** over HTTP. Use it whenever the user wants to remember, recall, save, or search persistent knowledge across sessions.
+
+## Configuration
+
+- **Base URL:** `{base}`
+- **Auth:** `Authorization: Bearer <token>`
+- {token_line}
+- **OpenAPI (machine-readable):** `{base}/openapi.json`
+- **Swagger UI:** `{base}/docs`
+- **JSON guide:** `{base}/api/guide`
+- **This skill prompt:** `{base}/api/skill-prompt`
+
+All successful JSON responses use `{{"ok": true, ...}}`. Errors use `{{"ok": false, "error": "..."}}`.
+
+## When to use
+
+- User says "remember this", "save this", "note that", "what did we decide", "search memory"
+- Capture decisions, facts, preferences, tasks, code snippets, references
+- Recall prior context that is not in the current chat
+
+## When NOT to use
+
+- Ephemeral scratch notes for a single turn
+- Storing secrets/passwords/API keys into memory
+
+## API operations
+
+### 1. Search / list memories (`memory:read`)
+
+```http
+GET {base}/api/memories?q={{query}}&type={{optional}}&scope={{optional}}&limit=20&page=1
+Authorization: Bearer ${{{token_env}}}
+```
+
+- Omit `q` to list newest first.
+- Pagination: `page` (1-based) + `limit` (1–200).
+- Response fields: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
+
+### 2. Get full memory (`memory:read`)
+
+```http
+GET {base}/api/memories/{{id}}
+Authorization: Bearer ${{{token_env}}}
+```
+
+Returns `memory` including full `content` (markdown).
+
+### 3. Store memory (`memory:write`)
+
+```http
+POST {base}/api/memories
+Authorization: Bearer ${{{token_env}}}
+Content-Type: application/json
+
+{{
+  "content": "required markdown body",
+  "title": "optional",
+  "type": "note|fact|decision|task|preference|reference|code|conversation",
+  "scope": "global|project|agent|user",
+  "tags": ["optional", "tags"]
+}}
+```
+
+Rules:
+- One memory = one clear idea (split compound notes).
+- Prefer `type=decision` for choices + rationale; `fact` for verified info; `preference` for durable prefs.
+- Default scope `global` unless project-specific.
+
+### 4. Delete memory (`memory:delete`)
+
+```http
+DELETE {base}/api/memories/{{id}}
+Authorization: Bearer ${{{token_env}}}
+```
+
+### 5. Stats (`memory:read`)
+
+```http
+GET {base}/api/stats
+Authorization: Bearer ${{{token_env}}}
+```
+
+## Recommended workflow
+
+1. **Recall first** when the user asks about past decisions: `GET /api/memories?q=...`
+2. Show top snippets; only `GET /api/memories/{{id}}` when full body is needed.
+3. **Store** after confirming content; return the new `id` to the user.
+4. On HTTP 401: token missing/expired — tell the user to create a token in the admin UI.
+5. On HTTP 403: wrong scope — need a token with read/write/delete as appropriate.
+
+## Install as a local skill (for coding agents)
+
+Create `SKILL.md` (or the tool's skill path) with:
+
+```yaml
+---
+name: remote-memory
+description: >-
+  Remote global memory via HTTP API at {base}. Use when the user wants to
+  remember, recall, search, or persist knowledge across sessions.
+---
+```
+
+Then paste the rest of this document as the skill body. Set env:
+
+```bash
+export MEMORY_API_BASE="{base}"
+export {token_env}="mem_tok_…"   # from admin UI → API Tokens (copy once)
+```
+
+## Quick curl checks
+
+```bash
+curl -sS -H "Authorization: Bearer ${{{token_env}}}" \\
+  "{base}/api/memories?q=test&limit=5"
+
+curl -sS -X POST -H "Authorization: Bearer ${{{token_env}}}" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"content":"Hello remote memory","type":"note","tags":["test"]}}' \\
+  "{base}/api/memories"
+```
+"""
