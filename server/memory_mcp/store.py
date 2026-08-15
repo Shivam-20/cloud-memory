@@ -20,6 +20,8 @@ JSON-safe for both the MCP server and the typer CLI.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -287,6 +289,8 @@ class MemoryStore:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         type: Optional[str] = None,
+        agent: Optional[str] = None,
+        since: Optional[datetime] = None,
         limit: int = 20,
         skip: int = 0,
     ) -> List[Dict[str, Any]]:
@@ -297,17 +301,11 @@ class MemoryStore:
         """
         self.ensure_indexes()
         q = (query or "").strip()
-        filt: Dict[str, Any] = {}
+        filt = _build_filter(
+            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+        )
         if q:
             filt["$text"] = {"$search": q}
-        if tags:
-            filt["tags"] = {"$in": list(tags)}
-        if scope:
-            filt["scope"] = scope
-        if project:
-            filt["project"] = project
-        if type:
-            filt["type"] = type
 
         # Keep `content` so we can build a snippet, then drop it from the view.
         # Sort by text relevance when there's a query. Some backends (e.g.
@@ -361,19 +359,15 @@ class MemoryStore:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         type: Optional[str] = None,
+        agent: Optional[str] = None,
+        since: Optional[datetime] = None,
     ) -> int:
         """Count memories matching the same filters as list/search."""
         self.ensure_indexes()
         q = (query or "").strip()
-        base: Dict[str, Any] = {}
-        if tags:
-            base["tags"] = {"$in": list(tags)}
-        if scope:
-            base["scope"] = scope
-        if project:
-            base["project"] = project
-        if type:
-            base["type"] = type
+        base = _build_filter(
+            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+        )
 
         if q:
             filt = dict(base)
@@ -536,28 +530,29 @@ class MemoryStore:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         type: Optional[str] = None,
+        agent: Optional[str] = None,
+        since: Optional[datetime] = None,
         limit: int = 50,
         skip: int = 0,
+        after: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Filtered listing (no full-text). Returns previews.
 
-        ``skip`` enables offset pagination (page * page_size).
+        ``skip`` enables offset pagination; ``after`` is a cursor from a prior
+        page (``created_at`` + id), preferred for large sets.
         """
         self.ensure_indexes()
-        filt: Dict[str, Any] = {}
-        if tags:
-            filt["tags"] = {"$in": list(tags)}
-        if scope:
-            filt["scope"] = scope
-        if project:
-            filt["project"] = project
-        if type:
-            filt["type"] = type
+        filt = _build_filter(
+            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+        )
+        cursor_filt = _cursor_filter(after)
+        if cursor_filt:
+            filt = {"$and": [filt, cursor_filt]} if filt else cursor_filt
         limit_n = max(1, min(int(limit), 500))
-        skip_n = max(0, int(skip))
+        skip_n = max(0, int(skip)) if not after else 0
         cursor = (
             self._coll.find(filt, {"embedding": 0})
-            .sort("created_at", -1)
+            .sort([("created_at", -1), ("_id", -1)])
             .skip(skip_n)
             .limit(limit_n)
         )
@@ -615,3 +610,66 @@ def _group_counts(coll, key_expr: str) -> Dict[str, int]:
         }
     except Exception:  # noqa: BLE001 — best-effort stats aggregation
         return {}
+
+
+def _build_filter(
+    *,
+    tags: Optional[List[str]] = None,
+    scope: Optional[str] = None,
+    project: Optional[str] = None,
+    type: Optional[str] = None,
+    agent: Optional[str] = None,
+    since: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    filt: Dict[str, Any] = {}
+    if tags:
+        filt["tags"] = {"$in": list(tags)}
+    if scope:
+        filt["scope"] = scope
+    if project:
+        filt["project"] = project
+    if type:
+        filt["type"] = type
+    if agent:
+        filt["agent"] = agent
+    if since is not None:
+        filt["created_at"] = {"$gte": since}
+    return filt
+
+
+def encode_cursor(row: Dict[str, Any]) -> str:
+    """Opaque cursor from a list row (created_at + id)."""
+    payload = {
+        "t": row.get("created_at") or row.get("updated_at") or "",
+        "id": row.get("id") or "",
+    }
+    raw = json.dumps(payload, default=str, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _cursor_filter(after: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Build Mongo filter for cursor-based pagination (newer → older)."""
+    if not after:
+        return None
+    try:
+        pad = after + "=" * (-len(after) % 4)
+        data = json.loads(base64.urlsafe_b64decode(pad.encode()).decode())
+        t_raw = data.get("t") or ""
+        mid = data.get("id") or ""
+        if not mid:
+            return None
+        # created_at may be ISO string in cursor
+        t_val: Any = t_raw
+        if isinstance(t_raw, str) and t_raw:
+            try:
+                t_val = datetime.fromisoformat(t_raw.replace("Z", "+00:00"))
+            except ValueError:
+                t_val = t_raw
+        return {
+            "$or": [
+                {"created_at": {"$lt": t_val}},
+                {"created_at": t_val, "_id": {"$lt": mid}},
+            ]
+        }
+    except Exception:  # noqa: BLE001
+        return None

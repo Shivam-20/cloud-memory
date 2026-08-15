@@ -38,6 +38,7 @@ PUBLIC_API_PATHS = {
     "/api/me",
     "/api/guide",
     "/api/skill-prompt",
+    "/api/skill-pack.zip",
 }
 
 # Paths that always require admin cookie (never Bearer token).
@@ -117,10 +118,16 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if path == prefix or path.startswith(prefix + "/"):
             return "__admin_cookie__"
     m = (method or "GET").upper()
+    if path == "/api/status":
+        return "memory:read"  # or admin cookie; any authenticated identity
     if path == "/api/stats" or path.startswith("/api/memories"):
         if m == "GET":
             return "memory:read"
+        if m == "POST" and path.rstrip("/").endswith("bulk-delete"):
+            return "memory:delete"
         if m == "POST" and path.rstrip("/") == "/api/memories":
+            return "memory:write"
+        if m == "PATCH":
             return "memory:write"
         if m == "DELETE":
             return "memory:delete"

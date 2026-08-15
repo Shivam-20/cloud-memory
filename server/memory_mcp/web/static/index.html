@@ -107,6 +107,9 @@
             </div>
           </div>
           <div id="dash-config-status" class="completeness">Loading…</div>
+          <div id="dash-health" class="health-strip" aria-live="polite">
+            <span class="muted small">Backend health loading…</span>
+          </div>
           <h3 class="section-title">Recent memories</h3>
           <div class="card-list" id="dash-memories">
             <p class="muted small empty-inline">Loading…</p>
@@ -180,6 +183,17 @@
             <label class="inline-field"><span class="muted">scope</span>
               <select id="mem-scope" class="select"></select>
             </label>
+            <label class="inline-field"><span class="muted">when</span>
+              <select id="mem-days" class="select">
+                <option value="" selected>any time</option>
+                <option value="1">last 24h</option>
+                <option value="7">last 7 days</option>
+                <option value="30">last 30 days</option>
+              </select>
+            </label>
+            <label class="inline-field"><span class="muted">agent</span>
+              <input id="mem-agent" class="input" type="text" placeholder="e.g. claude" style="width:7rem" />
+            </label>
             <label class="inline-field"><span class="muted">per page</span>
               <select id="mem-page-size" class="select">
                 <option value="10">10</option>
@@ -189,6 +203,7 @@
               </select>
             </label>
             <button type="button" class="btn" id="mem-refresh">Refresh</button>
+            <button type="button" class="btn btn--danger" id="mem-bulk-delete" disabled>Delete selected</button>
           </div>
           <div id="mem-filter-chips" class="filter-chips" aria-live="polite"></div>
 
@@ -217,6 +232,8 @@
                 <div class="mem-detail-actions">
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
                   <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
                 </div>
               </div>
@@ -253,6 +270,13 @@
                   <option value="write">Write only</option>
                   <option value="read_write" selected>Read + write</option>
                   <option value="full_memory">Full memory (read/write/delete)</option>
+                  <optgroup label="Agents">
+                    <option value="claude">Claude (read+write)</option>
+                    <option value="cursor">Cursor (read+write)</option>
+                    <option value="codex">Codex (read+write)</option>
+                    <option value="copilot">Copilot (read+write)</option>
+                    <option value="agent_full">Any agent (full)</option>
+                  </optgroup>
                 </select>
               </label>
               <label class="inline-field"><span class="muted">Expires</span>
@@ -324,6 +348,7 @@
             <a class="btn btn--ghost" id="skill-link-openapi" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
             <a class="btn btn--ghost" id="skill-link-guide" href="/api/guide" target="_blank" rel="noopener">JSON API guide</a>
             <a class="btn btn--ghost" id="skill-link-prompt-raw" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">Raw prompt</a>
+            <a class="btn btn--accent" id="skill-link-pack" href="/api/skill-pack.zip">Download skill pack (.zip)</a>
             <button type="button" class="btn btn--ghost" id="skill-copy-guide-url">Copy guide URL</button>
           </div>
           <p id="skill-status" class="mem-status muted" aria-live="polite"></p>
@@ -383,15 +408,16 @@
     </section>
   </main>
 
-  <!-- Store New Memory modal -->
+  <!-- Store / Edit Memory modal -->
   <div class="modal hidden" id="store-modal" role="dialog" aria-modal="true" aria-labelledby="store-modal-title">
     <div class="modal-backdrop" data-close-modal></div>
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog--wide">
       <div class="modal-header">
         <h2 id="store-modal-title">Store New Memory</h2>
         <button type="button" class="btn btn--ghost btn--xs" data-close-modal>✕</button>
       </div>
       <form id="store-form">
+        <input type="hidden" id="store-edit-id" value="" />
         <div class="field">
           <label class="field-label" for="store-title">Title</label>
           <div class="field-control"><input id="store-title" type="text" placeholder="Optional (defaults to first line)" /></div>
@@ -409,8 +435,18 @@
           <div class="field-control"><input id="store-tags" type="text" placeholder="comma, separated" /></div>
         </div>
         <div class="field">
-          <label class="field-label" for="store-content">Content</label>
-          <div class="field-control"><textarea id="store-content" class="input" rows="8" placeholder="Markdown body…"></textarea></div>
+          <label class="field-label" for="store-agent">Agent</label>
+          <div class="field-control"><input id="store-agent" type="text" placeholder="optional (claude, cursor…)" /></div>
+        </div>
+        <div class="md-split">
+          <div class="field">
+            <label class="field-label" for="store-content">Markdown</label>
+            <div class="field-control"><textarea id="store-content" class="input" rows="10" placeholder="Markdown body…"></textarea></div>
+          </div>
+          <div class="md-preview-pane">
+            <div class="muted small">Preview</div>
+            <div id="store-preview" class="md-body mem-detail md-preview-box muted">Start typing…</div>
+          </div>
         </div>
         <div id="store-error" class="status-err hidden"></div>
         <div class="actions" style="margin-top: 12px;">

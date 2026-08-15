@@ -1164,6 +1164,55 @@ body {
   cursor: not-allowed;
 }
 
+/* Health strip + store MD split + bulk select */
+.health-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 16px;
+  align-items: center;
+}
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.health-pill--ok { border-color: color-mix(in srgb, var(--success) 40%, transparent); color: var(--success); }
+.health-pill--fail { border-color: color-mix(in srgb, var(--danger) 40%, transparent); color: var(--danger); }
+.mem-card-check {
+  margin-right: 6px;
+  accent-color: var(--accent);
+}
+.md-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+@media (max-width: 720px) {
+  .md-split { grid-template-columns: 1fr; }
+}
+.md-preview-box {
+  min-height: 180px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--panel-2);
+}
+.modal-dialog--wide {
+  width: min(920px, 96vw);
+  max-width: 96vw;
+}
+.empty-cta-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
+
 /* Skill tab */
 .skill-links {
   display: flex;

@@ -465,3 +465,37 @@ def test_login_flow(tmp_path, monkeypatch) -> None:
     # Logout clears the session.
     c.post("/api/logout")
     assert c.get("/api/config").status_code == 401
+
+
+def test_patch_and_bulk_delete(web_with_store) -> None:
+    client, store = web_with_store
+    a = store.store(content="one", title="t1", type="note")
+    b = store.store(content="two", title="t2", type="note")
+    aid, bid = a["id"], b["id"]
+    r = client.patch(f"/api/memories/{aid}", json={"title": "t1-updated", "content": "one+"})
+    assert r.json()["ok"] is True
+    assert r.json()["memory"]["title"] == "t1-updated"
+    r = client.post("/api/memories/bulk-delete", json={"ids": [aid, bid]})
+    data = r.json()
+    assert data["ok"] is True
+    assert set(data["deleted"]) == {aid, bid}
+    assert client.get("/api/memories").json()["total"] == 0
+
+
+def test_download_and_status(web_with_store) -> None:
+    client, store = web_with_store
+    doc = store.store(content="hello md", title="h", type="note")
+    mid = doc["id"]
+    r = client.get(f"/api/memories/{mid}/download")
+    data = r.json()
+    assert data["ok"] is True
+    assert "hello md" in data.get("markdown", "")
+    r = client.get("/api/status")
+    assert r.status_code == 200
+    assert "status" in r.json()
+
+
+def test_skill_pack_zip(client) -> None:
+    r = client.get("/api/skill-pack.zip")
+    assert r.status_code == 200
+    assert "zip" in r.headers.get("content-type", "")

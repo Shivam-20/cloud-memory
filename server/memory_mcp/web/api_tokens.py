@@ -40,7 +40,21 @@ SCOPE_PRESETS: Dict[str, List[str]] = {
     "read_write": ["memory:read", "memory:write"],
     "full_memory": ["memory:read", "memory:write", "memory:delete"],
     "admin": ["memory:read", "memory:write", "memory:delete", "admin"],
+    # Named agent presets (same scopes as read_write / full; names for clarity)
+    "claude": ["memory:read", "memory:write"],
+    "cursor": ["memory:read", "memory:write"],
+    "codex": ["memory:read", "memory:write"],
+    "copilot": ["memory:read", "memory:write"],
+    "agent_full": ["memory:read", "memory:write", "memory:delete"],
 }
+
+AGENT_TOKEN_PRESETS = [
+    {"id": "claude", "name": "claude", "preset": "claude", "label": "Claude (read+write)"},
+    {"id": "cursor", "name": "cursor", "preset": "cursor", "label": "Cursor (read+write)"},
+    {"id": "codex", "name": "codex", "preset": "codex", "label": "Codex (read+write)"},
+    {"id": "copilot", "name": "copilot", "preset": "copilot", "label": "Copilot (read+write)"},
+    {"id": "agent_full", "name": "agent", "preset": "agent_full", "label": "Any agent (full memory)"},
+]
 
 
 def tokens_path() -> Path:

@@ -16,16 +16,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Request, Response
+import io
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # Pure helpers (no tkinter dependency) — see web/helpers.py for rationale.
 from . import auth
 from .api_guide import build_api_guide, build_skill_prompt
-from .api_tokens import SCOPE_PRESETS, TokenStore
+from .api_tokens import AGENT_TOKEN_PRESETS, SCOPE_PRESETS, TokenStore
 from .helpers import (
     clamp_limit,
     coerce_ttl,
@@ -42,7 +51,7 @@ from ..config import (
     mask_secrets,
 )
 from ..r2 import R2Client, R2Error
-from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo
+from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
 # (the /api/memories query param is `type`). Handlers use _type(exc) to report
 # unexpected exception class names without tripping the shadow.
@@ -71,8 +80,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 def _request_base_url(request: Request) -> str:
     """Public base URL for this request (respects reverse-proxy headers lightly)."""
     # Prefer explicit public URL if set (optional deploy env).
-    import os
-
     forced = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if forced:
         return forced
@@ -174,6 +181,22 @@ class StoreMemoryBody(BaseModel):
     type: Optional[str] = None
     scope: Optional[str] = None
     tags: Optional[List[str]] = None
+    agent: Optional[str] = None
+    project: Optional[str] = None
+
+
+class UpdateMemoryBody(BaseModel):
+    content: Optional[str] = None
+    title: Optional[str] = None
+    type: Optional[str] = None
+    scope: Optional[str] = None
+    tags: Optional[List[str]] = None
+    agent: Optional[str] = None
+    project: Optional[str] = None
+
+
+class BulkDeleteBody(BaseModel):
+    ids: List[str] = []
 
 
 class LoginBody(BaseModel):
@@ -275,8 +298,6 @@ def login(body: LoginBody, request: Request, response: Response) -> Dict[str, An
         return _err("Invalid username or password.")
     token = auth.create_token(body.username or auth.username())
     # Secure cookies when the public URL is HTTPS (direct or via reverse proxy).
-    import os
-
     trust_proxy = (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
         "1",
         "true",
@@ -433,7 +454,11 @@ def config_path_info() -> Dict[str, Any]:
 def list_tokens() -> Dict[str, Any]:
     """List API tokens (metadata only — no secrets)."""
     rows = [t.to_public_dict() for t in TokenStore().list()]
-    return _ok(tokens=rows, presets=SCOPE_PRESETS)
+    return _ok(
+        tokens=rows,
+        presets=SCOPE_PRESETS,
+        agent_presets=AGENT_TOKEN_PRESETS,
+    )
 
 
 @app.post("/api/tokens")
@@ -575,19 +600,63 @@ def _store() -> MemoryStore:
     return MemoryStore(Config.load())
 
 
-@app.get("/api/memories", tags=["memories"])
+def _parse_since(days: Optional[int], since: Optional[str]) -> Optional[datetime]:
+    if since:
+        try:
+            return datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if days is not None and int(days) > 0:
+        return datetime.now(timezone.utc) - timedelta(days=int(days))
+    return None
+
+
+def _fire_webhook(event: str, payload: Dict[str, Any]) -> None:
+    """Best-effort POST to MEMORY_WEBHOOK_URL (optional)."""
+    url = (os.environ.get("MEMORY_WEBHOOK_URL") or "").strip()
+    if not url:
+        return
+
+    def _run() -> None:
+        body = json.dumps({"event": event, "payload": payload}).encode()
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "memory-ui/1"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@app.get(
+    "/api/memories",
+    tags=["memories"],
+    summary="List or search memories",
+    response_description="Paginated memory previews",
+)
 def list_memories(
-    q: str = "",
-    type: Optional[str] = None,
-    scope: Optional[str] = None,
-    limit: int = 20,
-    page: int = 1,
-    skip: Optional[int] = None,
+    q: str = Query("", description="Full-text search; empty = recent list"),
+    type: Optional[str] = Query(None, description="Filter by type"),
+    scope: Optional[str] = Query(None, description="Filter by scope"),
+    agent: Optional[str] = Query(None, description="Filter by agent name"),
+    days: Optional[int] = Query(None, description="Only memories from last N days"),
+    since: Optional[str] = Query(None, description="ISO datetime lower bound"),
+    limit: int = Query(20, description="Page size 1–200"),
+    page: int = Query(1, description="1-based page (offset mode)"),
+    skip: Optional[int] = Query(None, description="Absolute offset"),
+    after: Optional[str] = Query(
+        None, description="Cursor from previous page (list mode; preferred for large sets)"
+    ),
 ) -> Dict[str, Any]:
     """Search (when ``q`` is non-empty) or list memories with filters.
 
-    Pagination: ``page`` (1-based) + ``limit`` (page size), or absolute ``skip``.
-    Response includes ``total``, ``page``, ``page_size``, ``total_pages``.
+    Pagination: ``page``+``limit``, or ``skip``, or cursor ``after`` (list only).
     """
     limit = clamp_limit(str(limit), minimum=1, maximum=200)
     page_n = max(1, int(page or 1))
@@ -598,16 +667,40 @@ def list_memories(
         skip_n = (page_n - 1) * limit
     type_v = None if type in (None, "", "all") else type
     scope_v = None if scope in (None, "", "all") else scope
+    agent_v = None if agent in (None, "", "all") else agent
+    since_dt = _parse_since(days, since)
     query = (q or "").strip()
     try:
         store = _store()
-        total = store.count(query=query, scope=scope_v, type=type_v)
+        total = store.count(
+            query=query,
+            scope=scope_v,
+            type=type_v,
+            agent=agent_v,
+            since=since_dt,
+        )
         if query:
             rows = store.search(
-                query, scope=scope_v, type=type_v, limit=limit, skip=skip_n
+                query,
+                scope=scope_v,
+                type=type_v,
+                agent=agent_v,
+                since=since_dt,
+                limit=limit,
+                skip=skip_n,
             )
+            next_cursor = None
         else:
-            rows = store.list(scope=scope_v, type=type_v, limit=limit, skip=skip_n)
+            rows = store.list(
+                scope=scope_v,
+                type=type_v,
+                agent=agent_v,
+                since=since_dt,
+                limit=limit,
+                skip=skip_n if not after else 0,
+                after=after,
+            )
+            next_cursor = encode_cursor(rows[-1]) if rows else None
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -617,6 +710,11 @@ def list_memories(
     total_pages = max(1, (total + limit - 1) // limit) if total else 1
     if total == 0:
         total_pages = 1
+    has_next = (
+        bool(next_cursor) and len(rows) >= limit
+        if after or (not query and next_cursor)
+        else page_n < total_pages and total > 0
+    )
     return _ok(
         rows=rows,
         count=len(rows),
@@ -624,14 +722,25 @@ def list_memories(
         page=page_n,
         page_size=limit,
         total_pages=total_pages,
-        has_prev=page_n > 1,
-        has_next=page_n < total_pages and total > 0,
+        has_prev=page_n > 1 and not after,
+        has_next=has_next,
+        next_cursor=next_cursor if has_next else None,
     )
 
 
-@app.post("/api/memories", tags=["memories"])
+@app.post(
+    "/api/memories",
+    tags=["memories"],
+    summary="Store a memory",
+    response_description="Created memory document",
+)
 def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
-    """Store a new memory (R2 content + Mongo index)."""
+    """Store a new memory (R2 content + Mongo index).
+
+    Example body::
+
+        {"title":"Use JWT","type":"decision","tags":["auth"],"content":"RS256…"}
+    """
     content = (body.content or "").strip()
     if not content:
         return _err("content is required")
@@ -643,6 +752,8 @@ def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
             type=(body.type or "").strip() or "note",
             tags=tags,
             scope=(body.scope or "").strip() or None,
+            agent=(body.agent or "").strip() or None,
+            project=(body.project or "").strip() or None,
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
@@ -650,7 +761,66 @@ def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
+    _fire_webhook("memory.stored", {"id": doc.get("id"), "title": doc.get("title"), "type": doc.get("type")})
     return _ok(memory=doc)
+
+
+@app.patch(
+    "/api/memories/{memory_id}",
+    tags=["memories"],
+    summary="Update a memory",
+)
+def update_memory(memory_id: str, body: UpdateMemoryBody) -> Dict[str, Any]:
+    """Update fields on an existing memory (only provided fields change)."""
+    tags = None
+    if body.tags is not None:
+        tags = [t.strip() for t in body.tags if t and t.strip()]
+    try:
+        doc = _store().update(
+            memory_id,
+            content=body.content,
+            title=body.title,
+            type=body.type,
+            tags=tags,
+            scope=body.scope,
+            agent=body.agent,
+            project=body.project,
+        )
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _fire_webhook("memory.updated", {"id": memory_id})
+    return _ok(memory=doc)
+
+
+@app.post("/api/memories/bulk-delete", tags=["memories"], summary="Bulk delete")
+def bulk_delete(body: BulkDeleteBody) -> Dict[str, Any]:
+    """Delete many memories by id. Requires ``memory:delete``."""
+    ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
+    if not ids:
+        return _err("ids is required")
+    deleted: List[str] = []
+    errors: List[Dict[str, str]] = []
+    try:
+        store = _store()
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    for mid in ids:
+        try:
+            store.delete(mid)
+            deleted.append(mid)
+        except NotFound:
+            errors.append({"id": mid, "error": "not found"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": mid, "error": str(exc)})
+    if deleted:
+        _fire_webhook("memory.bulk_deleted", {"ids": deleted})
+    return _ok(deleted=deleted, errors=errors, count=len(deleted))
 
 
 @app.get("/api/stats", tags=["memories"])
@@ -665,6 +835,40 @@ def stats() -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
     return _ok(stats=result)
+
+
+@app.get(
+    "/api/status",
+    tags=["meta"],
+    summary="Backend health strip (Mongo, R2, public URL)",
+)
+def system_status() -> Dict[str, Any]:
+    """Lightweight status for the dashboard (admin or any authenticated client)."""
+    out: Dict[str, Any] = {
+        "public_base": (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip() or None,
+        "webhook_configured": bool((os.environ.get("MEMORY_WEBHOOK_URL") or "").strip()),
+        "mongo": {"ok": False, "message": "not checked"},
+        "r2": {"ok": False, "message": "not checked"},
+    }
+    try:
+        cfg = Config.load(allow_partial=True)
+        if cfg.is_mongo_configured():
+            md = diagnose_mongo(cfg)
+            out["mongo"] = {"ok": md.ok, "message": md.message()}
+        else:
+            out["mongo"] = {"ok": False, "message": "MONGODB_URI not set"}
+        if cfg.is_r2_configured():
+            try:
+                rd = R2Client(cfg).diagnose()
+                out["r2"] = {"ok": rd.ok, "message": rd.message()}
+            except Exception as exc:  # noqa: BLE001
+                out["r2"] = {"ok": False, "message": str(exc)}
+        else:
+            out["r2"] = {"ok": False, "message": "R2 not fully configured"}
+    except ConfigError as exc:
+        out["mongo"] = {"ok": False, "message": str(exc)}
+    out["ok"] = bool(out["mongo"].get("ok") and out["r2"].get("ok"))
+    return _ok(status=out)
 
 
 @app.get("/api/memories/{memory_id}", tags=["memories"])
@@ -683,6 +887,29 @@ def get_memory(memory_id: str) -> Dict[str, Any]:
     return _ok(memory=doc)
 
 
+@app.get(
+    "/api/memories/{memory_id}/download",
+    tags=["memories"],
+    summary="Download .md or presigned URL",
+)
+def download_memory(
+    memory_id: str,
+    url: bool = Query(False, description="If true, return a presigned GET URL"),
+) -> Dict[str, Any]:
+    """Download full markdown from R2, or a time-limited presigned URL."""
+    try:
+        result = _store().download(memory_id, url=url)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(**result)
+
+
 @app.delete("/api/memories/{memory_id}", tags=["memories"])
 def delete_memory(memory_id: str) -> Dict[str, Any]:
     """Delete a memory from MongoDB + R2."""
@@ -696,7 +923,50 @@ def delete_memory(memory_id: str) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
+    _fire_webhook("memory.deleted", {"id": memory_id})
     return _ok(deleted=result.get("deleted", True), id=memory_id)
+
+
+@app.get("/api/skill-pack.zip", tags=["meta"], summary="Download skill pack zip")
+def skill_pack_zip(request: Request) -> StreamingResponse:
+    """ZIP with SKILL.md + .env.example for installing remote-memory in an LLM tool."""
+    base = _request_base_url(request)
+    prompt = build_skill_prompt(base)
+    skill_md = (
+        "---\n"
+        "name: remote-memory\n"
+        "description: >-\n"
+        f"  Remote global memory via HTTPS at {base}. Use when the user wants to\n"
+        "  remember, recall, search, or persist knowledge across sessions.\n"
+        "---\n\n"
+        + prompt
+    )
+    env_example = (
+        f"# Remote memory HTTP API\n"
+        f"MEMORY_API_BASE={base}\n"
+        f"MEMORY_API_TOKEN=mem_tok_REPLACE_ME\n"
+        f"# Optional: notify when memories change\n"
+        f"# MEMORY_WEBHOOK_URL=https://example.com/hooks/memory\n"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("remote-memory/SKILL.md", skill_md)
+        zf.writestr("remote-memory/.env.example", env_example)
+        zf.writestr(
+            "remote-memory/README.txt",
+            "1. Copy SKILL.md into your tool's skills directory.\n"
+            "2. Create an API token in the memory admin UI (Tokens tab).\n"
+            "3. Set MEMORY_API_TOKEN from .env.example.\n"
+            f"4. OpenAPI: {base}/openapi.json  Guide: {base}/api/guide\n",
+        )
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="remote-memory-skill-pack.zip"'
+        },
+    )
 
 
 @app.post("/api/derive-endpoint")

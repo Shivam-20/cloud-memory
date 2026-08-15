@@ -18,12 +18,14 @@ const TOKEN_KEY = "memory.theme";
 let SCHEMA = { fields: [], types: [], scopes: [], defaults: {} };
 let selectedMemoryId = null;
 let selectedMemoryContent = "";
+let selectedMemoryDoc = null;
 let currentTab = "dashboard";
 let memoryRowsCache = [];
 let memPage = 1;
 let memPageSize = 20;
 let memTotal = 0;
 let memTotalPages = 1;
+let selectedMemIds = new Set();
 
 // ── Toasts ───────────────────────────────────────────────────────────────
 function showToast(message, kind = "info", ms = 3500) {
@@ -957,10 +959,11 @@ async function loadConfigTab() {
 
 // ── Dashboard ────────────────────────────────────────────────────────────
 async function loadDashboard() {
-  const [statsRes, memRes, cfgRes] = await Promise.all([
+  const [statsRes, memRes, cfgRes, statusRes] = await Promise.all([
     api("/api/stats"),
     api("/api/memories?limit=5"),
     api("/api/config"),
+    api("/api/status"),
   ]);
 
   if (cfgRes.ok && cfgRes.data) {
@@ -973,15 +976,47 @@ async function loadDashboard() {
     chips.push(`<span class="chip ${data.r2_configured ? "chip-ok" : "chip-fail"}">r2 ${data.r2_configured ? "✓" : "✗"}</span>`);
     html += `<div class="chips" style="margin-top: 8px;">${chips.join(" ")}</div>`;
     el.innerHTML = html;
+    updateCompleteness(data);
   } else {
     $("#dash-config-status").innerHTML = `<span class="status-warn">Could not load config.</span>`;
+  }
+
+  const health = $("#dash-health");
+  if (health) {
+    if (statusRes.ok && statusRes.data.status) {
+      const s = statusRes.data.status;
+      const pill = (name, ok, msg) =>
+        `<span class="health-pill ${ok ? "health-pill--ok" : "health-pill--fail"}" title="${escapeHtml(msg || "")}">${escapeHtml(name)} ${ok ? "OK" : "fail"}</span>`;
+      health.innerHTML =
+        pill("Mongo", s.mongo && s.mongo.ok, s.mongo && s.mongo.message) +
+        pill("R2", s.r2 && s.r2.ok, s.r2 && s.r2.message) +
+        (s.public_base
+          ? `<span class="health-pill" title="Public base"><a href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></span>`
+          : "") +
+        (s.webhook_configured ? `<span class="health-pill health-pill--ok">webhook on</span>` : "");
+    } else {
+      health.innerHTML = `<span class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</span>`;
+    }
   }
 
   renderDashboardStats(statsRes.ok ? statsRes.data.stats : null, statsRes.error);
 
   const wrap = $("#dash-memories");
   if (!memRes.ok) {
-    wrap.innerHTML = `<p class="muted small" style="padding: 12px;">${escapeHtml(memRes.error)}</p>`;
+    wrap.innerHTML = `<div class="empty-state">
+      <div class="empty-state-title">Could not load memories</div>
+      <div class="empty-state-desc">${escapeHtml(memRes.error)}</div>
+      <div class="empty-cta-row">
+        <button type="button" class="btn" data-cta="configure">Configure</button>
+        <button type="button" class="btn" data-cta="test">Test connections</button>
+      </div>
+    </div>`;
+    wrap.querySelectorAll("[data-cta]").forEach((b) => {
+      b.addEventListener("click", () => {
+        activateTab("configure");
+        if (b.getAttribute("data-cta") === "test") runTest("all");
+      });
+    });
   } else {
     renderDashboardMemories(memRes.data.rows || []);
     renderDashboardActivity(memRes.data.rows || []);
@@ -1017,42 +1052,80 @@ function renderDashboardStats(stats, err) {
   if (!grid.children.length) add(0, "Total Memories");
 }
 
-function memoryCardEl(r, { selected = false } = {}) {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "mem-card" + (selected ? " is-selected" : "");
-  btn.dataset.id = r.id || "";
-  btn.setAttribute("role", "option");
-  btn.setAttribute("aria-selected", selected ? "true" : "false");
+function memoryCardEl(r, { selected = false, bulk = true } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "mem-card" + (selected ? " is-selected" : "");
+  wrap.dataset.id = r.id || "";
+  wrap.setAttribute("role", "option");
+  wrap.setAttribute("aria-selected", selected ? "true" : "false");
   const type = r.type || "note";
   const title = r.title || r.snippet || "(untitled)";
   const snippet = r.snippet && r.title ? r.snippet : "";
   const when = relativeTime(r.updated_at || r.created_at);
   const tags = (r.tags || []).slice(0, 4);
-  btn.innerHTML = `
+  const checked = selectedMemIds.has(r.id) ? "checked" : "";
+  wrap.innerHTML = `
     <div class="mem-card-top">
-      <span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
+      <span style="display:inline-flex;align-items:center;gap:6px">
+        ${bulk ? `<input type="checkbox" class="mem-card-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
+        <span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
+      </span>
       <span class="muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
     </div>
     <div class="mem-card-title">${escapeHtml(title)}</div>
     ${snippet ? `<div class="mem-card-snippet">${escapeHtml(snippet)}</div>` : ""}
     <div class="mem-card-meta">
       ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
+      ${r.agent ? `<span class="chip chip-idle">${escapeHtml(r.agent)}</span>` : ""}
       ${tags.map((t) => `<span class="chip chip-idle">#${escapeHtml(t)}</span>`).join("")}
     </div>`;
-  return btn;
+  const check = wrap.querySelector(".mem-card-check");
+  if (check) {
+    check.addEventListener("click", (e) => e.stopPropagation());
+    check.addEventListener("change", () => {
+      if (check.checked) selectedMemIds.add(r.id);
+      else selectedMemIds.delete(r.id);
+      updateBulkDeleteBtn();
+    });
+  }
+  return wrap;
+}
+
+function updateBulkDeleteBtn() {
+  const btn = $("#mem-bulk-delete");
+  if (!btn) return;
+  btn.disabled = selectedMemIds.size === 0;
+  btn.textContent = selectedMemIds.size
+    ? `Delete selected (${selectedMemIds.size})`
+    : "Delete selected";
 }
 
 function renderDashboardMemories(rows) {
   const wrap = $("#dash-memories");
   if (!rows.length) {
-    wrap.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories yet</div>
-      <div class="empty-state-desc">Store one to get started, or finish Configure first.</div></div>`;
+    wrap.innerHTML = `<div class="empty-state">
+      <div class="empty-state-title">No memories yet</div>
+      <div class="empty-state-desc">Configure backends, then store your first memory.</div>
+      <div class="empty-cta-row">
+        <button type="button" class="btn" data-cta="configure">Configure</button>
+        <button type="button" class="btn" data-cta="test">Test connections</button>
+        <button type="button" class="btn btn--accent" data-cta="store">Store memory</button>
+      </div>
+    </div>`;
+    wrap.querySelectorAll("[data-cta]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const c = b.getAttribute("data-cta");
+        if (c === "configure") activateTab("configure");
+        if (c === "test") { activateTab("configure"); runTest("all"); }
+        if (c === "store") openStoreModal();
+      });
+    });
     return;
   }
   wrap.innerHTML = "";
   rows.forEach((r) => {
-    const card = memoryCardEl(r);
+    const card = memoryCardEl(r, { bulk: false });
+    card.style.cursor = "pointer";
     card.addEventListener("click", () => {
       activateTab("memories");
       selectMemory(r.id);
@@ -1178,6 +1251,8 @@ async function loadMemories(opts = {}) {
   const query = $("#mem-query").value.trim();
   const type = $("#mem-type").value;
   const scope = $("#mem-scope").value;
+  const days = ($("#mem-days") || {}).value || "";
+  const agent = (($("#mem-agent") || {}).value || "").trim();
   const sizeEl = $("#mem-page-size");
   memPageSize = parseInt((sizeEl && sizeEl.value) || "20", 10) || 20;
   if (memPage < 1) memPage = 1;
@@ -1196,6 +1271,8 @@ async function loadMemories(opts = {}) {
   if (query) params.set("q", query);
   if (type && type !== "all") params.set("type", type);
   if (scope && scope !== "all") params.set("scope", scope);
+  if (days) params.set("days", days);
+  if (agent) params.set("agent", agent);
   params.set("limit", String(memPageSize));
   params.set("page", String(memPage));
 
@@ -1247,21 +1324,34 @@ function renderMemoryRows(rows) {
   list.innerHTML = "";
   if (!rows.length) {
     list.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories found</div>
-      <div class="empty-state-desc">Try a different search or store a new memory.</div></div>`;
+      <div class="empty-state-desc">Try a different search or store a new memory.</div>
+      <div class="empty-cta-row">
+        <button type="button" class="btn btn--accent" id="mem-empty-store">Store memory</button>
+      </div></div>`;
+    const b = $("#mem-empty-store");
+    if (b) b.addEventListener("click", openStoreModal);
+    updateBulkDeleteBtn();
     return;
   }
   rows.forEach((r) => {
     const card = memoryCardEl(r, { selected: r.id === selectedMemoryId });
-    card.addEventListener("click", () => selectMemory(r.id));
+    card.addEventListener("click", (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains("mem-card-check")) return;
+      selectMemory(r.id);
+    });
     list.appendChild(card);
   });
+  updateBulkDeleteBtn();
 }
 
 async function selectMemory(id) {
   selectedMemoryId = id;
   selectedMemoryContent = "";
-  const del = $("#mem-delete");
-  if (del) del.disabled = false;
+  selectedMemoryDoc = null;
+  ["mem-delete", "mem-edit", "mem-download"].forEach((sid) => {
+    const el = $(`#${sid}`);
+    if (el) el.disabled = false;
+  });
 
   $$(".mem-list .mem-card").forEach((c) => {
     const on = c.dataset.id === id;
@@ -1285,6 +1375,7 @@ async function selectMemory(id) {
   }
   detail.classList.remove("muted");
   const doc = data.memory || {};
+  selectedMemoryDoc = doc;
   selectedMemoryContent = doc.content || "";
 
   if (meta) {
@@ -1359,20 +1450,50 @@ async function onCopyMemContent() {
   showToast(ok ? "Content copied" : "Copy failed", ok ? "ok" : "err");
 }
 
-// ── Store New Memory modal ───────────────────────────────────────────────
-function openStoreModal() {
+// ── Store / Edit Memory modal ────────────────────────────────────────────
+function openStoreModal(editDoc) {
   $("#store-error").classList.add("hidden");
   $("#store-form").reset();
+  if ($("#store-edit-id")) $("#store-edit-id").value = "";
   const typeSel = $("#store-type");
   const scopeSel = $("#store-scope");
   if (typeSel && SCHEMA.types.includes("note")) typeSel.value = "note";
   if (scopeSel) scopeSel.value = SCHEMA.defaults.default_scope || "global";
+  $("#store-modal-title").textContent = "Store New Memory";
+  $("#store-submit").textContent = "Store";
+  if ($("#store-preview")) {
+    $("#store-preview").innerHTML = `<span class="muted">Start typing…</span>`;
+  }
+  if (editDoc && typeof editDoc === "object" && editDoc.id) {
+    if ($("#store-edit-id")) $("#store-edit-id").value = editDoc.id || "";
+    $("#store-title").value = editDoc.title || "";
+    if (typeSel) typeSel.value = editDoc.type || "note";
+    if (scopeSel) scopeSel.value = editDoc.scope || "global";
+    $("#store-tags").value = (editDoc.tags || []).join(", ");
+    if ($("#store-agent")) $("#store-agent").value = editDoc.agent || "";
+    $("#store-content").value = editDoc.content || "";
+    $("#store-modal-title").textContent = "Edit Memory";
+    $("#store-submit").textContent = "Save changes";
+    updateStorePreview();
+  }
   $("#store-modal").classList.remove("hidden");
   $("#store-title").focus();
 }
 
 function closeStoreModal() {
   $("#store-modal").classList.add("hidden");
+  if ($("#store-edit-id")) $("#store-edit-id").value = "";
+}
+
+function updateStorePreview() {
+  const raw = ($("#store-content") || {}).value || "";
+  const box = $("#store-preview");
+  if (!box) return;
+  if (!raw.trim()) {
+    box.innerHTML = `<span class="muted">Start typing…</span>`;
+    return;
+  }
+  box.innerHTML = renderMarkdown(raw);
 }
 
 async function onStoreSubmit(e) {
@@ -1386,16 +1507,20 @@ async function onStoreSubmit(e) {
     return;
   }
   const tags = $("#store-tags").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const editId = (($("#store-edit-id") || {}).value || "").trim();
   const body = {
     content,
     title: $("#store-title").value.trim() || null,
     type: $("#store-type").value,
     scope: $("#store-scope").value,
+    agent: (($("#store-agent") || {}).value || "").trim() || null,
     tags,
   };
   const submit = $("#store-submit");
   submit.disabled = true;
-  const { ok, data, error } = await api("/api/memories", { method: "POST", body });
+  const { ok, data, error } = editId
+    ? await api(`/api/memories/${encodeURIComponent(editId)}`, { method: "PATCH", body })
+    : await api("/api/memories", { method: "POST", body });
   submit.disabled = false;
   if (!ok) {
     err.textContent = error;
@@ -1403,11 +1528,63 @@ async function onStoreSubmit(e) {
     return;
   }
   closeStoreModal();
-  setMemStatus(`Stored memory ${(data.memory || {}).id || ""}.`, "ok");
-  showToast("Memory stored", "ok");
+  setMemStatus(editId ? `Updated ${editId}.` : `Stored memory ${(data.memory || {}).id || ""}.`, "ok");
+  showToast(editId ? "Memory updated" : "Memory stored", "ok");
   activateTab("memories");
   loadDashboard();
   loadMemories();
+  if (editId) selectMemory(editId);
+}
+
+async function onEditMemory() {
+  if (!selectedMemoryId) return;
+  let doc = selectedMemoryDoc;
+  if (!doc || doc.content == null) {
+    const res = await api(`/api/memories/${encodeURIComponent(selectedMemoryId)}`);
+    if (!res.ok) {
+      showToast(res.error || "Load failed", "err");
+      return;
+    }
+    doc = res.data.memory;
+  }
+  openStoreModal(doc);
+}
+
+async function onDownloadMemory() {
+  if (!selectedMemoryId) return;
+  const { ok, data, error } = await api(
+    `/api/memories/${encodeURIComponent(selectedMemoryId)}/download`
+  );
+  if (!ok) {
+    showToast(error || "Download failed", "err");
+    return;
+  }
+  const md = data.markdown || "";
+  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${selectedMemoryId}.md`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast("Download started", "ok");
+}
+
+async function onBulkDelete() {
+  const ids = Array.from(selectedMemIds);
+  if (!ids.length) return;
+  if (!confirm(`Delete ${ids.length} memories from MongoDB and R2?`)) return;
+  const { ok, data, error } = await api("/api/memories/bulk-delete", {
+    method: "POST",
+    body: { ids },
+  });
+  if (!ok) {
+    showToast(error || "Bulk delete failed", "err");
+    return;
+  }
+  selectedMemIds.clear();
+  showToast(`Deleted ${data.count || 0}`, "ok");
+  loadMemories();
+  loadDashboard();
 }
 
 // ── Utils ────────────────────────────────────────────────────────────────
@@ -1482,6 +1659,7 @@ async function boot() {
   // Memories interactions.
   const resetAndLoad = () => {
     memPage = 1;
+    selectedMemIds.clear();
     loadMemories();
   };
   $("#mem-refresh").addEventListener("click", () => loadMemories());
@@ -1491,6 +1669,8 @@ async function boot() {
   });
   $("#mem-type").addEventListener("change", resetAndLoad);
   $("#mem-scope").addEventListener("change", resetAndLoad);
+  if ($("#mem-days")) $("#mem-days").addEventListener("change", resetAndLoad);
+  if ($("#mem-agent")) $("#mem-agent").addEventListener("change", resetAndLoad);
   if ($("#mem-page-size")) {
     $("#mem-page-size").addEventListener("change", () => {
       memPage = 1;
@@ -1506,7 +1686,22 @@ async function boot() {
   $("#mem-delete").addEventListener("click", onDeleteMemory);
   $("#mem-copy-id").addEventListener("click", onCopyMemId);
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
+  if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);
+  if ($("#mem-download")) $("#mem-download").addEventListener("click", onDownloadMemory);
+  if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
   if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
+  if ($("#store-content")) {
+    $("#store-content").addEventListener("input", debounce(updateStorePreview, 120));
+  }
+  if ($("#tok-preset")) {
+    $("#tok-preset").addEventListener("change", () => {
+      const p = $("#tok-preset").value;
+      const name = $("#tok-name");
+      if (!name || name.value.trim()) return;
+      if (["claude", "cursor", "codex", "copilot"].includes(p)) name.value = p;
+      if (p === "agent_full") name.value = "agent";
+    });
+  }
 
   // Dashboard quick actions.
   $("#store-memory-btn").addEventListener("click", openStoreModal);
