@@ -41,6 +41,23 @@ def _report_once(key: str, msg: str) -> None:
         log.warning(msg)
 
 
+def _ts_iso(ts: Optional[datetime]) -> Optional[str]:
+    """Serialize a timestamp as UTC ISO-8601 with a ``Z`` suffix.
+
+    Mongo/BSON often returns naive UTC datetimes. Without an explicit offset,
+    browsers parse them as *local* time and relative labels (e.g. "5h ago") are
+    wrong in non-UTC timezones. Always emit Zulu time.
+    """
+    if ts is None:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    else:
+        ts = ts.astimezone(timezone.utc)
+    # Use Z rather than +00:00 — Date.parse treats both as UTC; Z is shorter.
+    return ts.isoformat().replace("+00:00", "Z")
+
+
 class AuditUnavailable(Exception):
     """Raised when the audit store cannot be used (e.g. Mongo not configured)."""
 
@@ -79,7 +96,7 @@ class AuditEvent:
 
     def public_dict(self) -> Dict[str, Any]:
         d = self.to_doc()
-        d["ts"] = self.ts.isoformat() if self.ts else None
+        d["ts"] = _ts_iso(self.ts)
         return d
 
 
@@ -236,7 +253,7 @@ class AuditStore:
                     "actor_name": g["_id"]["name"],
                     "actor_kind": g["_id"]["kind"],
                     "count": g["count"],
-                    "last_ts": g["last_ts"].isoformat() if g.get("last_ts") else None,
+                    "last_ts": _ts_iso(g.get("last_ts")),
                 }
                 for g in cursor
             ]
@@ -262,7 +279,7 @@ class AuditStore:
                     "actor_name": name,
                     "actor_kind": kind,
                     "count": e["count"],
-                    "last_ts": e["last_ts"].isoformat() if e["last_ts"] else None,
+                    "last_ts": _ts_iso(e["last_ts"]),
                 }
             )
         rows.sort(key=lambda r: r["count"], reverse=True)
@@ -270,10 +287,9 @@ class AuditStore:
 
     @staticmethod
     def _doc_to_public(doc: Dict[str, Any]) -> Dict[str, Any]:
-        ts = doc.get("ts")
         return {
             "id": doc.get("_id"),
-            "ts": ts.isoformat() if ts else None,
+            "ts": _ts_iso(doc.get("ts")),
             "actor_kind": doc.get("actor_kind"),
             "actor_name": doc.get("actor_name"),
             "token_id": doc.get("token_id"),

@@ -54,7 +54,15 @@ function showToast(message, kind = "info", ms = 3500) {
 // ── Time / markdown helpers ──────────────────────────────────────────────
 function relativeTime(iso) {
   if (!iso) return "—";
-  const t = Date.parse(iso);
+  // Naive ISO (no Z/offset) is UTC from our API — force Z so local TZ is correct.
+  let s = String(iso);
+  if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) &&
+    !/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
+  ) {
+    s += "Z";
+  }
+  const t = Date.parse(s);
   if (Number.isNaN(t)) return String(iso).replace("T", " ").slice(0, 16);
   const sec = Math.round((Date.now() - t) / 1000);
   if (sec < 45) return "just now";
@@ -624,21 +632,32 @@ async function onDeleteToken(id, name) {
 
 // ── Audit log tab ────────────────────────────────────────────────────────
 const AUDIT_PAGE_SIZE = 50;
+let auditLoadGen = 0;
+
+function readAuditFilters() {
+  const sel = $("#audit-user");
+  // Prefer the live select value; fall back to last known filter when the
+  // select is mid-rebuild (empty options) so the name filter is not lost.
+  const fromSel = sel && sel.options && sel.options.length ? sel.value : "";
+  const user = fromSel || auditUser || "";
+  const action = ($("#audit-action") || {}).value || "";
+  const days = ($("#audit-days") || {}).value || "30";
+  return { user, action, days };
+}
 
 async function loadAudit() {
   if (currentTab !== "audit") return;
   const tbody = $("#audit-tbody");
   const status = $("#audit-status");
   if (!tbody) return;
+  const gen = ++auditLoadGen;
   tbody.innerHTML = `<tr><td colspan="8" class="muted">Loading…</td></tr>`;
   if (status) {
     status.textContent = "";
     status.className = "mem-status muted";
   }
 
-  const user = ($("#audit-user") || {}).value || "";
-  const action = ($("#audit-action") || {}).value || "";
-  const days = ($("#audit-days") || {}).value || "30";
+  const { user, action, days } = readAuditFilters();
   auditUser = user;
   auditAction = action;
   const params = new URLSearchParams({ days, limit: String(AUDIT_PAGE_SIZE), page: String(auditPage) });
@@ -649,10 +668,11 @@ async function loadAudit() {
     api(`/api/audit?${params}`),
     api(`/api/audit/actors?days=${encodeURIComponent(days)}`),
   ]);
-  renderAuditActors(actorsRes);
+  if (gen !== auditLoadGen) return; // stale response
 
   if (!listRes.ok) {
     tbody.innerHTML = `<tr><td colspan="8" class="status-err">✗ ${escapeHtml(listRes.error)}</td></tr>`;
+    renderAuditActors(actorsRes, []);
     return;
   }
   const data = listRes.data;
@@ -661,11 +681,13 @@ async function loadAudit() {
       `<tr><td colspan="8" class="muted">${escapeHtml(data.message || "Audit requires MongoDB — not configured.")}</td></tr>`;
     auditTotal = 0;
     updateAuditPager();
+    renderAuditActors(actorsRes, []);
     return;
   }
 
   auditTotal = data.total || 0;
   const rows = data.rows || [];
+  renderAuditActors(actorsRes, rows);
   if (!rows.length) {
     tbody.innerHTML =
       `<tr><td colspan="8" class="muted">No audit events yet. Mutations and logins will appear here.</td></tr>`;
@@ -713,34 +735,66 @@ function auditRowHtml(r) {
     <td class="small">${escapeHtml(detailText || "—")}</td>`;
 }
 
-function renderAuditActors(res) {
+function renderAuditActors(res, listRows = []) {
   const host = $("#audit-chips");
   const sel = $("#audit-user");
   if (!host || !sel) return;
-  const actors = res.ok && res.data && res.data.enabled !== false ? res.data.actors || [] : [];
 
-  const cur = sel.value || auditUser;
-  sel.innerHTML =
-    `<option value="">all users</option>` +
-    actors
-      .map(
-        (a) =>
-          `<option value="${escapeHtml(a.actor_name)}">${escapeHtml(a.actor_name)} (${a.count})</option>`
-      )
-      .join("");
-  if (cur) sel.value = cur;
+  let actors =
+    res && res.ok && res.data && res.data.enabled !== false
+      ? res.data.actors || []
+      : [];
+
+  // Fallback: derive names from the current page if /actors failed or is empty.
+  if (!actors.length && Array.isArray(listRows) && listRows.length) {
+    const counts = new Map();
+    listRows.forEach((r) => {
+      const n = (r && r.actor_name) || "";
+      if (!n) return;
+      const prev = counts.get(n) || { actor_name: n, actor_kind: r.actor_kind, count: 0 };
+      prev.count += 1;
+      counts.set(n, prev);
+    });
+    actors = Array.from(counts.values()).sort((a, b) => b.count - a.count);
+  }
+
+  // Keep the active name filter even if that actor fell out of the summary.
+  const cur = auditUser || sel.value || "";
+  if (cur && !actors.some((a) => a.actor_name === cur)) {
+    actors = [{ actor_name: cur, actor_kind: "", count: "?" }, ...actors];
+  }
+
+  // Rebuild with DOM APIs so option values are exact (no HTML-entity mismatches).
+  sel.innerHTML = "";
+  const allOpt = document.createElement("option");
+  allOpt.value = "";
+  allOpt.textContent = "all names";
+  sel.appendChild(allOpt);
+  actors.forEach((a) => {
+    const name = a.actor_name == null ? "" : String(a.actor_name);
+    if (!name) return;
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = `${name} (${a.count})`;
+    if (name === cur) o.selected = true;
+    sel.appendChild(o);
+  });
+  // Explicit restore (selected attribute alone is enough in most browsers).
+  sel.value = cur;
 
   host.innerHTML = "";
   actors.slice(0, 8).forEach((a) => {
+    const name = a.actor_name == null ? "" : String(a.actor_name);
+    if (!name) return;
     const el = document.createElement("button");
     el.type = "button";
     el.className =
-      "filter-chip audit-actor-chip" + (auditUser === a.actor_name ? " is-active" : "");
-    el.innerHTML = `${escapeHtml(a.actor_name)} <span class="audit-chip-count">${a.count}</span>`;
-    el.title = `Filter to ${a.actor_name}`;
+      "filter-chip audit-actor-chip" + (cur === name ? " is-active" : "");
+    el.innerHTML = `${escapeHtml(name)} <span class="audit-chip-count">${escapeHtml(String(a.count))}</span>`;
+    el.title = `Filter to ${name}`;
     el.addEventListener("click", () => {
-      auditUser = auditUser === a.actor_name ? "" : a.actor_name;
-      if (sel) sel.value = auditUser;
+      auditUser = cur === name ? "" : name;
+      sel.value = auditUser;
       auditPage = 1;
       loadAudit();
     });
@@ -1868,12 +1922,18 @@ async function boot() {
   if ($("#audit-refresh")) {
     const auditReload = () => {
       auditPage = 1;
-      auditUser = ($("#audit-user") || {}).value || "";
-      auditAction = ($("#audit-action") || {}).value || "";
+      const f = readAuditFilters();
+      auditUser = f.user;
+      auditAction = f.action;
       loadAudit();
     };
     $("#audit-refresh").addEventListener("click", auditReload);
-    $("#audit-user").addEventListener("change", auditReload);
+    $("#audit-user").addEventListener("change", () => {
+      // Commit name selection immediately so a rebuild cannot wipe it.
+      const sel = $("#audit-user");
+      auditUser = sel ? sel.value || "" : "";
+      auditReload();
+    });
     $("#audit-action").addEventListener("change", auditReload);
     $("#audit-days").addEventListener("change", auditReload);
     $("#audit-page-prev").addEventListener("click", () => {

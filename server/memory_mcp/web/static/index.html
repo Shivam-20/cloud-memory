@@ -343,8 +343,10 @@
           </p>
 
           <div class="audit-toolbar">
-            <label class="inline-field"><span class="muted">user</span>
-              <select id="audit-user" class="select"></select>
+            <label class="inline-field"><span class="muted">name</span>
+              <select id="audit-user" class="select" aria-label="Filter by actor name">
+                <option value="">all names</option>
+              </select>
             </label>
             <label class="inline-field"><span class="muted">action</span>
               <select id="audit-action" class="select">
@@ -379,7 +381,7 @@
               <thead>
                 <tr>
                   <th>time</th>
-                  <th>user</th>
+                  <th>name</th>
                   <th>kind</th>
                   <th>action</th>
                   <th>resource</th>
