@@ -314,6 +314,7 @@ More: [`references/security.md`](references/security.md)
 | [`references/schema.md`](references/schema.md) | v1 schema + v2 vector roadmap |
 | [`references/mcp-registration.md`](references/mcp-registration.md) | Per-tool MCP wiring |
 | [`references/security.md`](references/security.md) | Secrets, ACLs, scope rules |
+| [`references/deploy-oci.md`](references/deploy-oci.md) | OCI production deploy (agents + git flow) |
 | [`server/README.md`](server/README.md) | Package-level install notes |
 
 ---

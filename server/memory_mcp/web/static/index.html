@@ -78,6 +78,7 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="configure"><span class="tab-ico" aria-hidden="true">⚙</span><span class="tab-label">Configure</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="memories"><span class="tab-ico" aria-hidden="true">☰</span><span class="tab-label">Memories</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tokens"><span class="tab-ico" aria-hidden="true">🔑</span><span class="tab-label">Tokens</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="audit"><span class="tab-ico" aria-hidden="true">🕘</span><span class="tab-label">Audit</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="skill"><span class="tab-ico" aria-hidden="true">✦</span><span class="tab-label">Skill</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-label">Help</span></button>
   </nav>
@@ -323,6 +324,81 @@
           <h3 class="section-title">LLM usage</h3>
           <pre class="mem-detail" id="tok-usage-example">curl -H "Authorization: Bearer mem_…" \
   "http://HOST:8080/api/memories?q=search"</pre>
+        </div>
+      </div>
+
+      <!-- Audit log -->
+      <div class="panel" id="tab-audit">
+        <div class="panel-card">
+          <div class="main-header">
+            <h2>Audit log</h2>
+            <div class="toolbar">
+              <button class="btn" id="audit-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+          <p class="form-intro muted">
+            Who did what in the last 30 days: logins plus memory and token mutations,
+            grouped by the actor (admin session or API token name). Readable by the
+            admin session only — Bearer tokens never see it.
+          </p>
+
+          <div class="audit-toolbar">
+            <label class="inline-field"><span class="muted">user</span>
+              <select id="audit-user" class="select"></select>
+            </label>
+            <label class="inline-field"><span class="muted">action</span>
+              <select id="audit-action" class="select">
+                <option value="">all actions</option>
+                <option value="auth.login">auth.login</option>
+                <option value="auth.login_failed">auth.login_failed</option>
+                <option value="auth.logout">auth.logout</option>
+                <option value="memory.store">memory.store</option>
+                <option value="memory.update">memory.update</option>
+                <option value="memory.delete">memory.delete</option>
+                <option value="memory.bulk_delete">memory.bulk_delete</option>
+                <option value="token.create">token.create</option>
+                <option value="token.update">token.update</option>
+                <option value="token.revoke">token.revoke</option>
+                <option value="token.delete">token.delete</option>
+              </select>
+            </label>
+            <label class="inline-field"><span class="muted">window</span>
+              <select id="audit-days" class="select">
+                <option value="1">last 24h</option>
+                <option value="7">last 7 days</option>
+                <option value="30" selected>last 30 days</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="audit-chips" class="filter-chips" aria-live="polite"></div>
+          <p id="audit-status" class="mem-status muted" aria-live="polite"></p>
+
+          <div class="mem-table-wrap audit-table-wrap">
+            <table class="mem-table" id="audit-table">
+              <thead>
+                <tr>
+                  <th>time</th>
+                  <th>user</th>
+                  <th>kind</th>
+                  <th>action</th>
+                  <th>resource</th>
+                  <th>outcome</th>
+                  <th>ip</th>
+                  <th>details</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="8" class="muted">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pager" id="audit-pager" aria-label="Pagination">
+            <button type="button" class="btn btn--ghost btn--xs" id="audit-page-prev" title="Previous page">‹ Prev</button>
+            <span class="pager-info muted small" id="audit-page-info">Page 1</span>
+            <button type="button" class="btn btn--ghost btn--xs" id="audit-page-next" title="Next page">Next ›</button>
+          </div>
         </div>
       </div>
 

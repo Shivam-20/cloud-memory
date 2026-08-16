@@ -18,11 +18,13 @@ from typing import Any, Dict, List, Optional
 
 import io
 import json
+import logging
 import os
 import threading
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Query, Request, Response
@@ -35,6 +37,7 @@ from pydantic import BaseModel
 from . import auth
 from .api_guide import build_api_guide, build_skill_prompt
 from .api_tokens import AGENT_TOKEN_PRESETS, SCOPE_PRESETS, TokenStore
+from .audit import AUDIT_MAX_DAYS, MAX_TITLE, AuditStore, AuditUnavailable, from_request
 from .helpers import (
     clamp_limit,
     coerce_ttl,
@@ -57,7 +60,33 @@ from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cu
 # unexpected exception class names without tripping the shadow.
 _type = type
 
+log = logging.getLogger(__name__)
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _audit() -> AuditStore:
+    """Audit store factory (patched in tests to use an in-memory Mongo)."""
+    return AuditStore()
+
+
+def _record_audit(request: Request, **kwargs: Any) -> None:
+    """Best-effort audit write from a request handler. Never raises."""
+    try:
+        _audit().record(from_request(request, **kwargs))
+    except Exception:  # noqa: BLE001 — audit must never break the request
+        log.debug("audit: skipped", exc_info=True)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Create the audit TTL/query indexes once per boot (best-effort).
+    try:
+        _audit().ensure_indexes()
+    except Exception:  # noqa: BLE001
+        log.debug("audit: index setup skipped at startup", exc_info=True)
+    yield
+
 
 app = FastAPI(
     title="memory HTTP API",
@@ -71,6 +100,7 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
+    lifespan=lifespan,
 )
 # Expose static assets (index.html is served separately at "/" so we control
 # the exact root response; CSS/JS live under /static).
@@ -295,7 +325,20 @@ def login(body: LoginBody, request: Request, response: Response) -> Dict[str, An
     if not auth.is_enabled():
         return _ok(message="Auth is not enabled.")
     if not auth.verify(body.username, body.password):
+        _record_audit(
+            request,
+            action="auth.login_failed",
+            outcome="failure",
+            actor=("admin", (body.username or "").strip() or "?", None),
+            details={"username": (body.username or "").strip()},
+        )
         return _err("Invalid username or password.")
+    _record_audit(
+        request,
+        action="auth.login",
+        actor=("admin", auth.username(), None),
+        details={"username": auth.username()},
+    )
     token = auth.create_token(body.username or auth.username())
     # Secure cookies when the public URL is HTTPS (direct or via reverse proxy).
     trust_proxy = (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
@@ -319,8 +362,10 @@ def login(body: LoginBody, request: Request, response: Response) -> Dict[str, An
 
 
 @app.post("/api/logout")
-def logout(response: Response) -> Dict[str, Any]:
+def logout(request: Request, response: Response) -> Dict[str, Any]:
     """Clear the session cookie."""
+    if auth.is_enabled():
+        _record_audit(request, action="auth.logout")
     response.delete_cookie(auth.COOKIE_NAME)
     return _ok()
 
@@ -494,6 +539,13 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
         return _err(f"Could not create token: {exc}")
     data = rec.to_public_dict()
     data["token"] = plaintext
+    _record_audit(
+        request,
+        action="token.create",
+        resource_type="token",
+        resource_id=rec.id,
+        details={"name": rec.name, "scopes": list(rec.scopes)},
+    )
     return _ok(
         token=data,
         warning="Copy the token now — it will not be shown again.",
@@ -501,7 +553,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
 
 
 @app.patch("/api/tokens/{token_id}")
-def update_token(token_id: str, body: UpdateTokenBody) -> Dict[str, Any]:
+def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict[str, Any]:
     """Update token metadata (name, scopes, expiry, IPs). Does not rotate secret."""
     try:
         rec = TokenStore().update(
@@ -517,22 +569,120 @@ def update_token(token_id: str, body: UpdateTokenBody) -> Dict[str, Any]:
         return _err(str(exc))
     if not rec:
         return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.update",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
     return _ok(token=rec.to_public_dict())
 
 
 @app.post("/api/tokens/{token_id}/revoke")
-def revoke_token(token_id: str) -> Dict[str, Any]:
+def revoke_token(token_id: str, request: Request) -> Dict[str, Any]:
     rec = TokenStore().revoke(token_id)
     if not rec:
         return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.revoke",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
     return _ok(token=rec.to_public_dict())
 
 
 @app.delete("/api/tokens/{token_id}")
-def delete_token(token_id: str) -> Dict[str, Any]:
+def delete_token(token_id: str, request: Request) -> Dict[str, Any]:
+    rec = TokenStore().get(token_id)
     if not TokenStore().delete(token_id):
         return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.delete",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name if rec else None},
+    )
     return _ok(deleted=True, id=token_id)
+
+
+# ── Audit log (admin cookie only) ─────────────────────────────────────────
+def _audit_since(days: int) -> datetime:
+    """Lower bound for the retention window (clamped to 30 days)."""
+    days = max(1, min(int(days or AUDIT_MAX_DAYS), AUDIT_MAX_DAYS))
+    return datetime.now(timezone.utc) - timedelta(days=days)
+
+
+@app.get(
+    "/api/audit",
+    tags=["audit"],
+    summary="Audit events (last 30 days)",
+    response_description="Paginated audit events",
+)
+def audit_log(
+    user: str = Query("", description="Filter by actor name (exact)"),
+    action: str = Query("", description="Filter by action, e.g. memory.store"),
+    days: int = Query(30, description="Window in days (max 30)"),
+    limit: int = Query(50, description="Page size 1–200"),
+    page: int = Query(1, description="1-based page"),
+) -> Dict[str, Any]:
+    """Admin-only audit feed — Bearer API tokens never see this.
+
+    Records logins, logouts, and memory/token mutations for the last 30 days,
+    grouped by the actor (admin session name or API token name).
+    """
+    act_days = max(1, min(int(days or AUDIT_MAX_DAYS), AUDIT_MAX_DAYS))
+    page_n = max(1, int(page or 1))
+    limit_n = clamp_limit(str(limit), minimum=1, maximum=200)
+    skip_n = (page_n - 1) * limit_n
+    try:
+        result = _audit().list(
+            actor_name=(user or "").strip() or None,
+            action=(action or "").strip() or None,
+            since=_audit_since(act_days),
+            limit=limit_n,
+            skip=skip_n,
+        )
+    except AuditUnavailable as exc:
+        return _ok(
+            rows=[],
+            total=0,
+            page=page_n,
+            page_size=limit_n,
+            days=act_days,
+            enabled=False,
+            message=str(exc),
+        )
+    return _ok(
+        rows=result["rows"],
+        total=result["total"],
+        page=page_n,
+        page_size=limit_n,
+        days=act_days,
+        enabled=True,
+    )
+
+
+@app.get(
+    "/api/audit/actors",
+    tags=["audit"],
+    summary="Per-user audit summary",
+)
+def audit_actors(
+    days: int = Query(30, description="Window in days (max 30)"),
+    limit: int = Query(50, description="Max actors 1–200"),
+) -> Dict[str, Any]:
+    """Per-user event counts over the window (admin only)."""
+    act_days = max(1, min(int(days or AUDIT_MAX_DAYS), AUDIT_MAX_DAYS))
+    limit_n = clamp_limit(str(limit), minimum=1, maximum=200)
+    try:
+        rows = _audit().actors_summary(since=_audit_since(act_days), limit=limit_n)
+    except AuditUnavailable as exc:
+        return _ok(actors=[], days=act_days, enabled=False, message=str(exc))
+    return _ok(actors=rows, days=act_days, enabled=True)
 
 
 # ── Connection tests ──────────────────────────────────────────────────────
@@ -734,7 +884,7 @@ def list_memories(
     summary="Store a memory",
     response_description="Created memory document",
 )
-def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
+def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
     """Store a new memory (R2 content + Mongo index).
 
     Example body::
@@ -761,6 +911,19 @@ def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
+    title = (doc.get("title") or "").strip()
+    _record_audit(
+        request,
+        action="memory.store",
+        resource_type="memory",
+        resource_id=doc.get("id"),
+        details={
+            "type": doc.get("type"),
+            "scope": doc.get("scope"),
+            **({"title": title[:MAX_TITLE]} if title else {}),
+            "tag_count": len(tags),
+        },
+    )
     _fire_webhook("memory.stored", {"id": doc.get("id"), "title": doc.get("title"), "type": doc.get("type")})
     return _ok(memory=doc)
 
@@ -770,7 +933,9 @@ def store_memory(body: StoreMemoryBody) -> Dict[str, Any]:
     tags=["memories"],
     summary="Update a memory",
 )
-def update_memory(memory_id: str, body: UpdateMemoryBody) -> Dict[str, Any]:
+def update_memory(
+    memory_id: str, body: UpdateMemoryBody, request: Request
+) -> Dict[str, Any]:
     """Update fields on an existing memory (only provided fields change)."""
     tags = None
     if body.tags is not None:
@@ -794,12 +959,20 @@ def update_memory(memory_id: str, body: UpdateMemoryBody) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
+    title = (doc.get("title") or "").strip()
+    _record_audit(
+        request,
+        action="memory.update",
+        resource_type="memory",
+        resource_id=memory_id,
+        details={**({"title": title[:MAX_TITLE]} if title else {})},
+    )
     _fire_webhook("memory.updated", {"id": memory_id})
     return _ok(memory=doc)
 
 
 @app.post("/api/memories/bulk-delete", tags=["memories"], summary="Bulk delete")
-def bulk_delete(body: BulkDeleteBody) -> Dict[str, Any]:
+def bulk_delete(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
     """Delete many memories by id. Requires ``memory:delete``."""
     ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
     if not ids:
@@ -819,6 +992,12 @@ def bulk_delete(body: BulkDeleteBody) -> Dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             errors.append({"id": mid, "error": str(exc)})
     if deleted:
+        _record_audit(
+            request,
+            action="memory.bulk_delete",
+            resource_type="memory",
+            details={"count": len(deleted)},
+        )
         _fire_webhook("memory.bulk_deleted", {"ids": deleted})
     return _ok(deleted=deleted, errors=errors, count=len(deleted))
 
@@ -911,7 +1090,7 @@ def download_memory(
 
 
 @app.delete("/api/memories/{memory_id}", tags=["memories"])
-def delete_memory(memory_id: str) -> Dict[str, Any]:
+def delete_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     """Delete a memory from MongoDB + R2."""
     try:
         result = _store().delete(memory_id)
@@ -923,6 +1102,12 @@ def delete_memory(memory_id: str) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.delete",
+        resource_type="memory",
+        resource_id=memory_id,
+    )
     _fire_webhook("memory.deleted", {"id": memory_id})
     return _ok(deleted=result.get("deleted", True), id=memory_id)
 

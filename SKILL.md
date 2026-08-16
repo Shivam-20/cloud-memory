@@ -177,6 +177,7 @@ skills dir; `restore.sh` also registers the MCP server.
 - `references/schema.md` — v1 schema, indexes, and the v2 vector roadmap
 - `references/mcp-registration.md` — register the server in each LLM tool
 - `references/security.md` — config.toml perms, secrets, bucket ACL, scope rules
+- `references/deploy-oci.md` — deploy hosted web UI to OCI (`./scripts/deploy-oci.sh`)
 
 ## Roadmap
 

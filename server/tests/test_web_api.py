@@ -191,13 +191,20 @@ def web_with_store(store, monkeypatch):
     """Wire the in-memory store into the web app's _store() factory.
 
     `store` is the conftest fixture returning (MemoryStore, FakeR2). We also
-    save its cfg to disk so the web app's Config.load() finds it.
+    save its cfg to disk so the web app's Config.load() finds it, and back the
+    audit store with mongomock so mutation endpoints never hit a real Mongo.
     """
     s, fake_r2 = store
     # Persist the fake config so Config.load() inside the app resolves it.
     s._cfg.save()
-    # Force the app to use our store for every request.
+    # Force the app to use our store for every request, and back the audit
+    # store with mongomock so mutation endpoints never hit a real Mongo.
     monkeypatch.setattr(app_mod, "_store", lambda: s)
+    import mongomock  # type: ignore[import-not-found]
+    from memory_mcp.web.audit import AuditStore
+
+    a_store = AuditStore(s._cfg, mongo_client=mongomock.MongoClient())
+    monkeypatch.setattr(app_mod, "_audit", lambda: a_store)
     return TestClient(app_mod.app), s
 
 

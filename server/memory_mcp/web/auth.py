@@ -46,6 +46,7 @@ ADMIN_COOKIE_ONLY_PREFIXES = (
     "/api/config",
     "/api/test",
     "/api/tokens",
+    "/api/audit",
     "/api/derive-endpoint",
     "/api/schema",
 )

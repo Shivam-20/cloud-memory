@@ -26,6 +26,10 @@ let memPageSize = 20;
 let memTotal = 0;
 let memTotalPages = 1;
 let selectedMemIds = new Set();
+let auditPage = 1;
+let auditTotal = 0;
+let auditUser = "";
+let auditAction = "";
 
 // ── Toasts ───────────────────────────────────────────────────────────────
 function showToast(message, kind = "info", ms = 3500) {
@@ -305,6 +309,7 @@ function activateTab(name) {
   if (name === "configure") loadConfigTab();
   if (name === "memories") loadMemories();
   if (name === "tokens") loadTokens();
+  if (name === "audit") loadAudit();
   if (name === "skill") loadSkillTab();
   if (name === "help") {
     const ex = $("#help-token-example");
@@ -615,6 +620,145 @@ async function onDeleteToken(id, name) {
   }
   showToast(ok ? `Deleted ${name}` : error || "Delete failed", ok ? "ok" : "err");
   loadTokens();
+}
+
+// ── Audit log tab ────────────────────────────────────────────────────────
+const AUDIT_PAGE_SIZE = 50;
+
+async function loadAudit() {
+  if (currentTab !== "audit") return;
+  const tbody = $("#audit-tbody");
+  const status = $("#audit-status");
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="8" class="muted">Loading…</td></tr>`;
+  if (status) {
+    status.textContent = "";
+    status.className = "mem-status muted";
+  }
+
+  const user = ($("#audit-user") || {}).value || "";
+  const action = ($("#audit-action") || {}).value || "";
+  const days = ($("#audit-days") || {}).value || "30";
+  auditUser = user;
+  auditAction = action;
+  const params = new URLSearchParams({ days, limit: String(AUDIT_PAGE_SIZE), page: String(auditPage) });
+  if (user) params.set("user", user);
+  if (action) params.set("action", action);
+
+  const [listRes, actorsRes] = await Promise.all([
+    api(`/api/audit?${params}`),
+    api(`/api/audit/actors?days=${encodeURIComponent(days)}`),
+  ]);
+  renderAuditActors(actorsRes);
+
+  if (!listRes.ok) {
+    tbody.innerHTML = `<tr><td colspan="8" class="status-err">✗ ${escapeHtml(listRes.error)}</td></tr>`;
+    return;
+  }
+  const data = listRes.data;
+  if (data.enabled === false) {
+    tbody.innerHTML =
+      `<tr><td colspan="8" class="muted">${escapeHtml(data.message || "Audit requires MongoDB — not configured.")}</td></tr>`;
+    auditTotal = 0;
+    updateAuditPager();
+    return;
+  }
+
+  auditTotal = data.total || 0;
+  const rows = data.rows || [];
+  if (!rows.length) {
+    tbody.innerHTML =
+      `<tr><td colspan="8" class="muted">No audit events yet. Mutations and logins will appear here.</td></tr>`;
+  } else {
+    tbody.innerHTML = "";
+    rows.forEach((r) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = auditRowHtml(r);
+      tbody.appendChild(tr);
+    });
+  }
+  updateAuditPager();
+  if (status) {
+    status.textContent =
+      auditTotal === 0
+        ? "No events in this window."
+        : `Showing ${rows.length} of ${auditTotal} · 30-day retention`;
+    status.className = "mem-status muted";
+  }
+}
+
+function auditRowHtml(r) {
+  const details = r.details || {};
+  const detailText = Object.entries(details)
+    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : String(v ?? "")}`)
+    .join("  ");
+  const resource = r.resource_type
+    ? `${r.resource_type}${r.resource_id ? ":" + String(r.resource_id).slice(0, 14) : ""}`
+    : "—";
+  const kind = r.actor_kind === "token"
+    ? `token${r.token_id ? ` ${r.token_id.slice(0, 12)}` : ""}`
+    : (r.actor_kind || "");
+  const outcome =
+    r.outcome === "failure"
+      ? `<span class="chip chip-fail">failure</span>`
+      : `<span class="chip chip-ok">success</span>`;
+  return `
+    <td title="${escapeHtml(r.ts || "")}">${escapeHtml(relativeTime(r.ts))}</td>
+    <td><strong>${escapeHtml(r.actor_name)}</strong></td>
+    <td class="small">${escapeHtml(kind)}</td>
+    <td><code class="small">${escapeHtml(r.action)}</code></td>
+    <td class="small">${escapeHtml(resource)}</td>
+    <td>${outcome}</td>
+    <td class="small">${escapeHtml(r.ip || "—")}</td>
+    <td class="small">${escapeHtml(detailText || "—")}</td>`;
+}
+
+function renderAuditActors(res) {
+  const host = $("#audit-chips");
+  const sel = $("#audit-user");
+  if (!host || !sel) return;
+  const actors = res.ok && res.data && res.data.enabled !== false ? res.data.actors || [] : [];
+
+  const cur = sel.value || auditUser;
+  sel.innerHTML =
+    `<option value="">all users</option>` +
+    actors
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.actor_name)}">${escapeHtml(a.actor_name)} (${a.count})</option>`
+      )
+      .join("");
+  if (cur) sel.value = cur;
+
+  host.innerHTML = "";
+  actors.slice(0, 8).forEach((a) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className =
+      "filter-chip audit-actor-chip" + (auditUser === a.actor_name ? " is-active" : "");
+    el.innerHTML = `${escapeHtml(a.actor_name)} <span class="audit-chip-count">${a.count}</span>`;
+    el.title = `Filter to ${a.actor_name}`;
+    el.addEventListener("click", () => {
+      auditUser = auditUser === a.actor_name ? "" : a.actor_name;
+      if (sel) sel.value = auditUser;
+      auditPage = 1;
+      loadAudit();
+    });
+    host.appendChild(el);
+  });
+}
+
+function updateAuditPager() {
+  const info = $("#audit-page-info");
+  const prev = $("#audit-page-prev");
+  const next = $("#audit-page-next");
+  const pages = auditTotal === 0 ? 1 : Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
+  if (info) {
+    info.textContent =
+      auditTotal === 0 ? "No results" : `Page ${auditPage} of ${pages} · ${auditTotal} events`;
+  }
+  if (prev) prev.disabled = auditPage <= 1;
+  if (next) next.disabled = auditPage >= pages || auditTotal === 0;
 }
 
 // ── Status log (Configure tab) ───────────────────────────────────────────
@@ -1719,6 +1863,28 @@ async function boot() {
   $$("[data-close-tok-secret]").forEach((el) =>
     el.addEventListener("click", closeTokenSecret)
   );
+
+  // Audit log.
+  if ($("#audit-refresh")) {
+    const auditReload = () => {
+      auditPage = 1;
+      auditUser = ($("#audit-user") || {}).value || "";
+      auditAction = ($("#audit-action") || {}).value || "";
+      loadAudit();
+    };
+    $("#audit-refresh").addEventListener("click", auditReload);
+    $("#audit-user").addEventListener("change", auditReload);
+    $("#audit-action").addEventListener("change", auditReload);
+    $("#audit-days").addEventListener("change", auditReload);
+    $("#audit-page-prev").addEventListener("click", () => {
+      auditPage = Math.max(1, auditPage - 1);
+      loadAudit();
+    });
+    $("#audit-page-next").addEventListener("click", () => {
+      auditPage += 1;
+      loadAudit();
+    });
+  }
 
   // Skill prompt tab.
   if ($("#skill-copy-prompt")) {

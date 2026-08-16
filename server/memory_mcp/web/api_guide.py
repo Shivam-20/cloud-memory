@@ -74,6 +74,7 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
                 "/api/config*",
                 "/api/test",
                 "/api/tokens*",
+                "/api/audit*",
                 "/api/schema",
                 "/api/derive-endpoint",
             ],
@@ -286,6 +287,67 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "by_scope": {"global": 40},
                     "by_project": {},
                 },
+            },
+        },
+        {
+            "method": "GET",
+            "path": "/api/audit",
+            "auth": "admin session cookie (never Bearer)",
+            "use": (
+                "Admin-only audit trail (last 30 days): logins + memory/token "
+                "mutations per actor. Not available to API tokens."
+            ),
+            "request": {
+                "query": {
+                    "user": "exact actor name filter (optional)",
+                    "action": "action filter, e.g. memory.store (optional)",
+                    "days": "window in days, max 30 (default 30)",
+                    "limit": "page size 1–200 (default 50)",
+                    "page": "1-based page (default 1)",
+                },
+                "headers": {"Cookie": "memory_session=…"},
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "rows": [
+                    {
+                        "id": "hex",
+                        "ts": "ISO-8601",
+                        "actor_kind": "admin | token | system",
+                        "actor_name": "admin or token name",
+                        "action": "memory.store",
+                        "resource_type": "memory",
+                        "resource_id": "hex",
+                        "outcome": "success",
+                        "ip": "1.2.3.4",
+                        "details": {"type": "note"},
+                    }
+                ],
+                "total": 1,
+                "page": 1,
+                "page_size": 50,
+                "days": 30,
+                "enabled": True,
+            },
+        },
+        {
+            "method": "GET",
+            "path": "/api/audit/actors",
+            "auth": "admin session cookie (never Bearer)",
+            "use": "Per-user audit summary: actor names with event counts.",
+            "request": {
+                "query": {"days": "window in days, max 30 (default 30)"},
+                "headers": {"Cookie": "memory_session=…"},
+                "body": None,
+            },
+            "response_ok": {
+                "ok": True,
+                "actors": [
+                    {"actor_name": "admin", "actor_kind": "admin", "count": 12, "last_ts": "ISO-8601"}
+                ],
+                "days": 30,
+                "enabled": True,
             },
         },
     ]

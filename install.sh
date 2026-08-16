@@ -62,8 +62,8 @@ DEST[cline]="$HOME/.clinerules/memory.md"
 SRC[roo]="roo/.roorules"
 DEST[roo]="$HOME/.roorules/memory.md"
 
-SRC[kilocode]="kilocode/kilocode.md"
-DEST[kilocode]="$HOME/.kilocode/rules/memory.md"
+SRC[kilocode]="SKILL.md"
+DEST[kilocode]="$HOME/.kilo/skills/$SKILL_NAME/SKILL.md"
 
 SRC[continue]="continue/config.snippet.json"
 DEST[continue]="$HOME/.continue/memory-config.snippet.json"
@@ -84,7 +84,7 @@ detected() {
     agents)      [[ -d "$HOME/.agents" ]] ;;
     cline)       [[ -d "$HOME/.clinerules" ]] ;;
     roo)         [[ -d "$HOME/.roorules" ]] ;;
-    kilocode)    [[ -d "$HOME/.kilocode" ]] ;;
+    kilocode)    [[ -d "$HOME/.kilo" ]] ;;
     continue)    [[ -d "$HOME/.continue" ]] ;;
     *) return 1 ;;
   esac

@@ -74,8 +74,28 @@ on the `scope` field.
 ## Auditing
 
 Each memory carries `agent` (which tool wrote it), `source`, and timestamps —
-use these to trace provenance. There is no built-in audit log of reads/writes;
-add one at the application layer if required.
+use these to trace provenance.
+
+The **hosted web UI / HTTP API** writes a user-wise **audit trail** for the
+last 30 days:
+
+- Events are stored in the Mongo `audit_events` collection (same cluster as
+  memories) with a **30-day TTL index** — old rows expire automatically.
+- Logged: successful/failed admin logins, logouts, and memory + API-token
+  mutations (store/update/delete/bulk-delete, token create/update/revoke/delete).
+  Reads and searches are **not** logged by default.
+- The actor is the resolved identity: the **admin session name** or the **API
+  token name** (plus `token_id` snapshot). Renaming/revoking a token later does
+  not rewrite history.
+- `details` contains only small metadata (type, scope, truncated title, token
+  name, counts). **Never** passwords, token secrets, or full memory bodies.
+- Viewing audit events (`/api/audit*` / Audit tab) requires the **admin session
+  cookie** — Bearer API tokens are always denied, even with an `admin` scope.
+- Audit writes are best-effort: if Mongo is unavailable the primary flows
+  still work; the Audit tab then shows a "not configured" state.
+
+If you need an immutable/WORM export or read/search auditing, add it at the
+application layer (out of scope for the built-in trail).
 
 ## HTTP API tokens (hosted UI)
 
