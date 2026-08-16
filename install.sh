@@ -17,6 +17,17 @@
 #
 # Requires: bash >= 4, cp/mkdir/rm. Idempotent — never overwrites unless --force.
 
+# macOS ships bash 3.2; re-exec under a modern bash when needed.
+if [[ -z "${BASH_VERSINFO:-}" || "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+  for _bash in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+    if [[ -x "$_bash" ]]; then
+      exec "$_bash" "$0" "$@"
+    fi
+  done
+  echo "error: need bash >= 4 (install with: brew install bash)" >&2
+  exit 1
+fi
+
 set -euo pipefail
 
 SKILL_NAME="memory"
@@ -68,7 +79,10 @@ DEST[kilocode]="$HOME/.kilo/skills/$SKILL_NAME/SKILL.md"
 SRC[continue]="continue/config.snippet.json"
 DEST[continue]="$HOME/.continue/memory-config.snippet.json"
 
-TOOLS=(claude codex copilot opencode antigravity agents cline roo kilocode continue)
+SRC[grok]="remote-memory/SKILL.md"
+DEST[grok]="$HOME/.grok/skills/remote-memory/SKILL.md"
+
+TOOLS=(claude codex copilot opencode antigravity agents cline roo kilocode continue grok)
 
 # MCP-only tools: no skill file to install, but the server can be registered.
 # (Handled by restore.sh; listed here for --list visibility.)
@@ -86,6 +100,7 @@ detected() {
     roo)         [[ -d "$HOME/.roorules" ]] ;;
     kilocode)    [[ -d "$HOME/.kilo" ]] ;;
     continue)    [[ -d "$HOME/.continue" ]] ;;
+    grok)        [[ -d "$HOME/.grok" ]] ;;
     *) return 1 ;;
   esac
 }
@@ -97,6 +112,7 @@ tool_label() {
     antigravity) echo "Antigravity" ;; agents) echo "ZCode / agents" ;;
     cline) echo "Cline" ;; roo) echo "Roo Code" ;;
     kilocode) echo "Kilocode" ;; continue) echo "Continue" ;;
+    grok) echo "Grok Build" ;;
   esac
 }
 

@@ -6,8 +6,8 @@ string is returned once at create time.
 
 Scopes (ACL):
   - memory:read   — list/search/get/stats
-  - memory:write  — store
-  - memory:delete — delete
+  - memory:write  — store + update (PATCH)
+  - memory:delete — delete (+ bulk-delete)
   - admin         — reserved; config/token admin routes require session cookie
 """
 

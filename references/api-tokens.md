@@ -44,6 +44,12 @@ curl -sS -X POST -H "Authorization: Bearer $MEMORY_API_TOKEN" \
 curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
   "http://HOST:8080/api/memories/<id>"
 
+# Update (memory:write) — only provided fields change
+curl -sS -X PATCH -H "Authorization: Bearer $MEMORY_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Use JWT (updated)","content":"RS256; access 15m"}' \
+  "http://HOST:8080/api/memories/<id>"
+
 # Delete (memory:delete)
 curl -sS -X DELETE -H "Authorization: Bearer $MEMORY_API_TOKEN" \
   "http://HOST:8080/api/memories/<id>"
@@ -58,8 +64,8 @@ curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
 | Scope | Endpoints |
 |-------|-----------|
 | `memory:read` | `GET /api/memories`, `GET /api/memories/{id}`, `GET /api/stats` |
-| `memory:write` | `POST /api/memories` |
-| `memory:delete` | `DELETE /api/memories/{id}` |
+| `memory:write` | `POST /api/memories`, `PATCH /api/memories/{id}` |
+| `memory:delete` | `DELETE /api/memories/{id}`, `POST /api/memories/bulk-delete` |
 | `admin` | Reserved; **config and token admin still require the admin cookie** |
 
 ### UI presets

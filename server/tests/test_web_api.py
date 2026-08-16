@@ -226,12 +226,25 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert data["ok"] is True
     assert "remote-memory" in data["prompt"] or "memory" in data["prompt"].lower()
     assert "Authorization" in data["prompt"]
+    assert "PATCH" in data["prompt"]
+    assert "Update memory" in data["prompt"]
     assert data["base_url"]
 
     r2 = client.get("/api/skill-prompt?format=text")
     assert r2.status_code == 200
     assert "text/markdown" in r2.headers.get("content-type", "")
     assert "GET" in r2.text and "/api/memories" in r2.text
+    assert "PATCH" in r2.text
+
+
+def test_api_guide_includes_patch_update(client) -> None:
+    r = client.get("/api/guide")
+    assert r.status_code == 200
+    guide = r.json()["guide"]
+    methods = {(e["method"], e["path"]) for e in guide["endpoints"]}
+    assert ("PATCH", "/api/memories/{memory_id}") in methods
+    write_scope = next(s for s in guide["auth"]["scopes"] if s["scope"] == "memory:write")
+    assert any("PATCH" in a for a in write_scope["allows"])
 
 
 def test_openapi_and_docs_available(client) -> None:

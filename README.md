@@ -107,10 +107,27 @@ Env vars always override both files — see [`.env.example`](.env.example).
 
 ### Wire into your agents
 
+**Option A — remote HTTP skill** (recommended when using the hosted UI at
+`https://llmcontext.duckdns.org`). Agents call the API with curl/`fetch` and a
+Bearer token — no local Mongo/R2 credentials required:
+
+```bash
+# Build skill (includes search / get / store / update / delete / stats)
+# and sync into Claude, Grok, Codex, Cursor, etc.
+./scripts/sync-remote-skill.sh
+./scripts/sync-remote-skill.sh --list
+./scripts/sync-remote-skill.sh --also-memory   # also overwrite legacy "memory" skill name
+
+export MEMORY_API_BASE="https://llmcontext.duckdns.org"
+export MEMORY_API_TOKEN="mem_tok_…"   # admin UI → API Tokens
+```
+
+**Option B — local MCP skill** (stdio tools talking to Mongo + R2 on this machine):
+
 ```bash
 # 1. Install the skill into every detected tool's global skills dir
 #    (Claude Code, Codex, Copilot CLI, Opencode, Antigravity, ZCode,
-#    Cline, Roo, Kilocode, Continue). Idempotent; see `./install.sh --help`.
+#    Cline, Roo, Kilocode, Continue, Grok). Idempotent; see `./install.sh --help`.
 ./install.sh
 ./install.sh --list      # show what maps where / which tools are detected
 ./install.sh --force     # update already-installed copies
@@ -122,7 +139,8 @@ Env vars always override both files — see [`.env.example`](.env.example).
 claude mcp add memory -- python -m memory_mcp.server
 ```
 
-Full per-tool guide: [`references/mcp-registration.md`](references/mcp-registration.md)
+Full per-tool guide: [`references/mcp-registration.md`](references/mcp-registration.md).  
+API token scopes: [`references/api-tokens.md`](references/api-tokens.md).
 
 ---
 

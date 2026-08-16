@@ -35,11 +35,17 @@ SCOPES_DOC = [
     },
     {
         "scope": "memory:write",
-        "allows": ["POST /api/memories"],
+        "allows": [
+            "POST /api/memories",
+            "PATCH /api/memories/{id}",
+        ],
     },
     {
         "scope": "memory:delete",
-        "allows": ["DELETE /api/memories/{id}"],
+        "allows": [
+            "DELETE /api/memories/{id}",
+            "POST /api/memories/bulk-delete",
+        ],
     },
 ]
 
@@ -114,6 +120,13 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
                 f"-d '{{\"title\":\"Use JWT\",\"type\":\"decision\","
                 f"\"content\":\"RS256 for APIs\",\"tags\":[\"auth\"]}}' "
                 f'"{base}/api/memories"'
+            ),
+            "update": (
+                f"curl -sS -X PATCH -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
+                f"-H 'Content-Type: application/json' "
+                f"-d '{{\"title\":\"Use JWT (updated)\","
+                f"\"content\":\"RS256; access 15m\"}}' "
+                f'"{base}/api/memories/<id>"'
             ),
         },
     }
@@ -256,6 +269,46 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "tags": [],
                     "scope": "global",
                 },
+            },
+        },
+        {
+            "method": "PATCH",
+            "path": "/api/memories/{memory_id}",
+            "auth": "memory:write",
+            "use": (
+                "Update an existing memory. Only provided fields change; omit "
+                "fields you do not want to modify."
+            ),
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {
+                    "Authorization": "Bearer <token>",
+                    "Content-Type": "application/json",
+                },
+                "body": {
+                    "content": "optional markdown body",
+                    "title": "optional",
+                    "type": f"optional; one of {MEMORY_TYPES}",
+                    "scope": f"optional; one of {MEMORY_SCOPES}",
+                    "tags": ["optional", "string array (replaces tags when set)"],
+                    "agent": "optional",
+                    "project": "optional",
+                },
+            },
+            "response_ok": {
+                "ok": True,
+                "memory": {
+                    "id": "hex",
+                    "title": "...",
+                    "type": "decision",
+                    "content": "...",
+                    "tags": ["auth"],
+                    "scope": "global",
+                },
+            },
+            "example_body": {
+                "title": "Use JWT for auth (updated)",
+                "content": "Access tokens 15m, refresh 30d. Rotation 90d.",
             },
         },
         {
@@ -440,14 +493,37 @@ Rules:
 - Prefer `type=decision` for choices + rationale; `fact` for verified info; `preference` for durable prefs.
 - Default scope `global` unless project-specific.
 
-### 4. Delete memory (`memory:delete`)
+### 4. Update memory (`memory:write`)
+
+```http
+PATCH {base}/api/memories/{{id}}
+Authorization: Bearer ${{{token_env}}}
+Content-Type: application/json
+
+{{
+  "content": "optional — new markdown body",
+  "title": "optional",
+  "type": "optional",
+  "scope": "optional",
+  "tags": ["optional — replaces full tag list when provided"],
+  "agent": "optional",
+  "project": "optional"
+}}
+```
+
+Rules:
+- Only send fields that should change; omitted fields stay as-is.
+- Use after search/get when the user says "update", "edit", "correct", or "change" an existing memory.
+- Return the updated `id` and a short confirmation of what changed.
+
+### 5. Delete memory (`memory:delete`)
 
 ```http
 DELETE {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 ```
 
-### 5. Stats (`memory:read`)
+### 6. Stats (`memory:read`)
 
 ```http
 GET {base}/api/stats
@@ -459,8 +535,9 @@ Authorization: Bearer ${{{token_env}}}
 1. **Recall first** when the user asks about past decisions: `GET /api/memories?q=...`
 2. Show top snippets; only `GET /api/memories/{{id}}` when full body is needed.
 3. **Store** after confirming content; return the new `id` to the user.
-4. On HTTP 401: token missing/expired — tell the user to create a token in the admin UI.
-5. On HTTP 403: wrong scope — need a token with read/write/delete as appropriate.
+4. **Update** with `PATCH /api/memories/{{id}}` when editing an existing memory (do not create a duplicate).
+5. On HTTP 401: token missing/expired — tell the user to create a token in the admin UI.
+6. On HTTP 403: wrong scope — need a token with read/write/delete as appropriate.
 
 ## Install as a local skill (for coding agents)
 
@@ -492,5 +569,10 @@ curl -sS -X POST -H "Authorization: Bearer ${{{token_env}}}" \\
   -H "Content-Type: application/json" \\
   -d '{{"content":"Hello remote memory","type":"note","tags":["test"]}}' \\
   "{base}/api/memories"
+
+curl -sS -X PATCH -H "Authorization: Bearer ${{{token_env}}}" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"title":"Hello remote memory (updated)"}}' \\
+  "{base}/api/memories/<id>"
 ```
 """
