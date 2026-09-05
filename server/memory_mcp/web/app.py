@@ -36,7 +36,7 @@ from pydantic import BaseModel
 # Pure helpers (no tkinter dependency) — see web/helpers.py for rationale.
 from . import auth
 from .api_guide import build_api_guide, build_skill_prompt
-from .api_tokens import AGENT_TOKEN_PRESETS, SCOPE_PRESETS, TokenStore
+from .api_tokens import AGENT_TOKEN_PRESETS, SCOPE_PRESETS, TokenStore, client_ip_from_request
 from .audit import AUDIT_MAX_DAYS, MAX_TITLE, AuditStore, AuditUnavailable, from_request
 from .helpers import (
     clamp_limit,
@@ -108,14 +108,15 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 def _request_base_url(request: Request) -> str:
-    """Public base URL for this request (respects reverse-proxy headers lightly)."""
-    # Prefer explicit public URL if set (optional deploy env).
+    """Public base URL. X-Forwarded-* is honoured only when MEMORY_TRUST_PROXY=1."""
     forced = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if forced:
         return forced
-    # X-Forwarded-* when behind a proxy (optional).
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    proto = request.url.scheme
+    host = request.headers.get("host")
+    if auth.trust_proxy():
+        proto = request.headers.get("x-forwarded-proto") or proto
+        host = request.headers.get("x-forwarded-host") or host
     if host:
         return f"{proto}://{host}".rstrip("/")
     return str(request.base_url).rstrip("/")
@@ -165,6 +166,16 @@ app.openapi = custom_openapi  # type: ignore[method-assign]
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    docs_path = (
+        path == "/openapi.json"
+        or path.startswith("/docs")
+        or path.startswith("/redoc")
+    )
+    if docs_path and auth.is_enabled() and not auth.public_docs_enabled():
+        identity, err = auth.resolve_identity(request)
+        if err or not identity:
+            return JSONResponse(status_code=401, content=_err("Unauthorized"))
+        request.state.auth = identity
     if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
         identity, err, status = auth.authorize_request(request)
         if err:
@@ -320,11 +331,18 @@ def skill_prompt(
 
 # ── Auth ──────────────────────────────────────────────────────────────────
 @app.post("/api/login")
-def login(body: LoginBody, request: Request, response: Response) -> Dict[str, Any]:
+def login(body: LoginBody, request: Request, response: Response) -> Any:
     """Verify admin credentials and set the session cookie."""
     if not auth.is_enabled():
         return _ok(message="Auth is not enabled.")
+    ip = client_ip_from_request(request)
+    if auth.login_rate_limited(ip):
+        return JSONResponse(
+            status_code=429,
+            content=_err("Too many login attempts. Try again later."),
+        )
     if not auth.verify(body.username, body.password):
+        auth.record_login_failure(ip)
         _record_audit(
             request,
             action="auth.login_failed",
@@ -332,7 +350,11 @@ def login(body: LoginBody, request: Request, response: Response) -> Dict[str, An
             actor=("admin", (body.username or "").strip() or "?", None),
             details={"username": (body.username or "").strip()},
         )
-        return _err("Invalid username or password.")
+        return JSONResponse(
+            status_code=401,
+            content=_err("Invalid username or password."),
+        )
+    auth.clear_login_failures(ip)
     _record_audit(
         request,
         action="auth.login",
@@ -340,15 +362,9 @@ def login(body: LoginBody, request: Request, response: Response) -> Dict[str, An
         details={"username": auth.username()},
     )
     token = auth.create_token(body.username or auth.username())
-    # Secure cookies when the public URL is HTTPS (direct or via reverse proxy).
-    trust_proxy = (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
     xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
     is_https = request.url.scheme == "https" or (
-        trust_proxy and xf_proto == "https"
+        auth.trust_proxy() and xf_proto == "https"
     ) or (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").startswith("https://")
     response.set_cookie(
         auth.COOKIE_NAME,
@@ -417,12 +433,13 @@ def get_config() -> Dict[str, Any]:
 
 
 @app.get("/api/config/raw")
-def get_raw_config() -> Dict[str, Any]:
+def get_raw_config(request: Request) -> Dict[str, Any]:
     """Unmasked current values for populating the edit form.
 
     Served on a separate endpoint from the masked view so the form can
     prefill real secrets while the read-only Config tab stays masked.
     """
+    _record_audit(request, action="config.raw_read")
     try:
         cfg = Config.load(allow_partial=True)
     except ConfigError as exc:

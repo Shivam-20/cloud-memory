@@ -15,17 +15,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-# ── Enums ────────────────────────────────────────────────────────────────
-# Kept as plain tuples (not Enums) so they serialise trivially to Mongo / JSON.
 MEMORY_TYPES = (
-    "note",  # freeform capture
-    "fact",  # a discrete piece of knowledge
-    "decision",  # a choice + rationale
-    "task",  # something to do
-    "preference",  # a durable user/project preference
-    "reference",  # a link / citation / pointer
-    "code",  # a code snippet or pattern
-    "conversation",  # a chat excerpt / summary
+    "note",
+    "fact",
+    "decision",
+    "task",
+    "preference",
+    "reference",
+    "code",
+    "conversation",
 )
 
 SCOPES = ("global", "project", "agent", "user")
@@ -42,19 +40,12 @@ def is_valid_scope(value: str) -> bool:
     return value in SCOPES
 
 
-# ── R2 key scheme ────────────────────────────────────────────────────────
 R2_PREFIX = "memories"
 
 
 def r2_key_for(memory_id: str) -> str:
-    """Canonical R2 object key for a memory id."""
     return f"{R2_PREFIX}/{memory_id}.md"
 
-
-# ── Frontmatter (the .md file in R2) ─────────────────────────────────────
-# We hand-roll a minimal YAML frontmatter writer/reader to avoid a PyYAML
-# dependency. Only flat scalars + lists of strings are written, which is all
-# this schema needs.
 
 FRONTMATTER_KEYS = (
     "id",
@@ -71,12 +62,32 @@ FRONTMATTER_KEYS = (
 )
 
 
-def render_markdown(meta: Dict[str, Any], body: str) -> str:
-    """Render the canonical .md artifact: frontmatter + body.
+def _needs_quotes(s: str) -> bool:
+    if not s:
+        return True
+    if s.strip() != s:
+        return True
+    if s.lower() in {"null", "true", "false", "yes", "no"}:
+        return True
+    return any(ch in s for ch in ":#[]{},'\"\\\n")
 
-    `meta` should contain the FRONTMATTER_KEYS; unknown keys are ignored.
-    Datetimes are rendered as ISO-8601 UTC.
-    """
+
+def _quote(s: str) -> str:
+    escaped = (
+        str(s)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", " ")
+    )
+    return f'"{escaped}"'
+
+
+def _fmt_scalar(val: Any) -> str:
+    s = str(val)
+    return _quote(s) if _needs_quotes(s) else s
+
+
+def render_markdown(meta: Dict[str, Any], body: str) -> str:
     lines: List[str] = ["---"]
     for key in FRONTMATTER_KEYS:
         if key not in meta:
@@ -85,14 +96,13 @@ def render_markdown(meta: Dict[str, Any], body: str) -> str:
         if val is None:
             lines.append(f"{key}: null")
         elif isinstance(val, list):
-            joined = ", ".join(str(v) for v in val)
+            joined = ", ".join(_fmt_scalar(v) for v in val)
             lines.append(f"{key}: [{joined}]")
         elif isinstance(val, datetime):
             lines.append(f"{key}: {_iso(val)}")
         else:
-            # Escape newlines in strings; quote if it looks like a number/null.
             s = str(val).replace("\n", " ")
-            lines.append(f"{key}: {s}")
+            lines.append(f"{key}: {_fmt_scalar(s)}")
     lines.append("---")
     lines.append("")
     lines.append(body.rstrip() + "\n")
@@ -100,11 +110,6 @@ def render_markdown(meta: Dict[str, Any], body: str) -> str:
 
 
 def parse_markdown(text: str) -> tuple[Dict[str, Any], str]:
-    """Parse a .md artifact back into (meta, body).
-
-    Inverse of `render_markdown`. Tolerant: missing/empty frontmatter returns
-    an empty meta dict and the whole text as body.
-    """
     meta: Dict[str, Any] = {}
     body = text
     if text.startswith("---"):
@@ -130,8 +135,48 @@ def _parse_scalar(raw: str) -> Any:
         inner = raw[1:-1].strip()
         if not inner:
             return []
-        return [s.strip() for s in inner.split(",")]
+        return _parse_list(inner)
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return _unquote(raw[1:-1])
     return raw
+
+
+def _parse_list(inner: str) -> List[str]:
+    items: List[str] = []
+    buf: List[str] = []
+    in_quotes = False
+    escape = False
+    for ch in inner:
+        if escape:
+            buf.append(ch)
+            escape = False
+            continue
+        if ch == "\\" and in_quotes:
+            escape = True
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            buf.append(ch)
+            continue
+        if ch == "," and not in_quotes:
+            items.append(_parse_list_item("".join(buf)))
+            buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        items.append(_parse_list_item("".join(buf)))
+    return items
+
+
+def _parse_list_item(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return _unquote(s[1:-1])
+    return s
+
+
+def _unquote(s: str) -> str:
+    return s.replace('\\"', '"').replace("\\\\", "\\")
 
 
 def _iso(dt: datetime) -> str:
@@ -140,7 +185,6 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-# ── Mongo index document ─────────────────────────────────────────────────
 def build_index_doc(
     *,
     memory_id: str,
@@ -159,7 +203,6 @@ def build_index_doc(
     updated_at: datetime,
     expires_at: Optional[datetime],
 ) -> Dict[str, Any]:
-    """Construct a Mongo index doc. Validates enums; normalises defaults."""
     if not is_valid_type(type_):
         type_ = DEFAULT_TYPE
     if not is_valid_scope(scope):
@@ -178,25 +221,14 @@ def build_index_doc(
         "metadata": dict(metadata or {}),
         "r2_etag": r2_etag,
         "bytes": bytes_,
-        "embedding": None,  # RESERVED for v2
+        "embedding": None,
         "created_at": created_at,
         "updated_at": updated_at,
         "expires_at": expires_at,
     }
 
 
-# ── Index DDL ────────────────────────────────────────────────────────────
-# Index definitions live inline in MemoryStore.ensure_indexes() (store.py)
-# rather than as a separate data structure, so the exact create_index()
-# calls and their parameters stay visible at the point of use.
-
-
 def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """Project a Mongo doc into a JSON-safe, id-tagged dict for API/CLI output.
-
-    Drops internal fields (_id stays as `id` string) and the (possibly large)
-    `embedding`, and converts datetimes to ISO strings.
-    """
     out: Dict[str, Any] = {}
     for k, v in doc.items():
         if k == "embedding":
@@ -213,6 +245,5 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def snippet(content: str, length: int = 160) -> str:
-    """Truncate content to a single-line snippet."""
     flat = " ".join(content.split())
     return flat if len(flat) <= length else flat[: length - 1] + "…"

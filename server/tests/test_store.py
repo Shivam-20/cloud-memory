@@ -16,15 +16,12 @@ def test_store_and_get_roundtrip(store):
     assert created["type"] == "decision"
     assert created["tags"] == ["auth", "backend"]
     assert created["r2_key"].endswith(f"{mid}.md")
-    # R2 object exists at the canonical key.
     assert created["r2_key"] in fake_r2.objects
 
     got = s.get(mid)
     assert "Decided on JWT" in got["content"]
-    # get() returns only the body, not the frontmatter.
     assert "---" not in got["content"]
     assert "type: decision" not in got["content"]
-    # The .md in R2 carries the frontmatter.
     md = fake_r2.get_md(created["r2_key"])
     assert md.startswith("---\n")
     assert "type: decision" in md
@@ -38,10 +35,10 @@ def test_store_requires_content(store):
         s.store(content="   ")
 
 
-def test_invalid_type_falls_back_to_note(store):
+def test_invalid_type_raises(store):
     s, _ = store
-    created = s.store(content="hi", type="bogus")
-    assert created["type"] == "note"
+    with pytest.raises(StoreError, match="invalid type"):
+        s.store(content="hi", type="bogus")
 
 
 def test_search_text_and_filters(store):
@@ -50,20 +47,16 @@ def test_search_text_and_filters(store):
     s.store(content="Use Redis for caching.", type="decision", tags=["db", "cache"], project="b")
     s.store(content="Pick a colour palette.", type="note", tags=["ui"], project="a")
 
-    # Text search.
     res = s.search("postgres")
     assert len(res) == 1
     assert "Postgres" in res[0]["snippet"]
 
-    # Filter by tag.
     res = s.search("", tags=["cache"])
     assert len(res) == 1
     assert res[0]["tags"] == ["db", "cache"]
 
-    # Filter by project + type.
     res = s.search("", project="a", type="decision")
     assert len(res) == 1
-    # Previews exclude full content but include a snippet.
     assert "content" not in res[0]
     assert "snippet" in res[0]
 
@@ -78,21 +71,13 @@ def test_search_returns_previews_without_content(store):
 
 
 def test_search_with_query_includes_score_key(store):
-    """When searching with a non-empty query, results include a 'score' key.
-
-    In mongomock (test) mode the score is None (no $text support); in production
-    with real MongoDB it would be a non-zero float from the text index.
-    """
     s, _ = store
     s.store(content="Postgres is great", type="decision", tags=["db"])
     res = s.search("postgres")
     assert len(res) == 1
     assert "score" in res[0]
-    # Mongomock fallback: score is None (no text index). Real MongoDB would
-    # project a non-zero float here.
     assert res[0]["score"] is None
 
-    # Empty query (match-all) should NOT include score.
     res = s.search("")
     assert "score" not in res[0]
 
@@ -107,7 +92,7 @@ def test_update_rewrites_r2_and_index(store):
     updated = s.update(mid, content="new body", tags=["t2"], title="new title")
     assert updated["title"] == "new title"
     assert updated["tags"] == ["t2"]
-    assert updated["r2_etag"] != old_etag  # rewritten
+    assert updated["r2_etag"] != old_etag
     md = fake_r2.get_md(key)
     assert "new body" in md
     assert "new title" in md
@@ -125,10 +110,8 @@ def test_delete_removes_from_both(store):
     mid = created["id"]
     key = created["r2_key"]
     s.delete(mid)
-    # Mongo gone.
     with pytest.raises(NotFound):
         s.get(mid)
-    # R2 gone.
     assert key not in fake_r2.objects
 
 

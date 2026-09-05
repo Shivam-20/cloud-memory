@@ -1,20 +1,4 @@
-"""Admin session auth + API token scope checks for the hosted web UI.
-
-Auth is opt-in: when ``MEMORY_ADMIN_PASSWORD`` is unset the server runs in the
-old localhost mode (no login required). When it is set, every ``/api/*`` route
-(except public paths) requires either:
-
-  1. a valid admin session cookie, or
-  2. a valid ``Authorization: Bearer mem_…`` API token with the required scope
-
-Config / token-admin routes require an **admin session cookie** only — API
-tokens never access them (even with an ``admin`` scope).
-
-Credentials come from environment variables:
-
-    MEMORY_ADMIN_USERNAME   default "admin"
-    MEMORY_ADMIN_PASSWORD   plaintext password; enables auth when set
-"""
+"""Admin session auth + API token scope checks for the hosted web UI."""
 
 from __future__ import annotations
 
@@ -23,33 +7,26 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request
+from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
 
 COOKIE_NAME = "memory_session"
-SESSION_TTL = 60 * 60 * 24 * 7  # 7 days
+SESSION_TTL = 60 * 60 * 24 * 2
+LOGIN_WINDOW_SEC = 15 * 60
+LOGIN_MAX_FAILURES = 5
 
-# Routes that never require auth (liveness, login, auth probe, public docs).
-PUBLIC_API_PATHS = {
-    "/api/health",
-    "/api/login",
-    "/api/me",
-    "/api/guide",
-    "/api/skill-prompt",
-    "/api/skill-pack.zip",
-}
-
-# Paths that always require admin cookie (never Bearer token).
+PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me"}
+OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
 ADMIN_COOKIE_ONLY_PREFIXES = (
-    "/api/config",
-    "/api/test",
-    "/api/tokens",
-    "/api/audit",
-    "/api/derive-endpoint",
-    "/api/schema",
+    "/api/config", "/api/test", "/api/tokens", "/api/audit",
+    "/api/derive-endpoint", "/api/schema",
 )
+
+_login_lock = threading.Lock()
+_login_fails: Dict[str, Tuple[int, float]] = {}
 
 
 def username() -> str:
@@ -64,17 +41,83 @@ def is_enabled() -> bool:
     return bool(_password())
 
 
+def public_docs_enabled() -> bool:
+    raw = (os.environ.get("MEMORY_PUBLIC_DOCS", "") or "").strip().lower()
+    if raw in {"1", "true", "yes"}:
+        return True
+    if raw in {"0", "false", "no"}:
+        return False
+    return not is_enabled()
+
+
+def is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    return h in {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+
+def assert_bind_allowed(host: str) -> None:
+    if is_loopback_host(host) or is_enabled():
+        return
+    raise RuntimeError(
+        f"Refusing to bind {host} without MEMORY_ADMIN_PASSWORD. "
+        "Open mode is localhost-only. Set MEMORY_ADMIN_PASSWORD or bind 127.0.0.1."
+    )
+
+
+def trust_proxy() -> bool:
+    return (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _sha256(value: str) -> bytes:
+    return hashlib.sha256((value or "").encode("utf-8")).digest()
+
+
+def _const_eq(left: str, right: str) -> bool:
+    return hmac.compare_digest(_sha256(left), _sha256(right))
+
+
 def verify(attempt_user: str, attempt_password: str) -> bool:
-    """Constant-time username/password check against the configured admin."""
     if not is_enabled():
         return False
-    return hmac.compare_digest(attempt_user or "", username()) and hmac.compare_digest(
+    return _const_eq(attempt_user or "", username()) and _const_eq(
         attempt_password or "", _password()
     )
 
 
+def login_rate_limited(ip: str) -> bool:
+    key = ip or "unknown"
+    now = time.time()
+    with _login_lock:
+        count, start = _login_fails.get(key, (0, now))
+        if now - start > LOGIN_WINDOW_SEC:
+            return False
+        return count >= LOGIN_MAX_FAILURES
+
+
+def record_login_failure(ip: str) -> None:
+    key = ip or "unknown"
+    now = time.time()
+    with _login_lock:
+        count, start = _login_fails.get(key, (0, now))
+        if now - start > LOGIN_WINDOW_SEC:
+            _login_fails[key] = (1, now)
+        else:
+            _login_fails[key] = (count + 1, start)
+
+
+def clear_login_failures(ip: str) -> None:
+    with _login_lock:
+        _login_fails.pop(ip or "unknown", None)
+
+
+def reset_login_limiter_for_tests() -> None:
+    with _login_lock:
+        _login_fails.clear()
+
+
 def _signing_key() -> bytes:
-    return hashlib.sha256(("memory-session:" + _password()).encode()).digest()
+    extra = (os.environ.get("MEMORY_SESSION_SECRET", "") or "").strip()
+    return hashlib.sha256(("memory-session:" + _password() + ":" + extra).encode()).digest()
 
 
 def _b64(data: bytes) -> str:
@@ -86,14 +129,14 @@ def _unb64(s: str) -> bytes:
 
 
 def create_token(user: str) -> str:
-    payload = {"user": user, "exp": int(time.time()) + SESSION_TTL}
-    body = _b64(json.dumps(payload).encode())
+    now = int(time.time())
+    payload = {"user": user, "iat": now, "exp": now + SESSION_TTL}
+    body = _b64(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
     return f"{body}.{_b64(sig)}"
 
 
 def verify_token(token: str) -> Optional[str]:
-    """Return the username if the token is valid and unexpired, else None."""
     try:
         body, sig = token.rsplit(".", 1)
         expected = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
@@ -103,24 +146,21 @@ def verify_token(token: str) -> Optional[str]:
         if int(payload.get("exp", 0)) < time.time():
             return None
         return payload.get("user")
-    except Exception:  # noqa: BLE001 — any malformed token is simply invalid
+    except Exception:
         return None
 
 
 def required_scope(method: str, path: str) -> Optional[str]:
-    """Return the scope needed for a route, or None if public / N/A.
-
-    Returns the special marker ``"__admin_cookie__"`` for routes that require
-    an admin session (not a Bearer token).
-    """
     if path in PUBLIC_API_PATHS:
+        return None
+    if path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled():
         return None
     for prefix in ADMIN_COOKIE_ONLY_PREFIXES:
         if path == prefix or path.startswith(prefix + "/"):
             return "__admin_cookie__"
     m = (method or "GET").upper()
     if path == "/api/status":
-        return "memory:read"  # or admin cookie; any authenticated identity
+        return "memory:read"
     if path == "/api/stats" or path.startswith("/api/memories"):
         if m == "GET":
             return "memory:read"
@@ -133,76 +173,59 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if m == "DELETE":
             return "memory:delete"
         return "memory:read"
-    # Unknown /api/* → require admin cookie (safe default)
     if path.startswith("/api"):
         return "__admin_cookie__"
     return None
 
+
 def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str]]:
-    """Resolve admin cookie or Bearer token.
-
-    Returns (identity, error_code) where error_code is None on success/open
-    mode, ``"unauthorized"`` or ``"forbidden_ip"`` on failure when auth on.
-    """
     if not is_enabled():
-        # Open local mode — synthetic admin identity so handlers don't care.
         return AuthIdentity(kind="admin", name="local", scopes=list()), None
-
-    # Prefer Bearer when present (LLM clients).
-    auth_header = request.headers.get("authorization") or request.headers.get(
-        "Authorization"
-    )
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
     if auth_header and auth_header.lower().startswith("bearer "):
         raw = auth_header[7:].strip()
         ip = client_ip_from_request(request)
         rec = TokenStore().verify(raw, client_ip=ip)
-        if not rec:
-            # Distinguish IP denial only if the token otherwise looks valid.
-            return None, "unauthorized"
-        return (
-            AuthIdentity(
-                kind="token",
-                name=rec.name,
-                scopes=list(rec.scopes),
-                token_id=rec.id,
-            ),
-            None,
-        )
-
+        if rec:
+            return (
+                AuthIdentity(kind="token", name=rec.name, scopes=list(rec.scopes), token_id=rec.id),
+                None,
+            )
+        parsed = parse_bearer(raw)
+        if parsed:
+            existing = TokenStore().get(parsed[0])
+            if existing and existing.status == "active" and existing.allowed_ips:
+                if not ip or not ip_allowed(ip, existing.allowed_ips):
+                    return None, "forbidden_ip"
+        return None, "unauthorized"
     cookie = request.cookies.get(COOKIE_NAME)
     if cookie:
         user = verify_token(cookie)
         if user:
             return AuthIdentity(kind="admin", name=user, scopes=list()), None
-
     return None, "unauthorized"
 
 
 def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str], int]:
-    """Full auth check for a request.
-
-    Returns (identity, error_message, http_status). On success error is None
-    and status is 200. identity may be a synthetic admin in open mode.
-    """
     path = request.url.path
     method = request.method
     scope = required_scope(method, path)
-    if scope is None and path in PUBLIC_API_PATHS:
+    if scope is None and (
+        path in PUBLIC_API_PATHS
+        or (path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled())
+    ):
         return None, None, 200
-
     identity, err = resolve_identity(request)
     if not is_enabled():
         return identity, None, 200
-
+    if err == "forbidden_ip":
+        return None, "Forbidden: client IP not allowed for this token", 403
     if err or not identity:
         return None, "Unauthorized", 401
-
     if scope == "__admin_cookie__":
         if identity.kind != "admin":
             return None, "Forbidden: admin session required", 403
         return identity, None, 200
-
     if scope and not identity.has_scope(scope):
         return None, f"Forbidden: missing scope {scope}", 403
-
     return identity, None, 200

@@ -3,6 +3,58 @@
 The memory skill handles credentials (Mongo URI, R2 keys) and stores whatever
 content agents write. Read this before deploying it shared or on a server.
 
+## Hosted bind policy
+
+- Open mode (no `MEMORY_ADMIN_PASSWORD`) is **localhost-only**.
+- Binding `0.0.0.0` (or any non-loopback host) without
+  `MEMORY_ADMIN_PASSWORD` is refused by `python -m memory_mcp.web.run`.
+- A raw `uvicorn` command does **not** call that guard — still set the
+  password before exposing the process.
+- Required on a public host:
+
+      MEMORY_ADMIN_PASSWORD=…          # enables auth; required for 0.0.0.0
+      MEMORY_ADMIN_USERNAME=admin
+      MEMORY_SESSION_SECRET=…          # random 32+ chars; peppers session HMAC
+      MEMORY_PUBLIC_BASE_URL=https://example.com
+
+## Trust proxy
+
+- `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto` are ignored
+  unless `MEMORY_TRUST_PROXY=1`.
+- Set that flag **only** behind the real reverse proxy. Otherwise a client can
+  spoof the source IP (login rate-limit, token IP allowlists) and the public
+  base URL used in skill prompts.
+
+## Public docs
+
+- When auth is enabled, `/docs`, `/redoc`, and `/openapi.json` require a
+  session (or Bearer token) unless `MEMORY_PUBLIC_DOCS=1`.
+- `/api/guide`, `/api/skill-prompt`, and `/api/skill-pack.zip` follow the same
+  flag via `OPTIONAL_PUBLIC_API_PATHS`.
+- Leave `MEMORY_PUBLIC_DOCS` unset on a public host.
+
+## Login rate limit
+
+- Failed logins are counted per client IP.
+- After **5** failures in **15 minutes**, `/api/login` returns **429**.
+- A wrong password returns **401** (`{"ok": false, "error": …}`), not 200.
+
+## Session secret
+
+- Session cookies are HMAC-signed with
+  `sha256("memory-session:" + password + ":" + MEMORY_SESSION_SECRET)`.
+- Set `MEMORY_SESSION_SECRET` to a random 32+ character value so rotating the
+  admin password is not the only way to invalidate cookies, and so the
+  password is not the sole signing material.
+
+## Search regex fallback
+
+- Primary search uses Mongo `$text`.
+- When `$text` is unavailable (tests / mongomock), the fallback is a
+  case-insensitive regex over content/title/tags.
+- The query is `re.escape`d and capped at 200 characters so user input cannot
+  become a ReDoS pattern.
+
 ## Credential storage
 
 - The interactive `memory setup` writes backend credentials to
@@ -81,9 +133,9 @@ last 30 days:
 
 - Events are stored in the Mongo `audit_events` collection (same cluster as
   memories) with a **30-day TTL index** — old rows expire automatically.
-- Logged: successful/failed admin logins, logouts, and memory + API-token
-  mutations (store/update/delete/bulk-delete, token create/update/revoke/delete).
-  Reads and searches are **not** logged by default.
+- Logged: successful/failed admin logins, logouts, memory + API-token
+  mutations, and reads of `/api/config/raw`.
+  Reads and searches of memories are **not** logged by default.
 - The actor is the resolved identity: the **admin session name** or the **API
   token name** (plus `token_id` snapshot). Renaming/revoking a token later does
   not rewrite history.
@@ -116,9 +168,11 @@ tokens** for LLMs instead of sharing the admin password. See
   encrypted home / secrets manager.
 - **Credential leak via process list:** avoid by preferring the credential
   store / config file over env vars on shared machines.
-- **Unintended public exposure:** mitigated by private-bucket default; do not
-  set `R2_PUBLIC_BASE` casually.
+- **Unintended public exposure:** mitigated by private-bucket default and the
+  bind guard; do not set `R2_PUBLIC_BASE` or `MEMORY_PUBLIC_DOCS=1` casually.
+- **Forwarded-header spoofing:** mitigated by default-off `MEMORY_TRUST_PROXY`.
 - **Cross-tenant leakage:** not solved by `scope`; use separate backends per
   tenant.
 - **Injection via stored content:** content is rendered as data (markdown), not
   executed. Downstream consumers should still sanitise before rendering in HTML.
+- **ReDoS via search:** regex fallback escapes the query and caps length.

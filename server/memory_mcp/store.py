@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -56,6 +57,28 @@ def _now() -> datetime:
 def _new_id() -> str:
     # Short, URL-safe, sortable-ish. Use uuid4 hex for uniqueness.
     return uuid.uuid4().hex
+
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_REGEX_QUERY_MAX = 200
+
+
+def _validate_id(memory_id: str) -> str:
+    mid = (memory_id or "").strip()
+    if not _ID_RE.fullmatch(mid):
+        raise StoreError(
+            "memory_id must match ^[A-Za-z0-9_-]{1,64}$"
+        )
+    return mid
+
+
+def _safe_regex(query: str) -> Optional[Dict[str, Any]]:
+    q = (query or "").strip()
+    if not q:
+        return None
+    if len(q) > _REGEX_QUERY_MAX:
+        q = q[:_REGEX_QUERY_MAX]
+    return {"$regex": re.escape(q), "$options": "i"}
 
 
 class MongoDiagnosis:
@@ -223,17 +246,27 @@ class MemoryStore:
         if not title:
             title = content.splitlines()[0][:80] if content else None
 
-        mid = memory_id or _new_id()
+        if not schema.is_valid_type(type):
+            raise StoreError(f"invalid type: {type!r}")
+        scope = scope or self._cfg.default_scope or schema.DEFAULT_SCOPE
+        if not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope!r}")
+
+        if memory_id:
+            mid = _validate_id(memory_id)
+            if self._coll.find_one({"_id": mid}):
+                raise StoreError(f"memory_id already exists: {mid}")
+        else:
+            mid = _new_id()
         key = schema.r2_key_for(mid)
         now = _now()
-        scope = scope or self._cfg.default_scope or schema.DEFAULT_SCOPE
 
         meta = {
             "id": mid,
             "title": title,
-            "type": type if schema.is_valid_type(type) else schema.DEFAULT_TYPE,
+            "type": type,
             "tags": list(tags or []),
-            "scope": scope if schema.is_valid_scope(scope) else schema.DEFAULT_SCOPE,
+            "scope": scope,
             "project": project,
             "agent": agent,
             "source": source,
@@ -340,7 +373,7 @@ class MemoryStore:
             # Backend doesn't support $text / textScore (e.g. mongomock).
             # Fall back to a case-insensitive regex scan over content+title.
             results.clear()
-            regex = {"$regex": q, "$options": "i"} if q else None
+            regex = _safe_regex(q)
             fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
             if regex:
                 fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
@@ -375,9 +408,10 @@ class MemoryStore:
             try:
                 return int(self._coll.count_documents(filt))
             except Exception:  # noqa: BLE001 — mongomock / no $text index
-                regex = {"$regex": q, "$options": "i"}
+                regex = _safe_regex(q)
                 fb_filt = dict(base)
-                fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
+                if regex:
+                    fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
                 return int(self._coll.count_documents(fb_filt))
         return int(self._coll.count_documents(base))
 
@@ -445,16 +479,17 @@ class MemoryStore:
         if not new_title and new_content:
             new_title = new_content.splitlines()[0][:80]
 
+        if type is not None and not schema.is_valid_type(type):
+            raise StoreError(f"invalid type: {type!r}")
+        if scope is not None and not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope!r}")
+
         meta = {
             "id": memory_id,
             "title": new_title,
-            "type": type
-            if (type and schema.is_valid_type(type))
-            else doc.get("type", schema.DEFAULT_TYPE),
+            "type": type if type is not None else doc.get("type", schema.DEFAULT_TYPE),
             "tags": list(tags) if tags is not None else doc.get("tags", []),
-            "scope": scope
-            if (scope and schema.is_valid_scope(scope))
-            else doc.get("scope", schema.DEFAULT_SCOPE),
+            "scope": scope if scope is not None else doc.get("scope", schema.DEFAULT_SCOPE),
             "project": project if project is not None else doc.get("project"),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
@@ -465,6 +500,13 @@ class MemoryStore:
             else doc.get("expires_at"),
         }
         md = schema.render_markdown(meta, new_content)
+
+        # Snapshot previous R2 body so we can restore if Mongo $set fails.
+        prev_md: Optional[str] = None
+        try:
+            prev_md = self._r2.get_md(doc["r2_key"])
+        except R2Error:
+            log.warning("update: could not snapshot previous R2 body for %s", memory_id)
 
         # 1. R2 first.
         etag, size = self._r2.put_md(doc["r2_key"], md)
@@ -499,6 +541,13 @@ class MemoryStore:
             )
         except Exception:
             log.exception("update: Mongo update failed for %s", memory_id)
+            if prev_md is not None:
+                try:
+                    self._r2.put_md(doc["r2_key"], prev_md)
+                except R2Error:
+                    log.warning(
+                        "update: could not restore previous R2 body for %s", memory_id
+                    )
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
             # Vanished between _require and now — extremely unlikely.
