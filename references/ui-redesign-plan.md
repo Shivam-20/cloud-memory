@@ -1,5 +1,7 @@
 # UI Improvement & Redesign Plan
 
+> **Superseded for execution.** Use [ui-improvement-plan.md](ui-improvement-plan.md) (2026-09-05 live UI check). This file is kept as historical context. Many items below (Dashboard, toasts, theme, markdown preview, bulk delete) are already in the current UI.
+
 ## Overview
 This document outlines a plan to improve and redesign the memory skill web UI (`memory ui`). The current UI is functional but can be enhanced for better usability, accessibility, and visual appeal.
 
