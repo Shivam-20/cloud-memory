@@ -155,3 +155,79 @@ Do not mix host deploy with these PRs.
 - [ ] `#/memories/:id` round-trips
 - [ ] Mobile Memories toolbar is usable without scrolling past filters
 - [ ] Help does not advertise public `/docs` when docs are gated
+
+---
+
+## UI design patterns (2026-09-05)
+
+The right analog is a **notes client**, not a SaaS analytics dashboard.
+Memory already has the bones: Primer-like tokens, split Memories view,
+sticky header, mobile bottom nav. Steal from mail / notes apps
+(Obsidian, Linear, GitHub). Do not copy chart-heavy admin templates.
+
+### Wrong direction
+
+KPI tiles, donut charts, glassmorphism, graph view, first-run mascot,
+framework rewrite. This app stores markdown notes, not revenue.
+
+### Right direction
+
+Search stays on the left. The selected note fills the right. Filters
+are secondary.
+
+### Patterns to keep
+
+| Pattern | Already in the UI |
+|---|---|
+| Design tokens | `--bg`, `--panel`, `--accent`, `--radius` on `[data-theme]` |
+| Sticky app header | Blue bar + status chip |
+| Tablist | 7 sections, `role="tab"` |
+| Master–detail | `.mem-body` grid: list + markdown pane |
+| Filter chips | Active type/scope/query as dismissible chips |
+| Toast + skeleton | Mutations and list loading |
+| Bottom nav (phone) | `--bottom-nav-h: 64px` |
+
+### Patterns to add
+
+**1. Gate, not overlay**  
+Login should be a full route (`#/login`), not a `.hidden` sheet on top
+of Configure. One card, no admin chrome behind it.
+
+**2. Hash as state**  
+`#/memories/:id?q=&type=` is the browser-history pattern. Refresh and
+Back must restore the same note.
+
+**3. Progressive disclosure on filters**  
+Desktop: search + 2–3 filters visible. Phone: search only; “Filters”
+opens a sheet. Chips stay visible so you see what is on.
+
+**4. Command-style primary action**  
+One accent button: **Store**. Everything else is ghost. `n` opens
+store, `/` focuses search.
+
+**5. Card = scan line**  
+Each memory row: type badge · title · 2 tags · relative time with
+`title=ISO`. Actions live in a `⋯` menu.
+
+**6. Preview is a document**  
+Rendered markdown + **Raw** toggle. No images-as-HTML. Cap height;
+scroll the pane, not the page.
+
+**7. Fewer top tabs**  
+Primary: Dashboard, Memories, Configure. Overflow **More** for Tokens,
+Audit, Skill, Help. On phone the bottom nav covers those three only.
+
+**8. Fail-closed shell**  
+First paint = lock screen when auth is on. Do not mount the settings
+form until `/api/me` says so.
+
+### Screen → pattern → phase
+
+| Screen | Pattern | Phase |
+|---|---|---|
+| Login | Full-page gate | 1 |
+| Memories | Master–detail + hash | 2 |
+| Filters | Disclosure + chips | 2 |
+| Preview | Document + raw | 3 |
+| Tabs | Primary 3 + More | 4 |
+| Keyboard | `/` `n` `Esc` | 4 |
