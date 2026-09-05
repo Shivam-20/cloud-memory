@@ -1,1 +1,231 @@
-see-local
+"""Admin session auth + API token scope checks for the hosted web UI."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import threading
+import time
+from typing import Any, Dict, Optional, Tuple
+
+from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
+
+COOKIE_NAME = "memory_session"
+SESSION_TTL = 60 * 60 * 24 * 2
+LOGIN_WINDOW_SEC = 15 * 60
+LOGIN_MAX_FAILURES = 5
+
+PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me"}
+OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
+ADMIN_COOKIE_ONLY_PREFIXES = (
+    "/api/config", "/api/test", "/api/tokens", "/api/audit",
+    "/api/derive-endpoint", "/api/schema",
+)
+
+_login_lock = threading.Lock()
+_login_fails: Dict[str, Tuple[int, float]] = {}
+
+
+def username() -> str:
+    return (os.environ.get("MEMORY_ADMIN_USERNAME", "admin") or "admin").strip()
+
+
+def _password() -> str:
+    return (os.environ.get("MEMORY_ADMIN_PASSWORD", "") or "").strip()
+
+
+def is_enabled() -> bool:
+    return bool(_password())
+
+
+def public_docs_enabled() -> bool:
+    raw = (os.environ.get("MEMORY_PUBLIC_DOCS", "") or "").strip().lower()
+    if raw in {"1", "true", "yes"}:
+        return True
+    if raw in {"0", "false", "no"}:
+        return False
+    return not is_enabled()
+
+
+def is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    return h in {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+
+def assert_bind_allowed(host: str) -> None:
+    if is_loopback_host(host) or is_enabled():
+        return
+    raise RuntimeError(
+        f"Refusing to bind {host} without MEMORY_ADMIN_PASSWORD. "
+        "Open mode is localhost-only. Set MEMORY_ADMIN_PASSWORD or bind 127.0.0.1."
+    )
+
+
+def trust_proxy() -> bool:
+    return (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _sha256(value: str) -> bytes:
+    return hashlib.sha256((value or "").encode("utf-8")).digest()
+
+
+def _const_eq(left: str, right: str) -> bool:
+    return hmac.compare_digest(_sha256(left), _sha256(right))
+
+
+def verify(attempt_user: str, attempt_password: str) -> bool:
+    if not is_enabled():
+        return False
+    return _const_eq(attempt_user or "", username()) and _const_eq(
+        attempt_password or "", _password()
+    )
+
+
+def login_rate_limited(ip: str) -> bool:
+    key = ip or "unknown"
+    now = time.time()
+    with _login_lock:
+        count, start = _login_fails.get(key, (0, now))
+        if now - start > LOGIN_WINDOW_SEC:
+            return False
+        return count >= LOGIN_MAX_FAILURES
+
+
+def record_login_failure(ip: str) -> None:
+    key = ip or "unknown"
+    now = time.time()
+    with _login_lock:
+        count, start = _login_fails.get(key, (0, now))
+        if now - start > LOGIN_WINDOW_SEC:
+            _login_fails[key] = (1, now)
+        else:
+            _login_fails[key] = (count + 1, start)
+
+
+def clear_login_failures(ip: str) -> None:
+    with _login_lock:
+        _login_fails.pop(ip or "unknown", None)
+
+
+def reset_login_limiter_for_tests() -> None:
+    with _login_lock:
+        _login_fails.clear()
+
+
+def _signing_key() -> bytes:
+    extra = (os.environ.get("MEMORY_SESSION_SECRET", "") or "").strip()
+    return hashlib.sha256(("memory-session:" + _password() + ":" + extra).encode()).digest()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _unb64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def create_token(user: str) -> str:
+    now = int(time.time())
+    payload = {"user": user, "iat": now, "exp": now + SESSION_TTL}
+    body = _b64(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
+    return f"{body}.{_b64(sig)}"
+
+
+def verify_token(token: str) -> Optional[str]:
+    try:
+        body, sig = token.rsplit(".", 1)
+        expected = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(_b64(expected), sig):
+            return None
+        payload = json.loads(_unb64(body).decode())
+        if int(payload.get("exp", 0)) < time.time():
+            return None
+        return payload.get("user")
+    except Exception:
+        return None
+
+
+def required_scope(method: str, path: str) -> Optional[str]:
+    if path in PUBLIC_API_PATHS:
+        return None
+    if path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled():
+        return None
+    for prefix in ADMIN_COOKIE_ONLY_PREFIXES:
+        if path == prefix or path.startswith(prefix + "/"):
+            return "__admin_cookie__"
+    m = (method or "GET").upper()
+    if path == "/api/status":
+        return "memory:read"
+    if path == "/api/stats" or path.startswith("/api/memories"):
+        if m == "GET":
+            return "memory:read"
+        if m == "POST" and path.rstrip("/").endswith("bulk-delete"):
+            return "memory:delete"
+        if m == "POST" and path.rstrip("/") == "/api/memories":
+            return "memory:write"
+        if m == "PATCH":
+            return "memory:write"
+        if m == "DELETE":
+            return "memory:delete"
+        return "memory:read"
+    if path.startswith("/api"):
+        return "__admin_cookie__"
+    return None
+
+
+def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str]]:
+    if not is_enabled():
+        return AuthIdentity(kind="admin", name="local", scopes=list()), None
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.lower().startswith("bearer "):
+        raw = auth_header[7:].strip()
+        ip = client_ip_from_request(request)
+        rec = TokenStore().verify(raw, client_ip=ip)
+        if rec:
+            return (
+                AuthIdentity(kind="token", name=rec.name, scopes=list(rec.scopes), token_id=rec.id),
+                None,
+            )
+        parsed = parse_bearer(raw)
+        if parsed:
+            existing = TokenStore().get(parsed[0])
+            if existing and existing.status == "active" and existing.allowed_ips:
+                if not ip or not ip_allowed(ip, existing.allowed_ips):
+                    return None, "forbidden_ip"
+        return None, "unauthorized"
+    cookie = request.cookies.get(COOKIE_NAME)
+    if cookie:
+        user = verify_token(cookie)
+        if user:
+            return AuthIdentity(kind="admin", name=user, scopes=list()), None
+    return None, "unauthorized"
+
+
+def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str], int]:
+    path = request.url.path
+    method = request.method
+    scope = required_scope(method, path)
+    if scope is None and (
+        path in PUBLIC_API_PATHS
+        or (path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled())
+    ):
+        return None, None, 200
+    identity, err = resolve_identity(request)
+    if not is_enabled():
+        return identity, None, 200
+    if err == "forbidden_ip":
+        return None, "Forbidden: client IP not allowed for this token", 403
+    if err or not identity:
+        return None, "Unauthorized", 401
+    if scope == "__admin_cookie__":
+        if identity.kind != "admin":
+            return None, "Forbidden: admin session required", 403
+        return identity, None, 200
+    if scope and not identity.has_scope(scope):
+        return None, f"Forbidden: missing scope {scope}", 403
+    return identity, None, 200
