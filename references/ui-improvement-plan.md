@@ -8,6 +8,8 @@ This replaces the older [ui-redesign-plan.md](ui-redesign-plan.md) as the workin
 
 Stay on **vanilla JS + current CSS**. Do not rewrite in React.
 
+Visual demo (mockups): [docs/ui-demo/index.html](../docs/ui-demo/index.html).
+
 ---
 
 ## What already works

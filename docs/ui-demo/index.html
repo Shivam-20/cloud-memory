@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>memory — UI improvement demo</title>
+  <style>
+    :root {
+      --bg: #f7f7f9;
+      --panel: #fff;
+      --fg: #1f2328;
+      --muted: #59636e;
+      --accent: #0969da;
+      --border: #d0d7de;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    header {
+      padding: 28px 24px 8px;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    header p { color: var(--muted); margin: 6px 0 0; }
+    h1 { font-size: 22px; margin: 0; }
+    main { max-width: 1100px; margin: 0 auto; padding: 8px 24px 64px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 20px 16px;
+      margin: 20px 0;
+      box-shadow: 0 1px 3px rgba(31,35,40,.06);
+    }
+    .card h2 { margin: 0 0 4px; font-size: 17px; }
+    .meta { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+    .card img {
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      display: block;
+      background: #eee;
+    }
+    .phone {
+      max-width: 360px;
+      margin: 0 auto;
+    }
+    ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
+    .row { display: grid; gap: 16px; }
+    @media (min-width: 880px) {
+      .row-2 { grid-template-columns: 1.4fr .7fr; align-items: start; }
+    }
+    footer {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 0 24px 40px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>memory — UI improvement demo</h1>
+    <p>
+      Visual target for
+      <a href="https://github.com/Shivam-20/memory/blob/docs/ui-improvement-plan/references/ui-improvement-plan.md">ui-improvement-plan.md</a>.
+      Notes client, not an analytics dashboard. Vanilla JS stays.
+    </p>
+  </header>
+  <main>
+    <section class="card">
+      <h2>1. Login is a gate</h2>
+      <p class="meta">Phase 1 — full page, no admin chrome behind it</p>
+      <img src="images/01-login-gate.jpg" alt="Full-page login card: username, password, Sign in. No tabs or dashboard behind the card." />
+      <ul>
+        <li>First paint is this card when auth is on</li>
+        <li><code>/api/me</code> failure stays here (fail-closed)</li>
+        <li>Not a <code>.hidden</code> overlay on Configure</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>2. Memories is master–detail</h2>
+      <p class="meta">Phase 2 — list + document, hash route <code>#/memories/:id</code></p>
+      <img src="images/02-memories-split.jpg" alt="Dark desktop split view: searchable memory list on the left, markdown preview with Raw toggle on the right." />
+      <ul>
+        <li>Three primary tabs + More — not seven across the header</li>
+        <li>Card = type badge, title, two tags, relative time</li>
+        <li>Actions in a menu; preview is a document with Raw toggle</li>
+      </ul>
+    </section>
+
+    <div class="row row-2">
+      <section class="card">
+        <h2>3. Quiet dashboard</h2>
+        <p class="meta">Keep health + counts. No donut charts.</p>
+        <img src="images/04-dashboard.jpg" alt="Light dashboard with Mongo/R2 health strip, small count chips, recent memories list." />
+        <ul>
+          <li>Health strip and type counts only</li>
+          <li>Recent list, not KPI tiles</li>
+        </ul>
+      </section>
+      <section class="card">
+        <h2>4. Phone</h2>
+        <p class="meta">Phase 2 + 4 — search + Filters sheet, 3-item bottom nav</p>
+        <img class="phone" src="images/03-mobile-memories.jpg" alt="Mobile memories list with search, Filters button, and bottom nav Home Memories Settings." />
+        <ul>
+          <li>Search visible; filters in a sheet</li>
+          <li>Bottom nav: Home, Memories, Settings</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+  <footer>
+    Mockups are design targets, not screenshots of production.
+    Host <code>llmcontext.duckdns.org</code> still needs merged <code>master</code> before Phase 1 ships.
+  </footer>
+</body>
+</html>
