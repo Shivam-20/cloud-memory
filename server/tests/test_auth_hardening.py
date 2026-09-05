@@ -35,9 +35,8 @@ def test_login_wrong_password_is_401(tmp_path, monkeypatch) -> None:
     auth_mod.reset_login_limiter_for_tests()
     client = TestClient(app_mod.app)
     r = client.post("/api/login", json={"username": "admin", "password": "wrong"})
-    # Until app.py login returns JSONResponse 401, this may still be 200 + ok:false.
     assert r.json()["ok"] is False
-    assert r.status_code in (401, 200)
+    assert r.status_code == 401
 
 
 def test_login_rate_limit_helper() -> None:
