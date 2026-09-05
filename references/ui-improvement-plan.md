@@ -10,6 +10,16 @@ Stay on **vanilla JS + current CSS**. Do not rewrite in React.
 
 Visual demo (mockups): [docs/ui-demo/index.html](../docs/ui-demo/index.html).
 
+### Target screens
+
+![Login gate — full page, no chrome behind the card](../docs/ui-demo/images/01-login-gate.jpg)
+
+![Memories master–detail — list + document](../docs/ui-demo/images/02-memories-split.jpg)
+
+![Phone — search, Filters, 3-item bottom nav](../docs/ui-demo/images/03-mobile-memories.jpg)
+
+![Quiet dashboard — health + counts, no charts](../docs/ui-demo/images/04-dashboard.jpg)
+
 ---
 
 ## What already works
