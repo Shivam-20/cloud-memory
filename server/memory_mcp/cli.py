@@ -126,6 +126,11 @@ def setup(
         "--web",
         help="Open the modern web UI (localhost) in your default browser.",
     ),
+    mcp: bool = typer.Option(
+        True,
+        "--mcp/--no-mcp",
+        help="Register the memory MCP server with detected LLM tools after saving.",
+    ),
 ) -> None:
     """Interactive credential wizard. Tests both connections, then saves."""
     if web:
@@ -137,7 +142,9 @@ def setup(
 
         raise typer.Exit(code=gui_main())
     raise typer.Exit(
-        code=run_setup(check_only=check, non_interactive=non_interactive, force=force)
+        code=run_setup(
+            check_only=check, non_interactive=non_interactive, force=force, mcp=mcp
+        )
     )
 
 

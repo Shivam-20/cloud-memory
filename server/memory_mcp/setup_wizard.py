@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
+from . import mcp_install
 from .config import Config, config_path, creds_path, mask_secrets
 from .r2 import R2Client, R2Error
 
@@ -31,6 +32,7 @@ def run_setup(
     check_only: bool = False,
     non_interactive: bool = False,
     force: bool = False,
+    mcp: bool = True,
     cfg: Optional[Config] = None,
 ) -> int:
     """Run the wizard. Returns a process exit code (0 ok, 1 failure)."""
@@ -56,12 +58,12 @@ def run_setup(
                 + "[/red]"
             )
             return 1
-        return _save_and_check(base, force, console)
+        return _save_and_check(base, force, console, mcp=mcp)
 
     # Interactive: prompt each section, then test before saving.
     cfg = _prompt_mongo(base, console)
     cfg = _prompt_r2(cfg, console)
-    return _save_and_check(cfg, force, console)
+    return _save_and_check(cfg, force, console, mcp=mcp)
 
 
 # ── Section prompts ─────────────────────────────────────────────────────
@@ -176,7 +178,7 @@ def _check_r2(cfg: Config, c: Console) -> bool:
         return False
 
 
-def _save_and_check(cfg: Config, force: bool, c: Console) -> int:
+def _save_and_check(cfg: Config, force: bool, c: Console, mcp: bool = True) -> int:
     # Connection tests before persisting. _run_checks returns 0 on success.
     if _run_checks(cfg, c) != 0:
         c.print(
@@ -195,6 +197,22 @@ def _save_and_check(cfg: Config, force: bool, c: Console) -> int:
         f"\n[green]✓ Saved settings to {written} (chmod 0600)[/green]"
     )
     c.print(f"[green]✓ Saved credentials to {creds_path()} (SQLite, chmod 0600)[/green]")
+
+    # Optionally register the MCP server with detected LLM tools.
+    if mcp:
+        try:
+            installed = mcp_install.install_all()
+            if installed:
+                c.print(
+                    f"[green]✓ Registered memory MCP for:[/green] {', '.join(installed)}"
+                )
+            else:
+                c.print(
+                    "[dim]No new MCP registrations (tools already have it, or none detected).[/dim]"
+                )
+        except Exception:  # noqa: BLE001 — MCP registration must not fail setup
+            c.print("[dim]MCP registration skipped (see `memory mcp status`).[/dim]")
+
     c.print("\nNext steps:")
     c.print("  • [bold]memory store --title ... --content ...[/bold]")
     c.print('  • [bold]memory search "query"[/bold]')
