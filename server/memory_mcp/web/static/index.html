@@ -94,6 +94,15 @@
     <span id="config-warning-text"></span>
   </div>
 
+  <div class="app-shell">
+  <aside class="app-menu" id="app-menu" aria-label="Sections">
+    <div class="app-menu-head">
+      <span class="app-menu-title">Sections</span>
+      <button type="button" class="icon-button app-menu-customize" id="menu-customize-btn" title="Customize menu" aria-label="Customize menu">⚙</button>
+    </div>
+    <nav class="app-menu-nav" id="app-menu-nav"></nav>
+  </aside>
+
   <main class="content" id="main-content">
     <aside class="sidebar" id="dash-sidebar">
       <h2>Overview</h2>
@@ -522,6 +531,7 @@
       </div>
     </section>
   </main>
+  </div>
 
   <!-- Store / Edit Memory modal -->
   <div class="modal hidden" id="store-modal" role="dialog" aria-modal="true" aria-labelledby="store-modal-title">
@@ -587,6 +597,22 @@
         <button type="button" class="btn btn--ghost" data-close-tok-secret>Done</button>
       </div>
       <p id="tok-secret-status" class="mem-status muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Customize menu settings -->
+  <div class="modal hidden" id="menu-settings-modal" role="dialog" aria-modal="true" aria-labelledby="menu-settings-title">
+    <div class="modal-backdrop" data-close-menu-settings></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="menu-settings-title">Customize menu</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-menu-settings>✕</button>
+      </div>
+      <p class="muted">Choose which sections appear in the left menu. Changes are saved on this device.</p>
+      <div id="menu-settings-list" class="menu-settings-list"></div>
+      <div class="actions" style="margin-top: 14px;">
+        <button type="button" class="btn btn--accent" id="menu-settings-done">Done</button>
+      </div>
     </div>
   </div>
 

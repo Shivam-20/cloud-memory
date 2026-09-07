@@ -338,6 +338,66 @@ mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: in
 .tabs-more-menu { display: none; }
 
 /* ── Content / panels ──────────────────────────────────────────────────── */
+/* Left sidebar menu + content shell. */
+.app-shell {
+  display: flex;
+  gap: 0;
+  width: 100%;
+}
+.app-menu {
+  width: 220px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  background: var(--panel-2);
+  padding: 14px 12px;
+  position: sticky;
+  top: calc(var(--app-header-h, 56px) + 44px);
+  height: calc(100vh - var(--app-header-h, 56px) - 44px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.app-menu-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.app-menu-customize { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 15px; padding: 2px 6px; border-radius: 6px; }
+.app-menu-customize:hover { color: var(--fg); background: var(--panel-2); }
+.app-menu-nav { display: flex; flex-direction: column; gap: 2px; }
+.app-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.app-menu-item:hover { color: var(--fg); background: var(--panel); }
+.app-menu-item.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); font-weight: 600; }
+.app-menu-ico { width: 18px; text-align: center; opacity: 0.85; }
+
+/* Menu settings modal list. */
+.menu-settings-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.menu-settings-item {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border-radius: 6px; cursor: pointer; font-size: 14px;
+}
+.menu-settings-item:hover { background: var(--panel-2); }
+
 .content {
   flex: 1 1 auto;
   min-height: 0;
@@ -875,6 +935,7 @@ textarea.input:focus {
 }
 @media (max-width: 860px) {
   .mem-body { grid-template-columns: 1fr; }
+  .app-menu { display: none; }
 }
 
 .mem-table-wrap {

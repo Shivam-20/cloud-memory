@@ -86,6 +86,95 @@ function routeFromHash() {
   if (tab === "memories" && id) selectMemory(id);
 }
 
+// ── Left sidebar menu + customization ───────────────────────────────────
+const MENU_KEY = "memory.menu.settings";
+const TAB_LABELS = {
+  dashboard: "Dashboard",
+  configure: "Configure",
+  memories: "Memories",
+  tokens: "Tokens",
+  audit: "Audit",
+  skill: "Skill",
+  help: "Help",
+};
+const TAB_ICONS = {
+  dashboard: "⌂",
+  configure: "⚙",
+  memories: "☰",
+  tokens: "🔑",
+  audit: "🕘",
+  skill: "✦",
+  help: "?",
+};
+
+function getMenuHidden() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
+    return Array.isArray(raw.hidden) ? raw.hidden : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveMenuHidden(hidden) {
+  localStorage.setItem(MENU_KEY, JSON.stringify({ hidden }));
+}
+
+function renderMenu() {
+  const nav = $("#app-menu-nav");
+  if (!nav) return;
+  const hidden = getMenuHidden();
+  const visible = VALID_TABS.filter((t) => !hidden.includes(t));
+  // Always keep at least one item so the menu is never empty.
+  const shown = visible.length ? visible : ["dashboard"];
+  nav.innerHTML = "";
+  shown.forEach((tab) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "app-menu-item" + (tab === currentTab ? " active" : "");
+    btn.dataset.tab = tab;
+    btn.innerHTML = `<span class="app-menu-ico" aria-hidden="true">${TAB_ICONS[tab] || ""}</span><span>${TAB_LABELS[tab] || tab}</span>`;
+    btn.addEventListener("click", () => activateTab(tab));
+    nav.appendChild(btn);
+  });
+}
+
+function updateMenuActive(name) {
+  $$(".app-menu-item").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === name);
+  });
+}
+
+function renderMenuSettings() {
+  const list = $("#menu-settings-list");
+  if (!list) return;
+  const hidden = getMenuHidden();
+  list.innerHTML = "";
+  VALID_TABS.forEach((tab) => {
+    const label = document.createElement("label");
+    label.className = "menu-settings-item";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !hidden.includes(tab);
+    cb.dataset.tab = tab;
+    const span = document.createElement("span");
+    span.textContent = TAB_LABELS[tab] || tab;
+    label.append(cb, span);
+    label.addEventListener("change", () => {
+      const h = getMenuHidden();
+      if (cb.checked) {
+        const i = h.indexOf(tab);
+        if (i >= 0) h.splice(i, 1);
+      } else if (!h.includes(tab)) {
+        h.push(tab);
+      }
+      saveMenuHidden(h);
+      renderMenu();
+    });
+    list.appendChild(label);
+  });
+}
+
 // ── Toasts ───────────────────────────────────────────────────────────────
 function showToast(message, kind = "info", ms = 3500) {
   const root = $("#toast-root");
@@ -452,6 +541,7 @@ function activateTab(name) {
     moreBtn.setAttribute("aria-expanded", "false");
   }
   if (moreMenu) moreMenu.hidden = true;
+  updateMenuActive(name);
   // Keep the URL in sync (don't re-route when we're already handling a hash).
   if (!isRouting) setRoute(name, null, {}, { replace: false });
 }
@@ -2461,6 +2551,22 @@ async function boot() {
         activateTab(btn.dataset.tab);
       });
     });
+  }
+
+  // Left sidebar menu + customization.
+  renderMenu();
+  const menuCustomize = $("#menu-customize-btn");
+  if (menuCustomize) {
+    menuCustomize.addEventListener("click", () => {
+      renderMenuSettings();
+      $("#menu-settings-modal").classList.remove("hidden");
+    });
+  }
+  $$("[data-close-menu-settings]").forEach((el) => {
+    el.addEventListener("click", () => $("#menu-settings-modal").classList.add("hidden"));
+  });
+  if ($("#menu-settings-done")) {
+    $("#menu-settings-done").addEventListener("click", () => $("#menu-settings-modal").classList.add("hidden"));
   }
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";

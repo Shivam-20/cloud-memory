@@ -563,6 +563,19 @@ def test_tokens_error_row_escaped_in_app_js() -> None:
     assert "credentials: \"same-origin\"" in js
 
 
+def test_left_menu_and_customization_present() -> None:
+    """The left sidebar menu + customization settings exist in the bundle."""
+    from memory_mcp.web.app import STATIC_DIR
+
+    html = (STATIC_DIR / "index.html").read_text()
+    js = (STATIC_DIR / "app.js").read_text()
+    assert 'id="app-menu"' in html
+    assert 'id="app-menu-nav"' in html
+    assert 'id="menu-settings-modal"' in html
+    for fn in ("renderMenu", "renderMenuSettings", "getMenuHidden", "saveMenuHidden", "updateMenuActive"):
+        assert fn in js
+
+
 def test_docs_gated_when_auth_enabled(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
