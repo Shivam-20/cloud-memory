@@ -117,7 +117,35 @@ function getMenuHidden() {
 }
 
 function saveMenuHidden(hidden) {
-  localStorage.setItem(MENU_KEY, JSON.stringify({ hidden }));
+  const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
+  raw.hidden = hidden;
+  localStorage.setItem(MENU_KEY, JSON.stringify(raw));
+}
+
+const MENU_MODES = ["both", "left", "top"];
+const MENU_MODE_LABELS = {
+  both: "Both (left + top)",
+  left: "Left sidebar only",
+  top: "Top tabs only",
+};
+
+function getMenuMode() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
+    return MENU_MODES.includes(raw.mode) ? raw.mode : "both";
+  } catch {
+    return "both";
+  }
+}
+
+function saveMenuMode(mode) {
+  const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
+  raw.mode = MENU_MODES.includes(mode) ? mode : "both";
+  localStorage.setItem(MENU_KEY, JSON.stringify(raw));
+}
+
+function applyMenuMode() {
+  document.body.dataset.menuMode = getMenuMode();
 }
 
 function renderMenu() {
@@ -149,7 +177,28 @@ function renderMenuSettings() {
   const list = $("#menu-settings-list");
   if (!list) return;
   const hidden = getMenuHidden();
+  const mode = getMenuMode();
   list.innerHTML = "";
+  // Navigation mode: left sidebar, top tabs, or both.
+  const modeWrap = document.createElement("div");
+  modeWrap.className = "menu-settings-mode";
+  modeWrap.innerHTML = `<div class="menu-settings-mode-title">Navigation</div>` +
+    MENU_MODES.map((m) =>
+      `<label class="menu-settings-item"><input type="radio" name="menu-mode" value="${m}" ${mode === m ? "checked" : ""}><span>${MENU_MODE_LABELS[m] || m}</span></label>`
+    ).join("");
+  modeWrap.querySelectorAll("input[name='menu-mode']").forEach((r) => {
+    r.addEventListener("change", () => {
+      if (r.checked) {
+        saveMenuMode(r.value);
+        applyMenuMode();
+      }
+    });
+  });
+  list.appendChild(modeWrap);
+  const sep = document.createElement("div");
+  sep.className = "menu-settings-sep";
+  sep.textContent = "Sections";
+  list.appendChild(sep);
   VALID_TABS.forEach((tab) => {
     const label = document.createElement("label");
     label.className = "menu-settings-item";
@@ -2554,6 +2603,7 @@ async function boot() {
   }
 
   // Left sidebar menu + customization.
+  applyMenuMode();
   renderMenu();
   const menuCustomize = $("#menu-customize-btn");
   if (menuCustomize) {

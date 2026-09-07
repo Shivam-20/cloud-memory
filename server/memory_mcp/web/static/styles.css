@@ -397,6 +397,8 @@ mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: in
   border-radius: 6px; cursor: pointer; font-size: 14px;
 }
 .menu-settings-item:hover { background: var(--panel-2); }
+.menu-settings-mode-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; padding: 4px 10px 2px; }
+.menu-settings-sep { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; padding: 14px 10px 2px; border-top: 1px solid var(--border); margin-top: 10px; }
 
 .content {
   flex: 1 1 auto;
@@ -933,9 +935,15 @@ textarea.input:focus {
   gap: 14px;
   margin-top: 6px;
 }
+/* Navigation mode: left-only hides top tabs; top-only hides left menu. */
+[data-menu-mode="left"] .tabs { display: none; }
+[data-menu-mode="left"] .config-warning { top: var(--app-header-h, 56px); }
+[data-menu-mode="left"] .app-menu { top: var(--app-header-h, 56px); height: calc(100vh - var(--app-header-h, 56px)); }
+[data-menu-mode="top"] .app-menu { display: none; }
+
 @media (max-width: 860px) {
   .mem-body { grid-template-columns: 1fr; }
-  .app-menu { display: none; }
+  .app-menu { width: 168px; }
 }
 
 .mem-table-wrap {
@@ -1533,6 +1541,7 @@ body {
 @media (max-width: 640px) {
   :root { --bottom-nav-h: 64px; }
 
+  .app-menu { display: none; }
   .app-header { padding: 10px 12px; }
   .brand-sub { display: none; }
   .brand-title,

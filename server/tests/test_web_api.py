@@ -572,7 +572,7 @@ def test_left_menu_and_customization_present() -> None:
     assert 'id="app-menu"' in html
     assert 'id="app-menu-nav"' in html
     assert 'id="menu-settings-modal"' in html
-    for fn in ("renderMenu", "renderMenuSettings", "getMenuHidden", "saveMenuHidden", "updateMenuActive"):
+    for fn in ("renderMenu", "renderMenuSettings", "getMenuHidden", "saveMenuHidden", "updateMenuActive", "getMenuMode", "saveMenuMode", "applyMenuMode"):
         assert fn in js
 
 
