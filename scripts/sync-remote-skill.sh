@@ -143,7 +143,7 @@ PY
   fi
   rm -f "$tmp"
 
-  # Ensure YAML frontmatter (skill-prompt body is markdown without frontmatter).
+  # Ensure YAML frontmatter (builder usually emits it; fallback stays always-on).
   if [[ "$prompt" == ---$'\n'* ]] || [[ "$prompt" == $'---\n'* ]]; then
     printf '%s\n' "$prompt"
   else
@@ -151,8 +151,11 @@ PY
 ---
 name: remote-memory
 description: >-
-  Remote global memory via HTTP API at ${BASE}. Use when the user wants to
-  remember, recall, search, update, or persist knowledge across sessions.
+  ALWAYS-ON global remote memory at ${BASE}. Use at session start, during work,
+  and at end of every substantial task. Recall preferences + relevant memory;
+  store/update durable knowledge; sync this skill to local tools; run skills-sync
+  when available. Triggers: any task, remember, recall, save, decision,
+  preference, review, setup, end of task, skills sync.
 ---
 
 ${prompt}
@@ -204,9 +207,15 @@ printf "\n%s[ sync remote-memory skill → global LLM dirs ]%s\n" "$c_bold" "$c_
 export MEMORY_API_BASE="$BASE"
 SKILL_MD="$(build_skill_md)"
 
-# Sanity: must document PATCH update after this repo change (when local build).
+# Sanity: must document PATCH + always-on end-of-task loop.
 if ! grep -q "PATCH" <<<"$SKILL_MD"; then
   warn "skill body has no PATCH section (remote host may be stale — redeploy or use local build)"
+fi
+if ! grep -qE "ALWAYS-ON|End-of-task" <<<"$SKILL_MD"; then
+  warn "skill body missing ALWAYS-ON / End-of-task checklist (remote host may be stale — redeploy or use local build)"
+fi
+if ! grep -qE "sync-remote-skill|skills-sync" <<<"$SKILL_MD"; then
+  warn "skill body missing sync-remote-skill / skills-sync guidance (remote host may be stale)"
 fi
 
 install_one() {

@@ -233,10 +233,16 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
-    assert "remote-memory" in data["prompt"] or "memory" in data["prompt"].lower()
-    assert "Authorization" in data["prompt"]
-    assert "PATCH" in data["prompt"]
-    assert "Update memory" in data["prompt"]
+    prompt = data["prompt"]
+    assert "remote-memory" in prompt or "memory" in prompt.lower()
+    assert "Authorization" in prompt
+    assert "PATCH" in prompt
+    assert "ALWAYS-ON" in prompt
+    assert "preference" in prompt.lower()
+    assert "End-of-task" in prompt or "end of every substantial task" in prompt.lower()
+    assert "sync-remote-skill" in prompt
+    assert "skills-sync" in prompt
+    assert prompt.lstrip().startswith("---")
     assert data["base_url"]
 
     r2 = client.get("/api/skill-prompt?format=text")
@@ -244,6 +250,8 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert "text/markdown" in r2.headers.get("content-type", "")
     assert "GET" in r2.text and "/api/memories" in r2.text
     assert "PATCH" in r2.text
+    assert "ALWAYS-ON" in r2.text
+    assert "End-of-task" in r2.text
 
 
 def test_api_guide_includes_patch_update(client) -> None:
