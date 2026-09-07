@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import sys
 import threading
@@ -20,6 +21,29 @@ from typing import Optional, Tuple
 
 # Import lazily inside launch() so importing this module (e.g. by the CLI to
 # surface help) does not hard-require uvicorn at import time.
+
+
+def _is_local_host(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def assert_bind_allowed(host: str) -> None:
+    """Refuse to bind a public interface unless admin auth is enabled.
+
+    Binds to 127.0.0.1 / localhost / ::1 are always allowed. Binding a
+    public interface (``0.0.0.0``, ``::``, a LAN/host IP) without
+    ``MEMORY_ADMIN_PASSWORD`` set would expose an unauthenticated admin UI,
+    so it is refused here. A raw ``uvicorn`` invocation bypasses this guard,
+    but the same requirement is documented and the API itself still enforces
+    auth once the password is set.
+    """
+    if _is_local_host(host):
+        return
+    if not (os.environ.get("MEMORY_ADMIN_PASSWORD", "") or "").strip():
+        raise SystemExit(
+            "Refusing to bind a public interface without MEMORY_ADMIN_PASSWORD.\n"
+            "Set MEMORY_ADMIN_PASSWORD to enable auth, or bind 127.0.0.1."
+        )
 
 
 def _free_port(host: str = "127.0.0.1") -> int:
@@ -67,6 +91,8 @@ def launch(
     Returns:
         Process exit code (0 on clean shutdown, 1 on failure).
     """
+    assert_bind_allowed(host)
+
     try:
         import uvicorn
     except ImportError as exc:

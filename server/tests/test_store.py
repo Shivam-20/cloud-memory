@@ -38,10 +38,54 @@ def test_store_requires_content(store):
         s.store(content="   ")
 
 
-def test_invalid_type_falls_back_to_note(store):
+def test_invalid_type_raises(store):
     s, _ = store
-    created = s.store(content="hi", type="bogus")
-    assert created["type"] == "note"
+    with pytest.raises(StoreError):
+        s.store(content="hi", type="bogus")
+
+
+def test_invalid_scope_raises(store):
+    s, _ = store
+    with pytest.raises(StoreError):
+        s.store(content="hi", scope="bogus")
+
+
+def test_duplicate_memory_id_raises(store):
+    s, _ = store
+    a = s.store(content="first", memory_id="mem_abc")
+    assert a["id"] == "mem_abc"
+    with pytest.raises(StoreError):
+        s.store(content="second", memory_id="mem_abc")
+
+
+def test_bad_memory_id_rejected(store):
+    s, _ = store
+    for bad in ("", "has space", "contains/slash", "x" * 65, "emoji😀"):
+        with pytest.raises(StoreError):
+            s.store(content="hi", memory_id=bad)
+
+
+def test_search_regex_specials_do_not_error(store):
+    s, _ = store
+    s.store(content="a+b(c) [x] *y* ?", title="literal", tags=["a+b"])
+    # Regex metacharacters must be escaped, not treated as a pattern.
+    res = s.search("( ) [ ] * + ?")
+    assert isinstance(res, list)
+    # A query of just a regex special char must not throw / match everything.
+    res2 = s.search("[")
+    assert isinstance(res2, list)
+
+
+def test_frontmatter_quotes_colon_and_comma_tags(store):
+    s, fake_r2 = store
+    created = s.store(content="body", title="Title: with colon", tags=["a,b", "c:d"])
+    md = fake_r2.get_md(created["r2_key"])
+    assert 'title: "Title: with colon"' in md
+    assert 'tags: ["a,b", "c:d"]' in md
+    # Round-trips back exactly.
+    got = s.get(created["id"])
+    assert got["title"] == "Title: with colon"
+    assert got["tags"] == ["a,b", "c:d"]
 
 
 def test_search_text_and_filters(store):

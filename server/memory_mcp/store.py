@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -56,6 +57,20 @@ def _now() -> datetime:
 def _new_id() -> str:
     # Short, URL-safe, sortable-ish. Use uuid4 hex for uniqueness.
     return uuid.uuid4().hex
+
+
+# Memory ids are explicit and URL-safe: 1-64 of [A-Za-z0-9_-].
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_regex(query: str) -> Dict[str, str]:
+    """Build a case-insensitive regex filter that is safe against regex metachars.
+
+    The query is escaped and capped at 200 chars so a hostile/accidental string
+    cannot inject a catastrophic regex or blow the fallback scan.
+    """
+    q = (query or "").strip()[:200]
+    return {"$regex": re.escape(q), "$options": "i"}
 
 
 class MongoDiagnosis:
@@ -199,6 +214,16 @@ class MemoryStore:
         )
         self._indexes_ready = True
 
+    def _validate_id(self, memory_id: str) -> str:
+        """Reject ids that are malformed or already present."""
+        if not _ID_RE.match(memory_id or ""):
+            raise StoreError(
+                f"invalid memory id: {memory_id!r} (use 1-64 letters, digits, '_' or '-')"
+            )
+        if self._coll.find_one({"_id": memory_id}):
+            raise StoreError(f"memory already exists: {memory_id}")
+        return memory_id
+
     # ── Store ────────────────────────────────────────────────────────
     def store(
         self,
@@ -223,7 +248,14 @@ class MemoryStore:
         if not title:
             title = content.splitlines()[0][:80] if content else None
 
+        if type is not None and not schema.is_valid_type(type):
+            raise StoreError(f"invalid type: {type}")
+        if scope is not None and not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope}")
+
         mid = memory_id or _new_id()
+        if memory_id is not None:
+            self._validate_id(memory_id)
         key = schema.r2_key_for(mid)
         now = _now()
         scope = scope or self._cfg.default_scope or schema.DEFAULT_SCOPE
@@ -231,9 +263,9 @@ class MemoryStore:
         meta = {
             "id": mid,
             "title": title,
-            "type": type if schema.is_valid_type(type) else schema.DEFAULT_TYPE,
+            "type": type,
             "tags": list(tags or []),
-            "scope": scope if schema.is_valid_scope(scope) else schema.DEFAULT_SCOPE,
+            "scope": scope,
             "project": project,
             "agent": agent,
             "source": source,
@@ -338,9 +370,9 @@ class MemoryStore:
             _collect(cursor.limit(limit_n))
         except (OperationFailure, TypeError):
             # Backend doesn't support $text / textScore (e.g. mongomock).
-            # Fall back to a case-insensitive regex scan over content+title.
+            # Fall back to a case-insensitive, escaped regex scan.
             results.clear()
-            regex = {"$regex": q, "$options": "i"} if q else None
+            regex = _safe_regex(q) if q else None
             fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
             if regex:
                 fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
@@ -375,7 +407,7 @@ class MemoryStore:
             try:
                 return int(self._coll.count_documents(filt))
             except Exception:  # noqa: BLE001 — mongomock / no $text index
-                regex = {"$regex": q, "$options": "i"}
+                regex = _safe_regex(q)
                 fb_filt = dict(base)
                 fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
                 return int(self._coll.count_documents(fb_filt))
@@ -438,6 +470,11 @@ class MemoryStore:
         doc = self._require(memory_id)
         now = _now()
 
+        if type is not None and not schema.is_valid_type(type):
+            raise StoreError(f"invalid type: {type}")
+        if scope is not None and not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope}")
+
         new_content = content.strip() if content is not None else doc.get("content", "")
         if not new_content:
             raise StoreError("content cannot be empty")
@@ -448,13 +485,9 @@ class MemoryStore:
         meta = {
             "id": memory_id,
             "title": new_title,
-            "type": type
-            if (type and schema.is_valid_type(type))
-            else doc.get("type", schema.DEFAULT_TYPE),
+            "type": type if type is not None else doc.get("type", schema.DEFAULT_TYPE),
             "tags": list(tags) if tags is not None else doc.get("tags", []),
-            "scope": scope
-            if (scope and schema.is_valid_scope(scope))
-            else doc.get("scope", schema.DEFAULT_SCOPE),
+            "scope": scope if scope is not None else doc.get("scope", schema.DEFAULT_SCOPE),
             "project": project if project is not None else doc.get("project"),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
@@ -465,6 +498,14 @@ class MemoryStore:
             else doc.get("expires_at"),
         }
         md = schema.render_markdown(meta, new_content)
+
+        # Snapshot the previous R2 body so we can restore it if the Mongo
+        # update fails (keeps R2 and Mongo consistent).
+        prev_md: Optional[str] = None
+        try:
+            prev_md = self._r2.get_md(doc["r2_key"])
+        except R2Error:
+            log.debug("update: could not snapshot prior R2 body for %s", memory_id)
 
         # 1. R2 first.
         etag, size = self._r2.put_md(doc["r2_key"], md)
@@ -499,6 +540,14 @@ class MemoryStore:
             )
         except Exception:
             log.exception("update: Mongo update failed for %s", memory_id)
+            # Restore the previous R2 body so R2 does not diverge from Mongo.
+            if prev_md is not None:
+                try:
+                    self._r2.put_md(doc["r2_key"], prev_md)
+                except R2Error:
+                    log.warning(
+                        "update: could not restore previous R2 object %s", doc["r2_key"]
+                    )
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
             # Vanished between _require and now — extremely unlikely.

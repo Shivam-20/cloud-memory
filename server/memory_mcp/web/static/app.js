@@ -30,6 +30,58 @@ let auditPage = 1;
 let auditTotal = 0;
 let auditUser = "";
 let auditAction = "";
+let previewMode = "rendered";  // "rendered" | "raw"
+
+// Cap the rendered preview HTML so a huge memory cannot freeze the UI.
+const MAX_PREVIEW_HTML = 50000;
+
+// ── Hash routing ─────────────────────────────────────────────────────────
+const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "skill", "help"];
+let isRouting = false;
+
+function parseHash() {
+  let h = window.location.hash.replace(/^#/, "");
+  if (h.startsWith("/")) h = h.slice(1);
+  const [path, query] = h.split("?");
+  const parts = path.split("/").filter(Boolean);
+  const params = Object.fromEntries(new URLSearchParams(query || ""));
+  return { tab: parts[0] || "dashboard", id: parts[1] || null, params };
+}
+
+function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
+  let path = tab === "dashboard" ? "" : tab;
+  if (id) path += "/" + id;
+  const qs = new URLSearchParams(params).toString();
+  const hash = `#/${path}${qs ? "?" + qs : ""}`;
+  const url = hash === "#/" ? "#/" : hash;
+  if (window.location.hash === url) return;
+  if (replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+}
+
+function applyMemParams(params) {
+  const q = $("#mem-query"), t = $("#mem-type"), s = $("#mem-scope"),
+    d = $("#mem-days"), a = $("#mem-agent"), p = $("#mem-page-size");
+  if (q && params.q != null) q.value = params.q;
+  if (t && params.type) t.value = params.type;
+  if (s && params.scope) s.value = params.scope;
+  if (d && params.days) d.value = params.days;
+  if (a && params.agent) a.value = params.agent;
+  if (p && params.page_size) p.value = params.page_size;
+}
+
+function routeFromHash() {
+  const { tab, id, params } = parseHash();
+  if (!VALID_TABS.includes(tab)) {
+    activateTab("dashboard");
+    return;
+  }
+  if (tab === "memories") applyMemParams(params);
+  isRouting = true;
+  activateTab(tab);
+  isRouting = false;
+  if (tab === "memories" && id) selectMemory(id);
+}
 
 // ── Toasts ───────────────────────────────────────────────────────────────
 function showToast(message, kind = "info", ms = 3500) {
@@ -113,6 +165,17 @@ function renderMarkdown(src) {
   text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   text = text.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  // Images: do not load external images; show them as a link instead.
+  text = text.replace(
+    /!\[([^\]]*)\]\(([^)\s]+)\)/g,
+    (_, alt, url) => {
+      const safeUrl = /^https?:\/\//i.test(url) ? url : "";
+      const label = escapeHtml(alt || "image");
+      return safeUrl
+        ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">🖼 ${label}</a>`
+        : `<span>🖼 ${label}</span>`;
+    }
+  );
   text = text.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
     '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
@@ -127,6 +190,10 @@ function renderMarkdown(src) {
     .join("");
   // Restore code blocks
   text = text.replace(/\u0000B(\d+)\u0000/g, (_, i) => blocks[Number(i)] || "");
+  // Cap the preview HTML so a huge memory cannot freeze the pane.
+  if (text.length > MAX_PREVIEW_HTML) {
+    text = text.slice(0, MAX_PREVIEW_HTML) + '<p class="muted small">… preview truncated. Use Raw to view the full body.</p>';
+  }
   return text;
 }
 
@@ -146,6 +213,7 @@ function closeMemoryPreview() {
 async function api(path, opts = {}) {
   const init = {
     headers: { "Accept": "application/json" },
+    credentials: "same-origin",
     ...opts,
   };
   if (init.body && typeof init.body !== "string") {
@@ -199,13 +267,18 @@ function toggleTheme() {
 }
 
 // ── Auth ─────────────────────────────────────────────────────────────────
-let AUTH = { auth_enabled: false, authenticated: true, username: null };
+// Fail-closed shell: assume auth is on and the user is signed out until
+// /api/me proves otherwise. A network error keeps the lock screen up.
+let AUTH = { auth_enabled: true, authenticated: false, username: null };
 
 function showLogin() {
   const screen = $("#login-screen");
   if (screen) screen.classList.remove("hidden");
   AUTH.authenticated = false;
   updateAuthUI();
+  // Move focus to the username field (dialog semantics).
+  const uname = $("#login-username");
+  if (uname && !uname.disabled) uname.focus();
 }
 
 function hideLogin() {
@@ -226,21 +299,36 @@ function updateAuthUI() {
     else user.textContent = AUTH.username || "admin";
   }
   if (logout) logout.classList.toggle("hidden", !show);
+  updateDocLinkHints();
+}
+
+function updateDocLinkHints() {
+  // When auth is on, /docs + /openapi.json are gated behind a session. Don't
+  // advertise them as public links; show a sign-in-required note instead.
+  const note = AUTH.auth_enabled;
+  ["#skill-docs-hint", "#help-docs-hint"].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.classList.toggle("hidden", !note);
+  });
 }
 
 async function checkAuth() {
   const { ok, data } = await api("/api/me");
   if (ok && data) {
     AUTH = {
-      auth_enabled: data.auth_enabled,
-      authenticated: data.authenticated,
+      auth_enabled: !!data.auth_enabled,
+      authenticated: !!data.authenticated,
       username: data.username,
     };
-  }
-  if (AUTH.auth_enabled && !AUTH.authenticated) {
-    showLogin();
+    if (AUTH.auth_enabled && !AUTH.authenticated) {
+      showLogin();
+    } else {
+      hideLogin();
+    }
   } else {
-    hideLogin();
+    // /api/me failed (network / server error): fail closed, stay on login.
+    AUTH = { auth_enabled: true, authenticated: false, username: null };
+    showLogin();
   }
   return AUTH.authenticated;
 }
@@ -283,8 +371,21 @@ async function onLogout() {
 
 // ── Tabs ─────────────────────────────────────────────────────────────────
 function initTabs() {
-  $$(".tab").forEach((tab) => {
+  const tabs = $$(".tab");
+  tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+    // Arrow-key tablist navigation (WAI-ARIA tabs pattern).
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        const next = tabs[(i + dir + tabs.length) % tabs.length];
+        if (next) {
+          next.focus();
+          activateTab(next.dataset.tab);
+        }
+      }
+    });
   });
 }
 
@@ -326,6 +427,8 @@ function activateTab(name) {
         `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
     }
   }
+  // Keep the URL in sync (don't re-route when we're already handling a hash).
+  if (!isRouting) setRoute(name, null, {}, { replace: false });
 }
 
 // ── Skill prompt tab ─────────────────────────────────────────────────────
@@ -484,7 +587,7 @@ async function loadTokens() {
   }
   const { ok, data, error } = await api("/api/tokens");
   if (!ok) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="status-err">✗ ${error || "Failed to load"}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="status-err">✗ ${escapeHtml(error || "Failed to load")}</td></tr>`;
     if (cardList) cardList.innerHTML = `<p class="status-err empty-inline">✗ ${escapeHtml(error || "Failed")}</p>`;
     return;
   }
@@ -1546,6 +1649,9 @@ async function selectMemory(id) {
   selectedMemoryId = id;
   selectedMemoryContent = "";
   selectedMemoryDoc = null;
+  if (currentTab === "memories" && !isRouting) {
+    setRoute("memories", id, parseHash().params, { replace: false });
+  }
   ["mem-delete", "mem-edit", "mem-download"].forEach((sid) => {
     const el = $(`#${sid}`);
     if (el) el.disabled = false;
@@ -1586,6 +1692,20 @@ async function selectMemory(id) {
       <code class="small">${escapeHtml(String(doc.id || id).slice(0, 16))}</code>`;
   }
 
+  previewMode = "rendered";
+  const rawToggle = $("#mem-raw-toggle");
+  if (rawToggle) {
+    rawToggle.dataset.raw = "false";
+    rawToggle.textContent = "Raw";
+    rawToggle.disabled = !doc.content;
+  }
+  renderMemoryDetail();
+}
+
+function renderMemoryDetail() {
+  const detail = $("#mem-detail");
+  if (!detail) return;
+  const doc = selectedMemoryDoc || {};
   const metaKeys = Object.entries(doc).filter(
     ([k, v]) => k !== "content" && v != null && v !== ""
   );
@@ -1595,12 +1715,24 @@ async function selectMemory(id) {
         `<span class="k">${escapeHtml(k)}</span><span>${escapeHtml(formatVal(v))}</span>`
     )
     .join("")}</div>`;
-  if (doc.content) {
+  if (previewMode === "raw") {
+    html += `<pre class="md-raw">${escapeHtml(doc.content || "")}</pre>`;
+  } else if (doc.content) {
     html += renderMarkdown(doc.content);
   } else {
     html += `<p class="status-warn">(no content in R2)</p>`;
   }
   detail.innerHTML = html;
+}
+
+function toggleMemRaw() {
+  const btn = $("#mem-raw-toggle");
+  const detail = $("#mem-detail");
+  if (!btn || !detail || !selectedMemoryDoc) return;
+  previewMode = previewMode === "raw" ? "rendered" : "raw";
+  btn.dataset.raw = previewMode === "raw" ? "true" : "false";
+  btn.textContent = previewMode === "raw" ? "Rendered" : "Raw";
+  renderMemoryDetail();
 }
 
 function setMemStatus(text, kind = "info") {
@@ -1721,8 +1853,7 @@ async function onStoreSubmit(e) {
     : await api("/api/memories", { method: "POST", body });
   submit.disabled = false;
   if (!ok) {
-    err.textContent = error;
-    err.classList.remove("hidden");
+    mapStoreError(error);
     return;
   }
   closeStoreModal();
@@ -1732,6 +1863,31 @@ async function onStoreSubmit(e) {
   loadDashboard();
   loadMemories();
   if (editId) selectMemory(editId);
+}
+
+function mapStoreError(error) {
+  const err = $("#store-error");
+  if (!err) return;
+  err.textContent = error || "Save failed.";
+  err.classList.remove("hidden");
+  // Highlight the offending field for known store-validation errors.
+  const fieldMap = [
+    { re: /invalid type/i, sel: "#store-type" },
+    { re: /invalid scope/i, sel: "#store-scope" },
+    { re: /already exists|invalid memory id|memory_id/i, sel: "#store-title" },
+    { re: /content (is )?required|content cannot be empty/i, sel: "#store-content" },
+  ];
+  for (const f of fieldMap) {
+    if (f.re.test(String(error || ""))) {
+      const el = $(f.sel);
+      if (el) {
+        el.focus();
+        el.classList.add("field-error");
+        setTimeout(() => el.classList.remove("field-error"), 2000);
+      }
+      break;
+    }
+  }
 }
 
 async function onEditMemory() {
@@ -1808,6 +1964,7 @@ async function init() {
   initTabs();
   syncChromeMetrics();
   window.addEventListener("resize", syncChromeMetrics);
+  window.addEventListener("hashchange", () => routeFromHash());
   $("#theme-toggle").addEventListener("click", toggleTheme);
 
   // Auth.
@@ -1821,7 +1978,7 @@ async function init() {
 async function boot() {
   if (BOOTED) {
     await loadCredsValues();
-    loadDashboard();
+    routeFromHash();
     return;
   }
   BOOTED = true;
@@ -1861,6 +2018,15 @@ async function boot() {
     loadMemories();
   };
   $("#mem-refresh").addEventListener("click", () => loadMemories());
+  const filtersToggle = $("#mem-filters-toggle");
+  if (filtersToggle) {
+    filtersToggle.addEventListener("click", () => {
+      const wrap = $("#mem-filters");
+      const open = wrap && wrap.classList.toggle("open");
+      filtersToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      filtersToggle.textContent = open ? "Hide filters" : "Filters";
+    });
+  }
   $("#mem-query").addEventListener("input", debounce(resetAndLoad, 400));
   $("#mem-query").addEventListener("keydown", (e) => {
     if (e.key === "Enter") resetAndLoad();
@@ -1886,6 +2052,7 @@ async function boot() {
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);
   if ($("#mem-download")) $("#mem-download").addEventListener("click", onDownloadMemory);
+  if ($("#mem-raw-toggle")) $("#mem-raw-toggle").addEventListener("click", toggleMemRaw);
   if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
   if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
   if ($("#store-content")) {
@@ -1957,6 +2124,8 @@ async function boot() {
   $("#store-form").addEventListener("submit", onStoreSubmit);
   $$("[data-close-modal]").forEach((el) => el.addEventListener("click", closeStoreModal));
   document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
     if (e.key === "Escape") {
       closeStoreModal();
       closeTokenSecret();
@@ -1967,14 +2136,23 @@ async function boot() {
       activateTab("memories");
       $("#mem-query").focus();
     }
+    // `/` focuses search; `n` opens the store modal (ignored while typing).
+    if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "/") {
+        e.preventDefault();
+        activateTab("memories");
+        $("#mem-query").focus();
+      } else if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openStoreModal();
+      }
+    }
   });
 
-  document.body.classList.add("tab-dashboard");
-  document.title = "memory — Dashboard";
-
-  // Populate current values + global status + dashboard.
+  // Populate current values + global status, then honour the URL hash
+  // (auto-loads the Memories first page, a memory id, filters, etc.).
   await loadCredsValues();
-  loadDashboard();
+  routeFromHash();
 }
 
 document.addEventListener("DOMContentLoaded", init);

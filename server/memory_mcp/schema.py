@@ -71,11 +71,50 @@ FRONTMATTER_KEYS = (
 )
 
 
+def _quote_scalar(s: str) -> str:
+    """Double-quote a YAML scalar when it would otherwise be mis-parsed.
+
+    Titles/tags with ``:``, ``,``, ``#``, quotes, or leading/trailing space
+    must be quoted so ``parse_markdown`` round-trips them exactly.
+    """
+    if _needs_quote(s):
+        escaped = s.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return s
+
+
+def _needs_quote(s: str) -> bool:
+    if s == "" or s != s.strip():
+        return True
+    # YAML special chars that change how a plain scalar is read.
+    if any(c in s for c in ":,[]{}#&*!|>'\"%@`"):
+        return True
+    # Looks like a number, bool, or null -> quote so it stays a string.
+    low = s.lower()
+    if low in ("null", "true", "false", "~", "yes", "no", "on", "off"):
+        return True
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _unquote_scalar(raw: str) -> str:
+    """Inverse of ``_quote_scalar`` for a double-quoted YAML scalar."""
+    if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+        inner = raw[1:-1]
+        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    return raw
+
+
 def render_markdown(meta: Dict[str, Any], body: str) -> str:
     """Render the canonical .md artifact: frontmatter + body.
 
     `meta` should contain the FRONTMATTER_KEYS; unknown keys are ignored.
-    Datetimes are rendered as ISO-8601 UTC.
+    Datetimes are rendered as ISO-8601 UTC. String scalars that contain YAML
+    special characters (``:``, ``,``, ``#``, quotes) are double-quoted so they
+    round-trip through ``parse_markdown``.
     """
     lines: List[str] = ["---"]
     for key in FRONTMATTER_KEYS:
@@ -85,14 +124,14 @@ def render_markdown(meta: Dict[str, Any], body: str) -> str:
         if val is None:
             lines.append(f"{key}: null")
         elif isinstance(val, list):
-            joined = ", ".join(str(v) for v in val)
+            joined = ", ".join(_quote_scalar(str(v)) for v in val)
             lines.append(f"{key}: [{joined}]")
         elif isinstance(val, datetime):
             lines.append(f"{key}: {_iso(val)}")
         else:
-            # Escape newlines in strings; quote if it looks like a number/null.
+            # Escape newlines in strings; quote if it would mis-parse.
             s = str(val).replace("\n", " ")
-            lines.append(f"{key}: {s}")
+            lines.append(f"{key}: {_quote_scalar(s)}")
     lines.append("---")
     lines.append("")
     lines.append(body.rstrip() + "\n")
@@ -131,6 +170,9 @@ def _parse_scalar(raw: str) -> Any:
         if not inner:
             return []
         return [s.strip() for s in inner.split(",")]
+    # Double-quoted scalar: unescape and return as a plain string.
+    if raw.startswith('"'):
+        return _unquote_scalar(raw)
     return raw
 
 

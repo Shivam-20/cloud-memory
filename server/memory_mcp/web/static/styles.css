@@ -788,6 +788,23 @@ textarea.input:focus {
 .inline-field--narrow { width: auto; }
 .input--narrow { width: 72px; }
 
+/* Memories toolbar: search row + collapsible filters + actions. */
+.mem-search-row { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; }
+.mem-actions { display: flex; align-items: center; gap: 8px; }
+.mem-filters { display: contents; }
+.mem-filters-toggle { display: none; }
+@media (max-width: 800px) {
+  .mem-filters-toggle { display: inline-flex; }
+  .mem-filters { display: none; }
+  .mem-filters.open { display: flex; flex-wrap: wrap; gap: 8px; }
+}
+
+/* Field-level validation error highlight (Store/Edit memory form). */
+.field-error {
+  outline: 2px solid var(--danger, #d1242f);
+  outline-offset: 1px;
+}
+
 .mem-status { font-size: 12px; margin: 6px 0; }
 
 .mem-body {
@@ -1260,6 +1277,18 @@ body {
 }
 .mem-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .mem-back-btn { display: none; }
+.md-raw {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  max-height: 60vh;
+  overflow: auto;
+}
 .mem-detail-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .mem-detail.md-body {
   font-family: var(--font);

@@ -64,10 +64,60 @@ def is_enabled() -> bool:
     return bool(_password())
 
 
+def trust_proxy() -> bool:
+    """Whether to honour ``X-Forwarded-*`` headers from a trusted reverse proxy."""
+    return (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def public_docs_enabled() -> bool:
+    """Whether ``/docs`` and OpenAPI should stay public when auth is on."""
+    return (os.environ.get("MEMORY_PUBLIC_DOCS", "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+# ── Login rate limiting (per-IP, in-memory) ──────────────────────────────
+_LOGIN_MAX_FAILURES = 5
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_FAILURES: dict = {}  # ip -> list[unix timestamps]
+
+
+def _prune_failures(ip: str) -> list:
+    now = time.time()
+    cutoff = now - _LOGIN_WINDOW_SECONDS
+    window = [t for t in _LOGIN_FAILURES.get(ip, []) if t > cutoff]
+    _LOGIN_FAILURES[ip] = window
+    return window
+
+
+def record_login_failure(ip: str) -> None:
+    """Record a failed login attempt for an IP."""
+    _LOGIN_FAILURES.setdefault(ip, []).append(time.time())
+    _prune_failures(ip)
+
+
+def login_rate_limited(ip: str) -> bool:
+    """True once an IP has exceeded the failure threshold in the window."""
+    return len(_prune_failures(ip)) >= _LOGIN_MAX_FAILURES
+
+
+def clear_login_failures(ip: str) -> None:
+    """Reset the failure counter (after a successful login)."""
+    _LOGIN_FAILURES.pop(ip, None)
+
+
 def verify(attempt_user: str, attempt_password: str) -> bool:
     """Constant-time username/password check against the configured admin."""
     if not is_enabled():
         return False
+    # compare_digest on two str of different lengths is safe (returns False,
+    # no TypeError), so a wrong-length username never raises.
     return hmac.compare_digest(attempt_user or "", username()) and hmac.compare_digest(
         attempt_password or "", _password()
     )
