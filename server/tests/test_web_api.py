@@ -414,6 +414,22 @@ def test_store_memory_requires_content(web_with_store) -> None:
     assert "content" in data["error"].lower()
 
 
+def test_store_memory_with_explicit_id_roundtrips(web_with_store) -> None:
+    """An explicit memory_id stores, and can be re-stored after delete (undo)."""
+    client, _ = web_with_store
+    body = {"content": "undo me", "title": "t", "type": "note", "memory_id": "undo_1"}
+    r = client.post("/api/memories", json=body)
+    assert r.json()["ok"] is True
+    assert r.json()["memory"]["id"] == "undo_1"
+
+    # Delete, then restore with the same id (delete-undo path).
+    assert client.delete("/api/memories/undo_1").json()["ok"] is True
+    r2 = client.post("/api/memories", json=body)
+    assert r2.json()["ok"] is True
+    assert r2.json()["memory"]["id"] == "undo_1"
+    assert "undo me" in client.get("/api/memories/undo_1").json()["memory"]["content"]
+
+
 def test_stats_endpoint(web_with_store) -> None:
     client, store = web_with_store
     store.store(content="note one.", title="n1", type="note", scope="global")

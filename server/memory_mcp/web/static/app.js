@@ -25,12 +25,14 @@ let memPage = 1;
 let memPageSize = 20;
 let memTotal = 0;
 let memTotalPages = 1;
+let memFocusIndex = -1;
 let selectedMemIds = new Set();
 let auditPage = 1;
 let auditTotal = 0;
 let auditUser = "";
 let auditAction = "";
 let previewMode = "rendered";  // "rendered" | "raw"
+let metaCollapsed = true;  // metadata grid hidden until toggled
 let storeDirty = false;  // true once the Store/Edit form is edited
 
 // Cap the rendered preview HTML so a huge memory cannot freeze the UI.
@@ -131,6 +133,20 @@ function escapeHtml(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function escapeRegex(s) {
+  return String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Escape text, then highlight a case-insensitive match (already-escaped query).
+function highlightEscaped(text, q) {
+  let t = escapeHtml(text);
+  if (q && String(q).trim()) {
+    const pat = escapeRegex(escapeHtml(String(q).trim()));
+    t = t.replace(new RegExp(pat, "gi"), "<mark>$&</mark>");
+  }
+  return t;
 }
 
 /** Minimal safe markdown → HTML (escape first, then light formatting). */
@@ -1090,6 +1106,35 @@ function updateCompleteness(cfg) {
   else gs.textContent = text;
   gs.className = `hchip ${cfg.complete ? "hchip--ok" : "hchip--fail"}`;
   gs.title = cfg.status_line || (cfg.complete ? "Backends configured" : "Configuration incomplete");
+  // Persistent status banner: surface the base URL + backend readiness.
+  const warn = $("#config-warning");
+  const warnText = $("#config-warning-text");
+  if (warn && warnText) {
+    const base = window.location.origin;
+    if (cfg.complete) {
+      warn.classList.add("hidden");
+      warnText.textContent = "";
+    } else {
+      warn.classList.remove("hidden");
+      warnText.textContent =
+        `Backends not configured — memories/search unavailable. Server: ${base}. ` +
+        "Open the Configure tab to connect MongoDB Atlas + Cloudflare R2.";
+    }
+  }
+  updateSetupGuide(cfg);
+}
+
+function updateSetupGuide(cfg) {
+  if (!cfg) return;
+  const guide = $("#setup-guide");
+  if (!guide) return;
+  const setStep = (step, done) => {
+    const el = guide.querySelector(`[data-step="${step}"]`);
+    if (el) el.classList.toggle("done", !!done);
+  };
+  setStep("mongo", cfg.mongo_configured);
+  setStep("r2", cfg.r2_configured);
+  setStep("test", cfg.complete);
 }
 
 async function loadCredsValues() {
@@ -1374,6 +1419,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
   const when = relativeTime(r.updated_at || r.created_at);
   const tags = (r.tags || []).slice(0, 4);
   const checked = selectedMemIds.has(r.id) ? "checked" : "";
+  const q = (($("#mem-query") || {}).value || "").trim();
   wrap.innerHTML = `
     <div class="mem-card-top">
       <span style="display:inline-flex;align-items:center;gap:6px">
@@ -1385,8 +1431,8 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
         <button type="button" class="mem-card-menu-btn" aria-haspopup="menu" aria-label="Memory actions" title="Actions">⋯</button>
       </span>
     </div>
-    <div class="mem-card-title">${escapeHtml(title)}</div>
-    ${snippet ? `<div class="mem-card-snippet">${escapeHtml(snippet)}</div>` : ""}
+    <div class="mem-card-title">${highlightEscaped(title, q)}</div>
+    ${snippet ? `<div class="mem-card-snippet">${highlightEscaped(snippet, q)}</div>` : ""}
     <div class="mem-card-meta">
       ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
       ${r.agent ? `<span class="chip chip-idle">${escapeHtml(r.agent)}</span>` : ""}
@@ -1701,11 +1747,26 @@ function renderMemoryRows(rows) {
   if (!list) return;
   list.innerHTML = "";
   if (!rows.length) {
+    const q = (($("#mem-query") || {}).value || "").trim();
+    const type = (($("#mem-type") || {}).value || "all");
+    const scope = (($("#mem-scope") || {}).value || "all");
+    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all");
     list.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories found</div>
-      <div class="empty-state-desc">Try a different search or store a new memory.</div>
+      <div class="empty-state-desc">${hasFilters ? "No results match your current filters." : "Store your first memory to get started."}</div>
       <div class="empty-cta-row">
+        ${hasFilters ? `<button type="button" class="btn" id="mem-empty-clear">Clear filters</button>` : ""}
         <button type="button" class="btn btn--accent" id="mem-empty-store">Store memory</button>
       </div></div>`;
+    const clear = $("#mem-empty-clear");
+    if (clear) {
+      clear.addEventListener("click", () => {
+        const qEl = $("#mem-query"); if (qEl) qEl.value = "";
+        const tEl = $("#mem-type"); if (tEl) tEl.value = "all";
+        const sEl = $("#mem-scope"); if (sEl) sEl.value = "all";
+        memPage = 1;
+        loadMemories();
+      });
+    }
     const b = $("#mem-empty-store");
     if (b) b.addEventListener("click", openStoreModal);
     updateBulkDeleteBtn();
@@ -1776,7 +1837,33 @@ async function selectMemory(id) {
     rawToggle.textContent = "Raw";
     rawToggle.disabled = !doc.content;
   }
+  refreshDetailActions();
   renderMemoryDetail();
+  loadRelated(id);
+}
+
+async function loadRelated(id) {
+  const host = $("#mem-related");
+  if (!host) return;
+  const doc = selectedMemoryDoc;
+  if (!doc) { host.innerHTML = ""; return; }
+  const tags = doc.tags || [];
+  const scoped = doc.scope && doc.scope !== "global";
+  if (!tags.length && !scoped) { host.innerHTML = ""; return; }
+  const params = new URLSearchParams();
+  if (tags.length) params.set("q", tags.slice(0, 2).join(" "));
+  if (scoped) params.set("scope", doc.scope);
+  params.set("limit", "6");
+  const { ok, data } = await api(`/api/memories?${params}`);
+  if (!ok) { host.innerHTML = ""; return; }
+  const rows = (data.rows || []).filter((r) => r.id !== id).slice(0, 5);
+  if (!rows.length) { host.innerHTML = ""; return; }
+  host.innerHTML = `<div class="mem-related-title">Related</div>` + rows
+    .map((r) => `<button type="button" class="mem-related-item" data-id="${escapeHtml(r.id)}" title="${escapeHtml(r.title || r.snippet || "")}">${escapeHtml(r.title || r.snippet || "(untitled)")}</button>`)
+    .join("");
+  host.querySelectorAll(".mem-related-item").forEach((btn) => {
+    btn.addEventListener("click", () => selectMemory(btn.dataset.id));
+  });
 }
 
 function renderMemoryDetail() {
@@ -1786,12 +1873,15 @@ function renderMemoryDetail() {
   const metaKeys = Object.entries(doc).filter(
     ([k, v]) => k !== "content" && v != null && v !== ""
   );
-  let html = `<div class="md-meta-grid">${metaKeys
-    .map(
-      ([k, v]) =>
-        `<span class="k">${escapeHtml(k)}</span><span>${escapeHtml(formatVal(v))}</span>`
-    )
-    .join("")}</div>`;
+  let html = `<div class="md-meta-grid-wrap${metaCollapsed ? " collapsed" : ""}">` +
+    `<div class="md-meta-grid">${metaKeys
+      .map(
+        ([k, v]) =>
+          `<span class="k">${escapeHtml(k)}</span><span>${escapeHtml(formatVal(v))}</span>`
+      )
+      .join("")}</div></div>`;
+  const metaBtn = $("#mem-meta-toggle");
+  if (metaBtn) metaBtn.setAttribute("aria-expanded", metaCollapsed ? "false" : "true");
   if (previewMode === "raw") {
     html += `<pre class="md-raw">${escapeHtml(doc.content || "")}</pre>`;
   } else if (doc.content) {
@@ -1821,16 +1911,18 @@ function setMemStatus(text, kind = "info") {
 
 async function onDeleteMemory() {
   if (!selectedMemoryId) return;
-  if (!confirm(`Delete memory ${selectedMemoryId}?\nThis removes it from MongoDB and R2.`)) return;
+  const id = selectedMemoryId;
+  // Capture the full memory so we can restore it on undo.
+  const capRes = await api(`/api/memories/${encodeURIComponent(id)}`);
+  const cap = capRes.ok ? (capRes.data.memory || {}) : null;
   setMemStatus("Deleting…", "dim");
-  const { ok, error } = await api(`/api/memories/${encodeURIComponent(selectedMemoryId)}`, { method: "DELETE" });
+  const { ok, error } = await api(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!ok) {
     setMemStatus(error, "err");
     showToast(error || "Delete failed", "err");
     return;
   }
-  setMemStatus(`Deleted ${selectedMemoryId}.`, "ok");
-  showToast("Memory deleted", "ok");
+  setMemStatus(`Deleted ${id}.`, "ok");
   selectedMemoryId = null;
   selectedMemoryContent = "";
   $("#mem-delete").disabled = true;
@@ -1840,6 +1932,58 @@ async function onDeleteMemory() {
   closeMemoryPreview();
   loadMemories();
   loadDashboard();
+  if (cap && cap.id) {
+    showUndoToast("Memory deleted", () => restoreMemory(cap));
+  } else {
+    showToast("Memory deleted", "ok");
+  }
+}
+
+async function restoreMemory(cap) {
+  const body = {
+    content: cap.content || "",
+    title: cap.title || null,
+    type: cap.type || "note",
+    scope: cap.scope || "global",
+    tags: cap.tags || [],
+    agent: cap.agent || null,
+    project: cap.project || null,
+    memory_id: cap.id,
+  };
+  const { ok, error } = await api("/api/memories", { method: "POST", body });
+  if (!ok) {
+    showToast("Undo failed: " + (error || ""), "err");
+    return;
+  }
+  showToast("Memory restored", "ok");
+  loadMemories();
+  loadDashboard();
+}
+
+function showUndoToast(message, onUndo) {
+  const root = $("#toast-root");
+  if (!root) return;
+  const el = document.createElement("div");
+  el.className = "toast toast--info toast--undo";
+  el.setAttribute("role", "status");
+  const text = document.createElement("span");
+  text.textContent = message;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "toast-undo";
+  btn.textContent = "Undo";
+  btn.addEventListener("click", async () => {
+    clearTimeout(t);
+    el.remove();
+    await onUndo();
+  });
+  el.append(text, btn);
+  root.appendChild(el);
+  const t = setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.2s";
+    setTimeout(() => el.remove(), 200);
+  }, 10000);
 }
 
 async function onCopyMemId() {
@@ -1981,8 +2125,76 @@ async function onEditMemory() {
       return;
     }
     doc = res.data.memory;
+    selectedMemoryDoc = doc;
+    selectedMemoryContent = doc.content || "";
   }
-  openStoreModal(doc);
+  startInlineEdit();
+}
+
+function startInlineEdit() {
+  const wrap = $("#mem-inline-edit-wrap");
+  const ta = $("#mem-inline-textarea");
+  const detail = $("#mem-detail");
+  const meta = $("#mem-detail-meta");
+  if (!wrap || !ta || !selectedMemoryDoc) return;
+  ta.value = selectedMemoryDoc.content || "";
+  wrap.classList.remove("hidden");
+  if (detail) detail.classList.add("hidden");
+  if (meta) meta.classList.add("hidden");
+  ["mem-copy-id", "mem-copy-content", "mem-raw-toggle", "mem-download", "mem-delete"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.disabled = true;
+  });
+  ta.focus();
+}
+
+function cancelInlineEdit() {
+  const wrap = $("#mem-inline-edit-wrap");
+  const detail = $("#mem-detail");
+  const meta = $("#mem-detail-meta");
+  if (wrap) wrap.classList.add("hidden");
+  if (detail) detail.classList.remove("hidden");
+  if (meta) meta.classList.remove("hidden");
+  refreshDetailActions();
+}
+
+async function saveInlineEdit() {
+  if (!selectedMemoryId) return;
+  const ta = $("#mem-inline-textarea");
+  const content = ta ? ta.value.trim() : "";
+  if (!content) { showToast("Content cannot be empty", "err"); return; }
+  const doc = selectedMemoryDoc || {};
+  const body = {
+    content,
+    title: doc.title || null,
+    type: doc.type || "note",
+    scope: doc.scope || "global",
+    tags: doc.tags || [],
+    agent: doc.agent || null,
+  };
+  const { ok, error } = await api(`/api/memories/${encodeURIComponent(selectedMemoryId)}`, { method: "PATCH", body });
+  if (!ok) { showToast(error || "Save failed", "err"); return; }
+  selectedMemoryContent = content;
+  if (selectedMemoryDoc) selectedMemoryDoc.content = content;
+  cancelInlineEdit();
+  renderMemoryDetail();
+  showToast("Memory updated", "ok");
+  loadMemories();
+  loadDashboard();
+}
+
+function refreshDetailActions() {
+  const has = !!selectedMemoryDoc;
+  ["mem-copy-id", "mem-copy-content"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.disabled = !has;
+  });
+  ["mem-raw-toggle", "mem-download"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.disabled = !(has && selectedMemoryDoc.content);
+  });
+  const del = $("#mem-delete");
+  if (del) del.disabled = !has;
 }
 
 async function onDownloadMemory() {
@@ -2134,6 +2346,22 @@ async function boot() {
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);
   if ($("#mem-download")) $("#mem-download").addEventListener("click", onDownloadMemory);
   if ($("#mem-raw-toggle")) $("#mem-raw-toggle").addEventListener("click", toggleMemRaw);
+  if ($("#mem-meta-toggle")) {
+    $("#mem-meta-toggle").addEventListener("click", () => {
+      metaCollapsed = !metaCollapsed;
+      renderMemoryDetail();
+    });
+  }
+  if ($("#mem-inline-save")) $("#mem-inline-save").addEventListener("click", saveInlineEdit);
+  if ($("#mem-inline-cancel")) $("#mem-inline-cancel").addEventListener("click", cancelInlineEdit);
+  if ($("#mem-inline-textarea")) {
+    $("#mem-inline-textarea").addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveInlineEdit();
+      }
+    });
+  }
   if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
   if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
   if ($("#store-content")) {
@@ -2247,7 +2475,7 @@ async function boot() {
       activateTab("memories");
       $("#mem-query").focus();
     }
-    // `/` focuses search; `n` opens the store modal (ignored while typing).
+    // `/` focuses search; `n` opens store; `j`/`k` move through the memory list.
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (e.key === "/") {
         e.preventDefault();
@@ -2256,6 +2484,16 @@ async function boot() {
       } else if (e.key.toLowerCase() === "n") {
         e.preventDefault();
         openStoreModal();
+      } else if (currentTab === "memories" && memoryRowsCache.length) {
+        if (e.key.toLowerCase() === "j") {
+          e.preventDefault();
+          memFocusIndex = Math.min(memFocusIndex + 1, memoryRowsCache.length - 1);
+          selectMemory(memoryRowsCache[memFocusIndex].id);
+        } else if (e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          memFocusIndex = Math.max(memFocusIndex - 1, 0);
+          selectMemory(memoryRowsCache[memFocusIndex].id);
+        }
       }
     }
   });

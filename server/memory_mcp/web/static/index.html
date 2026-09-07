@@ -90,6 +90,10 @@
     <button type="button" role="menuitem" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span> Help</button>
   </div>
 
+  <div id="config-warning" class="config-warning hidden" role="status">
+    <span id="config-warning-text"></span>
+  </div>
+
   <main class="content" id="main-content">
     <aside class="sidebar" id="dash-sidebar">
       <h2>Overview</h2>
@@ -129,6 +133,11 @@
       <div class="panel" id="tab-configure">
         <div class="panel-card">
           <h2>Configure</h2>
+          <div id="setup-guide" class="setup-guide" aria-label="Setup progress">
+            <div class="setup-step" data-step="mongo"><span class="setup-dot"></span><span>1. MongoDB Atlas</span></div>
+            <div class="setup-step" data-step="r2"><span class="setup-dot"></span><span>2. Cloudflare R2</span></div>
+            <div class="setup-step" data-step="test"><span class="setup-dot"></span><span>3. Test &amp; Save</span></div>
+          </div>
           <p class="form-intro muted">Connect MongoDB Atlas (search index) and Cloudflare R2 (content store). Credentials go to <code>creds.db</code>; settings to <code>config.toml</code> (0600).</p>
           <form id="creds-form">
             <div id="creds-fields"></div>
@@ -185,7 +194,7 @@
 
           <div class="mem-toolbar">
             <div class="mem-search-row">
-              <input type="search" id="mem-query" class="input mem-search" placeholder="Search memories…" />
+              <input type="search" id="mem-query" class="input mem-search" placeholder="Search memories…  ( / )" />
               <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
             </div>
             <div class="mem-filters" id="mem-filters">
@@ -248,6 +257,7 @@
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
                   <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
                   <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
@@ -255,6 +265,14 @@
               </div>
               <div id="mem-detail-meta" class="mem-detail-meta muted small">Select a memory to preview.</div>
               <div id="mem-detail" class="mem-detail md-body muted">Select a memory to preview.</div>
+              <div id="mem-inline-edit-wrap" class="mem-inline-edit hidden">
+                <textarea id="mem-inline-textarea" class="input" rows="12" spellcheck="false" aria-label="Edit memory content"></textarea>
+                <div class="mem-inline-actions">
+                  <button type="button" class="btn btn--accent btn--xs" id="mem-inline-save">Save</button>
+                  <button type="button" class="btn btn--ghost btn--xs" id="mem-inline-cancel">Cancel</button>
+                </div>
+              </div>
+              <div id="mem-related" class="mem-related muted small"></div>
             </div>
           </div>
         </div>

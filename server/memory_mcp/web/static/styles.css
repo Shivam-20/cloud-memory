@@ -93,6 +93,62 @@ p { margin: 0; }
 .req { color: var(--danger); font-weight: 600; }
 .hidden { display: none !important; }
 
+/* Visible keyboard focus; honour reduced-motion preferences. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* Search match highlight. */
+mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+/* Persistent config/status banner. */
+.config-warning {
+  background: color-mix(in srgb, var(--danger, #d1242f) 14%, var(--panel));
+  color: var(--fg);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 22px;
+  font-size: 13px;
+  position: sticky;
+  top: var(--app-header-h, 56px);
+  z-index: 28;
+}
+
+/* Related-memories strip in the detail pane. */
+.mem-related { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.mem-related-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 2px; }
+.mem-related-item {
+  background: none; border: none; text-align: left; padding: 5px 8px;
+  border-radius: 6px; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px;
+}
+.mem-related-item:hover { background: var(--panel-2); text-decoration: underline; }
+
+/* Inline edit in the detail pane. */
+.mem-inline-edit { display: flex; flex-direction: column; gap: 8px; }
+.mem-inline-edit textarea { font-family: var(--mono); font-size: 13px; min-height: 220px; resize: vertical; }
+.mem-inline-actions { display: flex; gap: 8px; }
+
+/* Guided 3-step setup progress (Configure tab). */
+.setup-guide { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.setup-step {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12.5px; color: var(--muted);
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px;
+  padding: 5px 12px;
+}
+.setup-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); opacity: 0.5; }
+.setup-step.done { color: var(--fg); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.setup-step.done .setup-dot { background: var(--accent); opacity: 1; }
+.setup-step.done .setup-dot::after { content: "✓"; color: var(--accent-fg); font-size: 8px; display: block; text-align: center; line-height: 9px; }
+
+/* Undo toast. */
+.toast--undo { display: flex; align-items: center; gap: 12px; }
+.toast-undo {
+  background: var(--accent); color: var(--accent-fg); border: none; border-radius: 6px;
+  padding: 5px 12px; font: inherit; font-weight: 600; cursor: pointer;
+}
+.toast-undo:hover { background: var(--accent-hover); }
+
 /* ── Header ────────────────────────────────────────────────────────────── */
 .app-header {
   display: flex;
@@ -1319,6 +1375,13 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--panel);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
 }
 .mem-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .mem-back-btn { display: none; }
@@ -1382,6 +1445,7 @@ body {
   font-family: var(--mono);
 }
 .md-meta-grid .k { color: var(--muted); }
+.md-meta-grid-wrap.collapsed .md-meta-grid { display: none; }
 
 /* Skeleton */
 .skeleton {

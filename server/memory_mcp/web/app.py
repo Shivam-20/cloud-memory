@@ -230,6 +230,7 @@ class StoreMemoryBody(BaseModel):
     tags: Optional[List[str]] = None
     agent: Optional[str] = None
     project: Optional[str] = None
+    memory_id: Optional[str] = None  # explicit id (used by delete-undo)
 
 
 class UpdateMemoryBody(BaseModel):
@@ -932,6 +933,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
             scope=(body.scope or "").strip() or None,
             agent=(body.agent or "").strip() or None,
             project=(body.project or "").strip() or None,
+            memory_id=(body.memory_id or "").strip() or None,
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
