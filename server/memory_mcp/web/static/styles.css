@@ -42,7 +42,7 @@
   --panel: #24292f;
   --panel-2: #2d333b;
   --fg: #e6edf3;
-  --muted: #8b949e;
+  --muted: #9aa4af;
   --accent: #2f81f7;
   --accent-fg: #ffffff;
   --accent-hover: #2a74e0;
@@ -276,6 +276,10 @@ p { margin: 0; }
   color: var(--accent);
   border-bottom-color: var(--accent);
 }
+
+/* Overflow "More" menu — hidden on desktop where all tabs are shown. */
+.tab--more { display: none; }
+.tabs-more-menu { display: none; }
 
 /* ── Content / panels ──────────────────────────────────────────────────── */
 .content {
@@ -1045,6 +1049,7 @@ body {
 /* Cards */
 .card-list { display: flex; flex-direction: column; gap: 10px; }
 .mem-card {
+  position: relative;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1091,6 +1096,46 @@ body {
   margin-top: 8px;
   align-items: center;
 }
+
+.mem-card-right { display: inline-flex; align-items: center; gap: 6px; }
+.mem-card-menu-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.mem-card-menu-btn:hover { color: var(--fg); background: var(--panel-2); }
+.mem-card-menu {
+  position: absolute;
+  right: 8px;
+  top: 34px;
+  z-index: 20;
+  min-width: 150px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+.mem-card-menu[hidden] { display: none; }
+.mem-card-menu button {
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.mem-card-menu button:hover { background: var(--panel-2); }
+.mem-card-menu button.danger { color: var(--danger, #d1242f); }
 .badge {
   display: inline-flex;
   align-items: center;
@@ -1406,6 +1451,39 @@ body {
     border-bottom: none;
     border-top-color: var(--accent);
   }
+  /* Skill + Help live behind the "More" overflow on phones. */
+  .tab[data-tab="skill"],
+  .tab[data-tab="help"] { display: none; }
+  .tab--more { display: inline-flex; }
+  .tabs-more-menu {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--bottom-nav-h, 64px) + 10px);
+    z-index: 60;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    padding: 6px;
+  }
+  .tabs-more-menu[hidden] { display: none; }
+  .tabs-more-menu button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: none;
+    border: none;
+    text-align: left;
+    padding: 11px 12px;
+    border-radius: var(--radius);
+    font: inherit;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .tabs-more-menu button:hover { background: var(--panel-2); }
   .tab-ico { font-size: 16px; }
   .tab-label {
     overflow: hidden;

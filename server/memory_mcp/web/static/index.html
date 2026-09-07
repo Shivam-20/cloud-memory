@@ -81,7 +81,14 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="audit"><span class="tab-ico" aria-hidden="true">🕘</span><span class="tab-label">Audit</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="skill"><span class="tab-ico" aria-hidden="true">✦</span><span class="tab-label">Skill</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-label">Help</span></button>
+    <button class="tab tab--more" id="tabs-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="tabs-more-menu">
+      <span class="tab-ico" aria-hidden="true">⋯</span><span class="tab-label">More</span>
+    </button>
   </nav>
+  <div class="tabs-more-menu" id="tabs-more-menu" role="menu" aria-label="More sections" hidden>
+    <button type="button" role="menuitem" data-tab="skill"><span class="tab-ico" aria-hidden="true">✦</span> Skill</button>
+    <button type="button" role="menuitem" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span> Help</button>
+  </div>
 
   <main class="content" id="main-content">
     <aside class="sidebar" id="dash-sidebar">

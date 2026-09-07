@@ -31,6 +31,7 @@ let auditTotal = 0;
 let auditUser = "";
 let auditAction = "";
 let previewMode = "rendered";  // "rendered" | "raw"
+let storeDirty = false;  // true once the Store/Edit form is edited
 
 // Cap the rendered preview HTML so a huge memory cannot freeze the UI.
 const MAX_PREVIEW_HTML = 50000;
@@ -427,6 +428,14 @@ function activateTab(name) {
         `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
     }
   }
+  // Reflect overflow-menu state (Skill/Help live behind "More" on small screens).
+  const moreBtn = $("#tabs-more");
+  const moreMenu = $("#tabs-more-menu");
+  if (moreBtn) {
+    moreBtn.classList.toggle("tab--active", name === "skill" || name === "help");
+    moreBtn.setAttribute("aria-expanded", "false");
+  }
+  if (moreMenu) moreMenu.hidden = true;
   // Keep the URL in sync (don't re-route when we're already handling a hash).
   if (!isRouting) setRoute(name, null, {}, { replace: false });
 }
@@ -1371,7 +1380,10 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
         ${bulk ? `<input type="checkbox" class="mem-card-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
         <span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
       </span>
-      <span class="muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      <span class="mem-card-right">
+        <span class="muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+        <button type="button" class="mem-card-menu-btn" aria-haspopup="menu" aria-label="Memory actions" title="Actions">⋯</button>
+      </span>
     </div>
     <div class="mem-card-title">${escapeHtml(title)}</div>
     ${snippet ? `<div class="mem-card-snippet">${escapeHtml(snippet)}</div>` : ""}
@@ -1379,6 +1391,13 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
       ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
       ${r.agent ? `<span class="chip chip-idle">${escapeHtml(r.agent)}</span>` : ""}
       ${tags.map((t) => `<span class="chip chip-idle">#${escapeHtml(t)}</span>`).join("")}
+    </div>
+    <div class="mem-card-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
+      <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
+      <button type="button" role="menuitem" data-action="download">Download .md</button>
+      <button type="button" role="menuitem" data-action="edit">Edit</button>
+      <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
     </div>`;
   const check = wrap.querySelector(".mem-card-check");
   if (check) {
@@ -1389,7 +1408,65 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
       updateBulkDeleteBtn();
     });
   }
+  const menuBtn = wrap.querySelector(".mem-card-menu-btn");
+  if (menuBtn) {
+    menuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = wrap.querySelector(".mem-card-menu");
+      const wasHidden = menu && menu.hidden;
+      closeCardMenus();
+      if (menu && wasHidden) menu.hidden = false;
+    });
+  }
+  wrap.querySelectorAll(".mem-card-menu [data-action]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeCardMenus();
+      runCardAction(r, btn.dataset.action);
+    });
+  });
   return wrap;
+}
+
+function closeCardMenus() {
+  $$(".mem-card-menu").forEach((m) => { m.hidden = true; });
+}
+
+async function runCardAction(r, action) {
+  const id = r.id;
+  if (!id) return;
+  if (action === "copy-id") {
+    const ok = await copyText(id);
+    showToast(ok ? "ID copied" : "Copy failed", ok ? "ok" : "err");
+    return;
+  }
+  if (action === "copy-md") {
+    const res = await api(`/api/memories/${encodeURIComponent(id)}`);
+    if (!res.ok) { showToast(res.error || "Load failed", "err"); return; }
+    const content = (res.data.memory || {}).content || "";
+    const ok = await copyText(content);
+    showToast(ok ? "Content copied" : "Copy failed", ok ? "ok" : "err");
+    return;
+  }
+  if (action === "download") {
+    const res = await api(`/api/memories/${encodeURIComponent(id)}/download`);
+    if (!res.ok) { showToast(res.error || "Download failed", "err"); return; }
+    const md = res.data.markdown || "";
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${id}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast("Download started", "ok");
+    return;
+  }
+  if (action === "edit" || action === "delete") {
+    await selectMemory(id);
+    if (action === "edit") onEditMemory();
+    else onDeleteMemory();
+    return;
+  }
 }
 
 function updateBulkDeleteBtn() {
@@ -1784,6 +1861,7 @@ async function onCopyMemContent() {
 function openStoreModal(editDoc) {
   $("#store-error").classList.add("hidden");
   $("#store-form").reset();
+  storeDirty = false;
   if ($("#store-edit-id")) $("#store-edit-id").value = "";
   const typeSel = $("#store-type");
   const scopeSel = $("#store-scope");
@@ -1811,8 +1889,10 @@ function openStoreModal(editDoc) {
 }
 
 function closeStoreModal() {
+  if (storeDirty && !confirm("Discard unsaved changes?")) return;
   $("#store-modal").classList.add("hidden");
   if ($("#store-edit-id")) $("#store-edit-id").value = "";
+  storeDirty = false;
 }
 
 function updateStorePreview() {
@@ -1856,6 +1936,7 @@ async function onStoreSubmit(e) {
     mapStoreError(error);
     return;
   }
+  storeDirty = false;
   closeStoreModal();
   setMemStatus(editId ? `Updated ${editId}.` : `Stored memory ${(data.memory || {}).id || ""}.`, "ok");
   showToast(editId ? "Memory updated" : "Memory stored", "ok");
@@ -2122,7 +2203,37 @@ async function boot() {
 
   // Store modal.
   $("#store-form").addEventListener("submit", onStoreSubmit);
+  $("#store-form").addEventListener("input", () => { storeDirty = true; });
   $$("[data-close-modal]").forEach((el) => el.addEventListener("click", closeStoreModal));
+  // Close any open overflow menus when clicking elsewhere.
+  document.addEventListener("click", (e) => {
+    if (e.target && e.target.closest && e.target.closest(".mem-card-menu-btn")) return;
+    closeCardMenus();
+    const moreMenu = $("#tabs-more-menu");
+    if (moreMenu && !moreMenu.hidden && e.target && e.target.closest && !e.target.closest("#tabs-more, #tabs-more-menu")) {
+      moreMenu.hidden = true;
+      const moreBtn = $("#tabs-more");
+      if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  // Tab overflow "More" menu (Skill + Help on small screens).
+  const tabsMore = $("#tabs-more");
+  const tabsMoreMenu = $("#tabs-more-menu");
+  if (tabsMore && tabsMoreMenu) {
+    tabsMore.addEventListener("click", (e) => {
+      e.stopPropagation();
+      tabsMoreMenu.hidden = !tabsMoreMenu.hidden;
+      tabsMore.setAttribute("aria-expanded", tabsMoreMenu.hidden ? "false" : "true");
+    });
+    tabsMoreMenu.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tabsMoreMenu.hidden = true;
+        tabsMore.setAttribute("aria-expanded", "false");
+        activateTab(btn.dataset.tab);
+      });
+    });
+  }
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
