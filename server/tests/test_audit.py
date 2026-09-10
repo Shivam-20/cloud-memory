@@ -65,6 +65,17 @@ def test_record_and_list(astore) -> None:
     assert row["resource_id"] == "mem1"
     assert row["details"]["type"] == "note"
     assert row["ts"]
+    # UTC with Z so browsers don't treat naive ISO as local time.
+    assert row["ts"].endswith("Z") or row["ts"].endswith("+00:00")
+
+
+def test_ts_iso_treats_naive_as_utc() -> None:
+    naive = datetime(2026, 8, 16, 12, 0, 0)
+    out = audit_mod._ts_iso(naive)
+    assert out == "2026-08-16T12:00:00Z"
+    aware = datetime(2026, 8, 16, 12, 0, 0, tzinfo=timezone.utc)
+    assert audit_mod._ts_iso(aware) == "2026-08-16T12:00:00Z"
+    assert audit_mod._ts_iso(None) is None
 
 
 def test_list_filter_by_actor(astore) -> None:

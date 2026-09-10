@@ -5,7 +5,23 @@ The server is a local **stdio** process: `python -m memory_mcp.server`
 tool you use. Credentials are read from `~/.config/memory/creds.db` (SQLite)
 or env vars at startup — you do **not** put secrets in the MCP config.
 
-The bundled `restore.sh --global-only` can auto-register for several tools;
+## Easy path: `memory mcp`
+
+Register with every detected LLM tool in one command:
+
+```bash
+memory mcp install       # write the server entry into each detected tool's config
+memory mcp status        # show which tools are detected / registered
+memory mcp uninstall     # remove it everywhere
+memory mcp list-tools    # show known tools + their config paths
+memory mcp install --dry-run   # preview without writing
+```
+
+Detected tools: Claude Code, OpenAI Codex, Cursor, Continue, Cline, Roo,
+Kilocode, and ZCode. Claude/Codex are registered via their own `mcp add`
+CLI when installed; the rest are written directly into their config files.
+
+The bundled `restore.sh --global-only` also auto-registers Claude + Codex;
 the manual snippets below cover the rest.
 
 > Convention: name the server **`memory`** so its tools appear as

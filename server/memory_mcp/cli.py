@@ -27,6 +27,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .config import Config, ConfigError, config_path
+from . import mcp_install
 from .setup_wizard import run_setup, show_config
 from .store import MemoryStore, NotFound, StoreError
 
@@ -38,8 +39,71 @@ app = typer.Typer(
 )
 config_app = typer.Typer(help="Inspect resolved configuration.")
 app.add_typer(config_app, name="config")
+mcp_app = typer.Typer(help="Register the memory MCP server with installed LLM tools.")
+app.add_typer(mcp_app, name="mcp")
 
 console = Console()
+
+
+# ── mcp install / uninstall / status ────────────────────────────────────
+@mcp_app.command("install")
+def mcp_install_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would happen, write nothing."),
+) -> None:
+    """Register the memory MCP server with every detected LLM tool."""
+    installed = mcp_install.install_all(dry_run=dry_run)
+    if dry_run:
+        console.print("[yellow]Dry run — nothing written.[/yellow]")
+    if installed:
+        console.print(f"[green]Installed for:[/green] {', '.join(installed)}")
+    else:
+        console.print("[dim]No new registrations (tools already have it, or none detected).[/dim]")
+
+
+@mcp_app.command("uninstall")
+def mcp_uninstall_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would happen, write nothing."),
+) -> None:
+    """Remove the memory MCP server from every detected LLM tool."""
+    removed = mcp_install.uninstall_all(dry_run=dry_run)
+    if dry_run:
+        console.print("[yellow]Dry run — nothing written.[/yellow]")
+    if removed:
+        console.print(f"[green]Removed from:[/green] {', '.join(removed)}")
+    else:
+        console.print("[dim]No registrations found.[/dim]")
+
+
+@mcp_app.command("status")
+def mcp_status_cmd() -> None:
+    """Show which detected tools have the memory MCP server registered."""
+    rows = mcp_install.status_all()
+    table = Table(title="memory MCP registration")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Detected", justify="center")
+    table.add_column("Registered", justify="center")
+    table.add_column("Config")
+    for r in rows:
+        table.add_row(
+            r["label"],
+            "✓" if r["detected"] else "–",
+            "✓" if r["registered"] else "·",
+            r["config"],
+        )
+    console.print(table)
+    console.print("[dim]Run `memory mcp install` to register.[/dim]")
+
+
+@mcp_app.command("list-tools")
+def mcp_list_tools() -> None:
+    """List all known LLM tools and their config paths."""
+    table = Table(title="Known MCP tools")
+    table.add_column("id")
+    table.add_column("label")
+    table.add_column("config")
+    for t in mcp_install.build_tools():
+        table.add_row(t["id"], t["label"], t["config_hint"])
+    console.print(table)
 
 
 # ── setup ───────────────────────────────────────────────────────────────
@@ -62,6 +126,11 @@ def setup(
         "--web",
         help="Open the modern web UI (localhost) in your default browser.",
     ),
+    mcp: bool = typer.Option(
+        True,
+        "--mcp/--no-mcp",
+        help="Register the memory MCP server with detected LLM tools after saving.",
+    ),
 ) -> None:
     """Interactive credential wizard. Tests both connections, then saves."""
     if web:
@@ -73,7 +142,9 @@ def setup(
 
         raise typer.Exit(code=gui_main())
     raise typer.Exit(
-        code=run_setup(check_only=check, non_interactive=non_interactive, force=force)
+        code=run_setup(
+            check_only=check, non_interactive=non_interactive, force=force, mcp=mcp
+        )
     )
 
 

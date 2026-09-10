@@ -57,6 +57,9 @@ memory = "memory_mcp.cli:main"
 [tool.setuptools]
 packages = ["memory_mcp"]
 
+[tool.setuptools.package-data]
+memory_mcp = ["web/static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q"

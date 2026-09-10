@@ -162,6 +162,37 @@ tokens** for LLMs instead of sharing the admin password. See
   trusted reverse proxy so `X-Forwarded-For` is honoured.
 - Revoke immediately if a token leaks; prefer expiry for LLM keys.
 
+## Hosted web UI hardening
+
+When exposing the web UI (`memory ui --host 0.0.0.0`) or via a reverse proxy:
+
+- **Public bind requires auth.** `python -m memory_mcp.web.run --host 0.0.0.0`
+  refuses to start unless `MEMORY_ADMIN_PASSWORD` is set (see
+  `web/run.py::assert_bind_allowed`). A raw `uvicorn` invocation bypasses that
+  guard, so always set the password anyway.
+- **Bind policy:** bind `127.0.0.1` for local-only use. Bind a public interface
+  only behind a firewall + reverse proxy that terminates TLS.
+- **Reverse proxy:** set `MEMORY_TRUST_PROXY=1` **only** behind a proxy you
+  control. `X-Forwarded-Host` / `X-Forwarded-Proto` are honoured only when it
+  is set, so a spoofed header cannot redirect generated links to an attacker's
+  origin. `MEMORY_PUBLIC_BASE_URL` overrides both.
+- **Docs / OpenAPI:** by default `/docs`, `/redoc`, and `/openapi.json` require
+  auth when `MEMORY_ADMIN_PASSWORD` is set. Set `MEMORY_PUBLIC_DOCS=1` to serve
+  them to unauthenticated users (API-first public docs).
+- **Session secret:** sessions are HMAC-signed; the signing key is derived from
+  `MEMORY_ADMIN_PASSWORD`. Use a long, random password (32+ chars) and keep it
+  secret — it is the pepper for the session cookie. Rotate it by changing the
+  password.
+- **Login rate limiting:** failed logins are tracked per IP (5 failures in 15
+  minutes → HTTP 429). This is in-memory and resets on restart.
+- **Search regex fallback:** backends without `$text` (e.g. mongomock) fall
+  back to a case-insensitive regex scan. The query is `re.escape`d and capped
+  at 200 chars so a hostile query cannot inject a catastrophic regex.
+- **Memory ids:** explicit ids must match `^[A-Za-z0-9_-]{1,64}$` and be
+  unique; duplicates and malformed ids are rejected with a `StoreError`.
+- **Config read auditing:** reading `/api/config/raw` writes an audit event
+  (`config.raw_read`) so secret-bearing form prefills are traceable.
+
 ## Threat model summary
 
 - **Credential theft from disk:** mitigated by 0600 perms; raise by using an

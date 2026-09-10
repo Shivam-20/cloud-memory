@@ -27,6 +27,15 @@ def client(tmp_path, monkeypatch):
     return TestClient(app_mod.app)
 
 
+@pytest.fixture(autouse=True)
+def _reset_login_rate_limits():
+    """Reset the in-memory login rate limiter after every test."""
+    from memory_mcp.web import auth as _auth
+
+    yield
+    _auth.reset_login_limiter_for_tests()
+
+
 # ── Static / health / schema ──────────────────────────────────────────────
 def test_health(client) -> None:
     r = client.get("/api/health")
@@ -54,10 +63,20 @@ def test_schema_lists_all_fields(client) -> None:
 
 
 def test_static_assets_served(client) -> None:
-    for path in ("styles.css", "app.js"):
+    for path in ("styles.css", "redesign.css", "app.js", "sample-design.css", "sample-design.html"):
         r = client.get(f"/static/{path}")
         assert r.status_code == 200
         assert len(r.text) > 0
+
+
+def test_sample_redirects_to_static_mock(client) -> None:
+    r = client.get("/sample", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/static/sample-design.html"
+    page = client.get("/static/sample-design.html")
+    assert page.status_code == 200
+    assert 'href="styles.css"' in page.text
+    assert 'href="sample-design.css"' in page.text
 
 
 # ── Config endpoints ──────────────────────────────────────────────────────
@@ -224,10 +243,16 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
-    assert "remote-memory" in data["prompt"] or "memory" in data["prompt"].lower()
-    assert "Authorization" in data["prompt"]
-    assert "PATCH" in data["prompt"]
-    assert "Update memory" in data["prompt"]
+    prompt = data["prompt"]
+    assert "remote-memory" in prompt or "memory" in prompt.lower()
+    assert "Authorization" in prompt
+    assert "PATCH" in prompt
+    assert "ALWAYS-ON" in prompt
+    assert "preference" in prompt.lower()
+    assert "End-of-task" in prompt or "end of every substantial task" in prompt.lower()
+    assert "sync-remote-skill" in prompt
+    assert "skills-sync" in prompt
+    assert prompt.lstrip().startswith("---")
     assert data["base_url"]
 
     r2 = client.get("/api/skill-prompt?format=text")
@@ -235,6 +260,8 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert "text/markdown" in r2.headers.get("content-type", "")
     assert "GET" in r2.text and "/api/memories" in r2.text
     assert "PATCH" in r2.text
+    assert "ALWAYS-ON" in r2.text
+    assert "End-of-task" in r2.text
 
 
 def test_api_guide_includes_patch_update(client) -> None:
@@ -245,6 +272,27 @@ def test_api_guide_includes_patch_update(client) -> None:
     assert ("PATCH", "/api/memories/{memory_id}") in methods
     write_scope = next(s for s in guide["auth"]["scopes"] if s["scope"] == "memory:write")
     assert any("PATCH" in a for a in write_scope["allows"])
+
+
+def test_api_guide_includes_mcp_and_llm_quickstart(client) -> None:
+    r = client.get("/api/guide")
+    guide = r.json()["guide"]
+    assert "mcp" in guide
+    assert guide["mcp"]["install"]["auto_all_tools"] == "memory mcp install"
+    assert any(t["name"] == "memory_store" for t in guide["mcp"]["tools"])
+    assert "llm_quickstart" in guide
+    assert "path_a_mcp" in guide["llm_quickstart"]
+    assert "path_b_http" in guide["llm_quickstart"]
+    assert "rows[]" in " ".join(guide["llm_quickstart"]["llm_rules"])
+
+
+def test_skill_prompt_includes_mcp_setup(client) -> None:
+    prompt = client.get("/api/skill-prompt").json()["prompt"]
+    assert "memory mcp install" in prompt
+    assert "memory_store" in prompt
+    assert "memory_search" in prompt
+    assert "START HERE" in prompt
+    assert "Path B" in prompt or "Local MCP" in prompt
 
 
 def test_openapi_and_docs_available(client) -> None:
@@ -397,6 +445,22 @@ def test_store_memory_requires_content(web_with_store) -> None:
     assert "content" in data["error"].lower()
 
 
+def test_store_memory_with_explicit_id_roundtrips(web_with_store) -> None:
+    """An explicit memory_id stores, and can be re-stored after delete (undo)."""
+    client, _ = web_with_store
+    body = {"content": "undo me", "title": "t", "type": "note", "memory_id": "undo_1"}
+    r = client.post("/api/memories", json=body)
+    assert r.json()["ok"] is True
+    assert r.json()["memory"]["id"] == "undo_1"
+
+    # Delete, then restore with the same id (delete-undo path).
+    assert client.delete("/api/memories/undo_1").json()["ok"] is True
+    r2 = client.post("/api/memories", json=body)
+    assert r2.json()["ok"] is True
+    assert r2.json()["memory"]["id"] == "undo_1"
+    assert "undo me" in client.get("/api/memories/undo_1").json()["memory"]["content"]
+
+
 def test_stats_endpoint(web_with_store) -> None:
     client, store = web_with_store
     store.store(content="note one.", title="n1", type="note", scope="global")
@@ -485,6 +549,92 @@ def test_login_flow(tmp_path, monkeypatch) -> None:
     # Logout clears the session.
     c.post("/api/logout")
     assert c.get("/api/config").status_code == 401
+
+
+def test_login_wrong_password_is_401(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    c = TestClient(app_mod.app)
+    r = c.post("/api/login", json={"username": "admin", "password": "wrong"})
+    assert r.status_code == 401
+    assert r.json()["ok"] is False
+
+
+def test_login_rate_limited_after_repeated_failures(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    c = TestClient(app_mod.app)
+    # Five failures allowed; the sixth is rate-limited (429).
+    for _ in range(5):
+        assert c.post("/api/login", json={"username": "admin", "password": "bad"}).status_code == 401
+    assert c.post("/api/login", json={"username": "admin", "password": "bad"}).status_code == 429
+    # Even a correct password is refused while rate-limited.
+    assert c.post("/api/login", json={"username": "admin", "password": "secret-pw"}).status_code == 429
+
+
+def test_login_overlay_visible_in_index_html() -> None:
+    """The committed login screen must not start hidden (first paint is the gate)."""
+    from memory_mcp.web.app import STATIC_DIR
+
+    html = (STATIC_DIR / "index.html").read_text()
+    assert '<div class="login" id="login-screen"' in html
+    assert "id=\"login-screen\" hidden" not in html
+    assert 'class="login hidden"' not in html
+
+
+def test_tokens_error_row_escaped_in_app_js() -> None:
+    """The Tokens table error path must escape the error string (XSS)."""
+    from memory_mcp.web.app import STATIC_DIR
+
+    js = (STATIC_DIR / "app.js").read_text()
+    assert '✗ ${escapeHtml(error || "Failed to load")}' in js
+    # Hash routing helpers are present for the Memories-as-main-app pattern.
+    assert "function routeFromHash" in js
+    assert "function parseHash" in js
+    assert "credentials: \"same-origin\"" in js
+
+
+def test_left_menu_and_customization_present() -> None:
+    """The left sidebar menu + customization settings exist in the bundle."""
+    from memory_mcp.web.app import STATIC_DIR
+
+    html = (STATIC_DIR / "index.html").read_text()
+    js = (STATIC_DIR / "app.js").read_text()
+    assert 'id="app-menu"' in html
+    assert 'id="app-menu-nav"' in html
+    assert 'id="menu-settings-modal"' in html
+    for fn in ("renderMenu", "renderMenuSettings", "getMenuHidden", "saveMenuHidden", "updateMenuActive", "getMenuMode", "saveMenuMode", "applyMenuMode"):
+        assert fn in js
+
+
+def test_docs_gated_when_auth_enabled(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    c = TestClient(app_mod.app)
+    assert c.get("/docs").status_code == 401
+    assert c.get("/openapi.json").status_code == 401
+    # Public docs opt-out keeps them open.
+    monkeypatch.setenv("MEMORY_PUBLIC_DOCS", "1")
+    assert c.get("/docs").status_code == 200
+
+
+def test_request_base_url_ignores_x_forwarded_without_trust_proxy(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    monkeypatch.setenv("MEMORY_ADMIN_USERNAME", "admin")
+    monkeypatch.delenv("MEMORY_PUBLIC_BASE_URL", raising=False)
+    c = TestClient(app_mod.app)
+    c.post("/api/login", json={"username": "admin", "password": "secret-pw"})
+    # Spoofed X-Forwarded-* must be ignored without MEMORY_TRUST_PROXY=1.
+    r = c.get(
+        "/api/guide",
+        headers={"x-forwarded-host": "evil.example", "x-forwarded-proto": "http"},
+    )
+    base = r.json()["guide"]["base_url"] if "guide" in r.json() else r.json().get("base_url", "")
+    assert "evil.example" not in base
+    assert "testserver" in base or "localhost" in base or "127.0.0.1" in base
 
 
 def test_patch_and_bulk_delete(web_with_store) -> None:

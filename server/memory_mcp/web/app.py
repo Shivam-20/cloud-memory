@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -108,7 +108,13 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 def _request_base_url(request: Request) -> str:
-    """Public base URL. X-Forwarded-* is honoured only when MEMORY_TRUST_PROXY=1."""
+    """Public base URL for this request.
+
+    Prefers ``MEMORY_PUBLIC_BASE_URL`` when set. Otherwise honours
+    ``X-Forwarded-*`` headers only when ``MEMORY_TRUST_PROXY=1``; without a
+    trusted proxy the request's own scheme/host are used (so a spoofed
+    ``X-Forwarded-Host`` cannot redirect links to an attacker's origin).
+    """
     forced = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if forced:
         return forced
@@ -163,6 +169,11 @@ app.openapi = custom_openapi  # type: ignore[method-assign]
 # Middleware guards /api/* when MEMORY_ADMIN_PASSWORD is set.
 # Accepts admin session cookie OR Bearer API token (scoped). Config / token
 # admin routes require cookie only. SPA + static stay public.
+# Swagger / OpenAPI are gated by the same auth as /api when auth is on,
+# unless MEMORY_PUBLIC_DOCS=1 (useful for an API-first public docs site).
+DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
@@ -172,9 +183,9 @@ async def auth_middleware(request: Request, call_next):
         or path.startswith("/redoc")
     )
     if docs_path and auth.is_enabled() and not auth.public_docs_enabled():
-        identity, err = auth.resolve_identity(request)
-        if err or not identity:
-            return JSONResponse(status_code=401, content=_err("Unauthorized"))
+        identity, err, status = auth.authorize_request(request)
+        if err:
+            return JSONResponse(status_code=status, content=_err(err))
         request.state.auth = identity
     if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
         identity, err, status = auth.authorize_request(request)
@@ -224,6 +235,7 @@ class StoreMemoryBody(BaseModel):
     tags: Optional[List[str]] = None
     agent: Optional[str] = None
     project: Optional[str] = None
+    memory_id: Optional[str] = None  # explicit id (used by delete-undo)
 
 
 class UpdateMemoryBody(BaseModel):
@@ -332,10 +344,15 @@ def skill_prompt(
 # ── Auth ──────────────────────────────────────────────────────────────────
 @app.post("/api/login")
 def login(body: LoginBody, request: Request, response: Response) -> Any:
-    """Verify admin credentials and set the session cookie."""
+    """Verify admin credentials and set the session cookie.
+
+    Bad credentials return **401**; repeated failures from the same IP return
+    **429** once the per-IP threshold is exceeded. Successful login returns
+    200 with the session cookie set.
+    """
     if not auth.is_enabled():
         return _ok(message="Auth is not enabled.")
-    ip = client_ip_from_request(request)
+    ip = client_ip_from_request(request) or "unknown"
     if auth.login_rate_limited(ip):
         return JSONResponse(
             status_code=429,
@@ -439,7 +456,7 @@ def get_raw_config(request: Request) -> Dict[str, Any]:
     Served on a separate endpoint from the masked view so the form can
     prefill real secrets while the read-only Config tab stays masked.
     """
-    _record_audit(request, action="config.raw_read")
+    _record_audit(request, action="config.raw_read", details={"endpoint": "/api/config/raw"})
     try:
         cfg = Config.load(allow_partial=True)
     except ConfigError as exc:
@@ -609,6 +626,63 @@ def revoke_token(token_id: str, request: Request) -> Dict[str, Any]:
         details={"name": rec.name},
     )
     return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/pause")
+def pause_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Pause a token (same as revoke — requests are rejected until resumed)."""
+    rec = TokenStore().revoke(token_id)
+    if not rec:
+        return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.pause",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/resume")
+def resume_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Resume a paused token."""
+    try:
+        rec = TokenStore().update(token_id, unrevoke=True)
+    except ValueError as exc:
+        return _err(str(exc))
+    if not rec:
+        return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.resume",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/rotate")
+def rotate_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Rotate a token secret. Plaintext is returned once; old bearer strings stop working."""
+    rotated = TokenStore().rotate(token_id)
+    if not rotated:
+        return _err("Token not found")
+    rec, plaintext = rotated
+    data = rec.to_public_dict()
+    data["token"] = plaintext
+    _record_audit(
+        request,
+        action="token.rotate",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(
+        token=data,
+        warning="Copy the new token now — it will not be shown again.",
+    )
 
 
 @app.delete("/api/tokens/{token_id}")
@@ -921,6 +995,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
             scope=(body.scope or "").strip() or None,
             agent=(body.agent or "").strip() or None,
             project=(body.project or "").strip() or None,
+            memory_id=(body.memory_id or "").strip() or None,
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
@@ -1156,10 +1231,22 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
         zf.writestr("remote-memory/.env.example", env_example)
         zf.writestr(
             "remote-memory/README.txt",
-            "1. Copy SKILL.md into your tool's skills directory.\n"
-            "2. Create an API token in the memory admin UI (Tokens tab).\n"
-            "3. Set MEMORY_API_TOKEN from .env.example.\n"
-            f"4. OpenAPI: {base}/openapi.json  Guide: {base}/api/guide\n",
+            "remote-memory skill pack\n"
+            "======================\n\n"
+            "HTTP API path (hosted server):\n"
+            "  1. Copy remote-memory/SKILL.md into your tool's skills directory.\n"
+            "  2. Admin UI → API Tokens → Create token (memory:read + memory:write).\n"
+            "  3. Copy .env.example → .env and set MEMORY_API_TOKEN (shown once).\n"
+            "  4. Test: curl -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
+            f"{base}/api/memories?limit=3\n\n"
+            "Local MCP path (same machine as agent):\n"
+            "  1. pip install -e <memory-repo>/server\n"
+            "  2. memory setup  (MongoDB Atlas + Cloudflare R2)\n"
+            "  3. memory mcp install  (Cursor, Claude Code, Codex, …)\n"
+            "  4. Verify: call memory_stats() from your agent\n\n"
+            f"Guide (JSON): {base}/api/guide\n"
+            f"Skill prompt: {base}/api/skill-prompt\n"
+            f"OpenAPI: {base}/openapi.json\n",
         )
     buf.seek(0)
     return StreamingResponse(
@@ -1186,7 +1273,16 @@ def derive(body: Dict[str, Any]) -> Dict[str, Any]:
 # ── SPA root ──────────────────────────────────────────────────────────────
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(
+        str(STATIC_DIR / "index.html"),
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/sample")
+def sample_design() -> RedirectResponse:
+    """Redirect to the static mockup so relative CSS/JS paths resolve under /static/."""
+    return RedirectResponse(url="/static/sample-design.html", status_code=302)
 
 
 @app.exception_handler(404)

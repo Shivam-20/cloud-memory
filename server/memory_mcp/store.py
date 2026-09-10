@@ -41,6 +41,13 @@ from .r2 import R2Client, R2Error
 
 log = logging.getLogger(__name__)
 
+# Fail fast on unreachable MongoDB (matches audit store; avoids 30s default hang).
+MONGO_TIMEOUT_MS = 3000
+MONGO_CLIENT_KWARGS = {
+    "serverSelectionTimeoutMS": MONGO_TIMEOUT_MS,
+    "connectTimeoutMS": MONGO_TIMEOUT_MS,
+}
+
 
 class StoreError(Exception):
     """Raised for store-level failures (DB unreachable, etc.)."""
@@ -73,6 +80,7 @@ def _validate_id(memory_id: str) -> str:
 
 
 def _safe_regex(query: str) -> Optional[Dict[str, Any]]:
+    """Build a case-insensitive regex filter safe against regex metachars."""
     q = (query or "").strip()
     if not q:
         return None
@@ -118,7 +126,7 @@ def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
     host = _mongo_host(cfg.mongodb_uri)
     d = MongoDiagnosis("error", uri_host=host)
     try:
-        client = MongoClient(cfg.mongodb_uri, serverSelectionTimeoutMS=8000)
+        client = MongoClient(cfg.mongodb_uri, **MONGO_CLIENT_KWARGS)
         client.admin.command("ping")
         d.status = "ok"
         d.hint = ""
@@ -150,7 +158,7 @@ def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
     except pymongo.errors.ServerSelectionTimeoutError as exc:
         d.status = "network"
         d.hint = (
-            f"Could not reach MongoDB within 8s: {exc}\n"
+            f"Could not reach MongoDB within {MONGO_TIMEOUT_MS // 1000}s: {exc}\n"
             "Most common causes:\n"
             "  • Your IP is not in the Atlas allowlist. Atlas → Network Access → add your current IP "
             "(or 0.0.0.0/0 for testing).\n"
@@ -187,7 +195,9 @@ class MemoryStore:
         # R2 client (lazy boto3 session).
         self._r2 = R2Client(cfg)
         # Mongo — allow injecting a mock client for tests.
-        self._client = mongo_client or MongoClient(cfg.mongodb_uri)
+        self._client = mongo_client or MongoClient(
+            cfg.mongodb_uri, **MONGO_CLIENT_KWARGS
+        )
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
         self._indexes_ready = False
@@ -222,6 +232,16 @@ class MemoryStore:
         )
         self._indexes_ready = True
 
+    def _validate_id(self, memory_id: str) -> str:
+        """Reject ids that are malformed or already present."""
+        if not _ID_RE.match(memory_id or ""):
+            raise StoreError(
+                f"invalid memory id: {memory_id!r} (use 1-64 letters, digits, '_' or '-')"
+            )
+        if self._coll.find_one({"_id": memory_id}):
+            raise StoreError(f"memory already exists: {memory_id}")
+        return memory_id
+
     # ── Store ────────────────────────────────────────────────────────
     def store(
         self,
@@ -252,7 +272,7 @@ class MemoryStore:
         if not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
 
-        if memory_id:
+        if memory_id is not None:
             mid = _validate_id(memory_id)
             if self._coll.find_one({"_id": mid}):
                 raise StoreError(f"memory_id already exists: {mid}")
@@ -371,7 +391,7 @@ class MemoryStore:
             _collect(cursor.limit(limit_n))
         except (OperationFailure, TypeError):
             # Backend doesn't support $text / textScore (e.g. mongomock).
-            # Fall back to a case-insensitive regex scan over content+title.
+            # Fall back to a case-insensitive, escaped regex scan.
             results.clear()
             regex = _safe_regex(q)
             fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
@@ -472,6 +492,11 @@ class MemoryStore:
         doc = self._require(memory_id)
         now = _now()
 
+        if type is not None and not schema.is_valid_type(type):
+            raise StoreError(f"invalid type: {type}")
+        if scope is not None and not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope}")
+
         new_content = content.strip() if content is not None else doc.get("content", "")
         if not new_content:
             raise StoreError("content cannot be empty")
@@ -501,7 +526,7 @@ class MemoryStore:
         }
         md = schema.render_markdown(meta, new_content)
 
-        # Snapshot previous R2 body so we can restore if Mongo $set fails.
+        # Snapshot the previous R2 body so we can restore if Mongo $set fails.
         prev_md: Optional[str] = None
         try:
             prev_md = self._r2.get_md(doc["r2_key"])

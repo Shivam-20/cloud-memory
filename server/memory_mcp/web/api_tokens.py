@@ -357,6 +357,29 @@ class TokenStore:
         rec.revoked_at = ts
         return rec
 
+    def rotate(self, token_id: str) -> Optional[tuple[TokenRecord, str]]:
+        """Issue a new secret for an existing token. Returns (record, plaintext once)."""
+        rec = self.get(token_id)
+        if not rec:
+            return None
+        secret = _new_secret()
+        plaintext = f"{TOKEN_PREFIX}{token_id}_{secret}"
+        thash = _hash_secret(plaintext)
+        prefix = plaintext[:16] + "…"
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                UPDATE api_tokens SET
+                  token_hash = ?, token_prefix = ?, revoked_at = NULL
+                WHERE id = ?
+                """,
+                (thash, prefix, token_id),
+            )
+        rec.token_hash = thash
+        rec.token_prefix = prefix
+        rec.revoked_at = None
+        return rec, plaintext
+
     def delete(self, token_id: str) -> bool:
         with closing(self._connect()) as conn, conn:
             cur = conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
