@@ -623,6 +623,63 @@ def revoke_token(token_id: str, request: Request) -> Dict[str, Any]:
     return _ok(token=rec.to_public_dict())
 
 
+@app.post("/api/tokens/{token_id}/pause")
+def pause_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Pause a token (same as revoke — requests are rejected until resumed)."""
+    rec = TokenStore().revoke(token_id)
+    if not rec:
+        return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.pause",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/resume")
+def resume_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Resume a paused token."""
+    try:
+        rec = TokenStore().update(token_id, unrevoke=True)
+    except ValueError as exc:
+        return _err(str(exc))
+    if not rec:
+        return _err("Token not found")
+    _record_audit(
+        request,
+        action="token.resume",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(token=rec.to_public_dict())
+
+
+@app.post("/api/tokens/{token_id}/rotate")
+def rotate_token(token_id: str, request: Request) -> Dict[str, Any]:
+    """Rotate a token secret. Plaintext is returned once; old bearer strings stop working."""
+    rotated = TokenStore().rotate(token_id)
+    if not rotated:
+        return _err("Token not found")
+    rec, plaintext = rotated
+    data = rec.to_public_dict()
+    data["token"] = plaintext
+    _record_audit(
+        request,
+        action="token.rotate",
+        resource_type="token",
+        resource_id=token_id,
+        details={"name": rec.name},
+    )
+    return _ok(
+        token=data,
+        warning="Copy the new token now — it will not be shown again.",
+    )
+
+
 @app.delete("/api/tokens/{token_id}")
 def delete_token(token_id: str, request: Request) -> Dict[str, Any]:
     rec = TokenStore().get(token_id)

@@ -826,17 +826,87 @@ function parseIpList(text) {
     .filter(Boolean);
 }
 
+const TOKEN_SECRET_CACHE_KEY = "memory.tokenSecrets";
+
+function readTokenSecretCache() {
+  try {
+    const raw = localStorage.getItem(TOKEN_SECRET_CACHE_KEY);
+    if (raw) return JSON.parse(raw);
+    const legacy = sessionStorage.getItem(TOKEN_SECRET_CACHE_KEY);
+    if (legacy) {
+      localStorage.setItem(TOKEN_SECRET_CACHE_KEY, legacy);
+      sessionStorage.removeItem(TOKEN_SECRET_CACHE_KEY);
+      return JSON.parse(legacy);
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTokenSecretCache(map) {
+  try {
+    localStorage.setItem(TOKEN_SECRET_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+function cacheTokenSecret(id, plaintext) {
+  if (!id || !plaintext) return;
+  const map = readTokenSecretCache();
+  map[id] = plaintext;
+  writeTokenSecretCache(map);
+}
+
+function getCachedTokenSecret(id) {
+  if (!id) return "";
+  return readTokenSecretCache()[id] || "";
+}
+
+function removeCachedTokenSecret(id) {
+  if (!id) return;
+  const map = readTokenSecretCache();
+  if (!map[id]) return;
+  delete map[id];
+  writeTokenSecretCache(map);
+}
+
+function tokenStatusLabel(status) {
+  return status === "revoked" ? "paused" : status;
+}
+
 function tokenActionButtons(t, container) {
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn btn--ghost btn--xs";
+  copy.textContent = "Copy";
+  copy.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onCopyToken(t);
+  });
+  container.appendChild(copy);
+
   if (t.status === "active") {
-    const rev = document.createElement("button");
-    rev.type = "button";
-    rev.className = "btn btn--ghost btn--xs";
-    rev.textContent = "Revoke";
-    rev.addEventListener("click", (e) => {
+    const pause = document.createElement("button");
+    pause.type = "button";
+    pause.className = "btn btn--ghost btn--xs";
+    pause.textContent = "Pause";
+    pause.addEventListener("click", (e) => {
       e.stopPropagation();
-      onRevokeToken(t.id, t.name);
+      onPauseToken(t.id, t.name);
     });
-    container.appendChild(rev);
+    container.appendChild(pause);
+  } else if (t.status === "revoked") {
+    const resume = document.createElement("button");
+    resume.type = "button";
+    resume.className = "btn btn--ghost btn--xs";
+    resume.textContent = "Resume";
+    resume.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onResumeToken(t.id, t.name);
+    });
+    container.appendChild(resume);
   }
   const del = document.createElement("button");
   del.type = "button";
@@ -888,7 +958,14 @@ async function loadTokens() {
     const scopesTable = (t.scopes || []).map((s) => `<span class="chip chip-idle">${escapeHtml(s)}</span>`).join(" ");
     const scopesCard = (t.scopes || []).map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ");
     const statusClass =
-      t.status === "active" ? "chip-ok" : t.status === "expired" ? "chip-warn" : "chip-fail";
+      t.status === "active"
+        ? "chip-ok"
+        : t.status === "expired"
+          ? "chip-warn"
+          : t.status === "revoked"
+            ? "chip-idle"
+            : "chip-fail";
+    const statusLabel = tokenStatusLabel(t.status);
 
     if (tbody) {
       const tr = document.createElement("tr");
@@ -898,7 +975,7 @@ async function loadTokens() {
         <td class="tok-scopes">${scopesTable}</td>
         <td>${t.expires_at ? fmtTs(t.expires_at) : "never"}</td>
         <td class="small">${escapeHtml(last)}</td>
-        <td><span class="chip ${statusClass}">${escapeHtml(t.status)}</span></td>
+        <td><span class="chip ${statusClass}">${escapeHtml(statusLabel)}</span></td>
         <td class="tok-actions"></td>`;
       tokenActionButtons(t, tr.querySelector(".tok-actions"));
       tbody.appendChild(tr);
@@ -909,7 +986,10 @@ async function loadTokens() {
       card.className = "tokv-row" + (t.status !== "active" ? " tokv-row--expired" : "");
       card.innerHTML = `
         <div class="tokv-row-main">
-          <span class="tokv-row-name">${escapeHtml(t.name)}</span>
+          <div class="tokv-row-head">
+            <span class="tokv-row-name">${escapeHtml(t.name)}</span>
+            <span class="chip ${statusClass} tokv-row-status">${escapeHtml(statusLabel)}</span>
+          </div>
           <span class="tokv-row-prefix muted small"><code>${escapeHtml(t.token_prefix || "")}</code></span>
         </div>
         <div class="tokv-scopes tok-scopes">${scopesCard}</div>
@@ -951,16 +1031,20 @@ async function onCreateToken(e) {
   showToast("Token created — copy the secret now", "ok");
   $("#tok-name").value = "";
   $("#tok-ips").value = "";
-  showTokenSecret(data.token.token);
+  cacheTokenSecret(data.token.id, data.token.token);
+  showTokenSecret(data.token.token, data.token.id);
   loadTokens();
 }
 
-function showTokenSecret(plaintext) {
+function showTokenSecret(plaintext, tokenId) {
   const modal = $("#tok-secret-modal");
   const val = $("#tok-secret-value");
   const st = $("#tok-secret-status");
   if (!modal || !val) return;
-  val.textContent = plaintext || "";
+  const text = plaintext || (tokenId ? getCachedTokenSecret(tokenId) : "");
+  val.textContent = text || "";
+  if (tokenId) modal.dataset.tokenId = tokenId;
+  else delete modal.dataset.tokenId;
   if (st) st.textContent = "";
   modal.classList.remove("hidden");
 }
@@ -972,30 +1056,96 @@ function closeTokenSecret() {
   if (val) val.textContent = "";
 }
 
-async function onCopyTokenSecret() {
-  const text = ($("#tok-secret-value") || {}).textContent || "";
-  const st = $("#tok-secret-status");
-  if (!text) return;
+async function copyTokenSecretToClipboard(statusEl) {
+  const modal = $("#tok-secret-modal");
+  let text = ($("#tok-secret-value") || {}).textContent || "";
+  if (!text && modal?.dataset?.tokenId) {
+    text = getCachedTokenSecret(modal.dataset.tokenId);
+    if (text && $("#tok-secret-value")) $("#tok-secret-value").textContent = text;
+  }
+  if (!text) return false;
   const ok = await copyText(text);
-  if (st) {
-    st.textContent = ok ? "Copied to clipboard." : "Could not copy — select and copy manually.";
-    st.className = ok ? "mem-status status-ok" : "mem-status status-warn";
+  if (statusEl) {
+    statusEl.textContent = ok ? "Copied to clipboard." : "Could not copy — select and copy manually.";
+    statusEl.className = ok ? "mem-status status-ok" : "mem-status status-warn";
   }
   showToast(ok ? "Token copied" : "Copy failed", ok ? "ok" : "err");
+  return ok;
 }
 
-async function onRevokeToken(id, name) {
-  if (!confirm(`Revoke token “${name}”? Clients using it will get 401 immediately.`)) return;
-  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}/revoke`, {
+async function onCopyTokenSecret() {
+  await copyTokenSecretToClipboard($("#tok-secret-status"));
+}
+
+async function onCopyTokenSecretAgain() {
+  await copyTokenSecretToClipboard($("#tok-secret-status"));
+}
+
+async function onCopyCachedTokenSecret(id, name) {
+  const text = getCachedTokenSecret(id);
+  if (!text) {
+    showToast("Secret not in this browser — use Copy to rotate", "warn");
+    return;
+  }
+  const ok = await copyText(text);
+  showToast(ok ? `Copied ${name}` : "Copy failed", ok ? "ok" : "err");
+}
+
+async function onCopyToken(t) {
+  const cached = getCachedTokenSecret(t.id);
+  if (cached) {
+    await onCopyCachedTokenSecret(t.id, t.name);
+    return;
+  }
+  if (
+    !confirm(
+      `No secret stored for “${t.name}”. Rotate to generate a new bearer token? The previous secret will stop working immediately.`
+    )
+  ) {
+    return;
+  }
+  const { ok, data, error } = await api(`/api/tokens/${encodeURIComponent(t.id)}/rotate`, {
+    method: "POST",
+    body: {},
+  });
+  if (!ok) {
+    showToast(error || "Could not rotate token", "err");
+    return;
+  }
+  const plaintext = data.token?.token || "";
+  cacheTokenSecret(t.id, plaintext);
+  const copied = await copyText(plaintext);
+  showTokenSecret(plaintext, t.id);
+  showToast(copied ? `Copied new secret for ${t.name}` : "New secret ready — copy from modal", "ok");
+  loadTokens();
+}
+
+async function onPauseToken(id, name) {
+  if (!confirm(`Pause token “${name}”? API requests using it will be rejected until you resume.`)) return;
+  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}/pause`, {
     method: "POST",
     body: {},
   });
   const status = $("#tok-form-status");
   if (status) {
-    status.textContent = ok ? `✓ Revoked ${name}` : `✗ ${error}`;
+    status.textContent = ok ? `✓ Paused ${name}` : `✗ ${error}`;
     status.className = ok ? "mem-status status-ok" : "mem-status status-err";
   }
-  showToast(ok ? `Revoked ${name}` : error || "Revoke failed", ok ? "ok" : "err");
+  showToast(ok ? `Paused ${name}` : error || "Pause failed", ok ? "ok" : "err");
+  loadTokens();
+}
+
+async function onResumeToken(id, name) {
+  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}/resume`, {
+    method: "POST",
+    body: {},
+  });
+  const status = $("#tok-form-status");
+  if (status) {
+    status.textContent = ok ? `✓ Resumed ${name}` : `✗ ${error}`;
+    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
+  }
+  showToast(ok ? `Resumed ${name}` : error || "Resume failed", ok ? "ok" : "err");
   loadTokens();
 }
 
@@ -1009,6 +1159,7 @@ async function onDeleteToken(id, name) {
     status.textContent = ok ? `✓ Deleted ${name}` : `✗ ${error}`;
     status.className = ok ? "mem-status status-ok" : "mem-status status-err";
   }
+  if (ok) removeCachedTokenSecret(id);
   showToast(ok ? `Deleted ${name}` : error || "Delete failed", ok ? "ok" : "err");
   loadTokens();
 }
@@ -2860,6 +3011,7 @@ async function boot() {
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
   $("#tok-copy-secret").addEventListener("click", onCopyTokenSecret);
+  $("#tok-copy-secret-again").addEventListener("click", onCopyTokenSecretAgain);
   $$("[data-close-tok-secret]").forEach((el) =>
     el.addEventListener("click", closeTokenSecret)
   );

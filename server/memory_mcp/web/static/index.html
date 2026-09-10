@@ -464,6 +464,9 @@
                 <option value="token.create">token.create</option>
                 <option value="token.update">token.update</option>
                 <option value="token.revoke">token.revoke</option>
+                <option value="token.pause">token.pause</option>
+                <option value="token.resume">token.resume</option>
+                <option value="token.rotate">token.rotate</option>
                 <option value="token.delete">token.delete</option>
               </optgroup>
             </select>
@@ -719,10 +722,11 @@
         <h2 id="tok-secret-title">Copy your API token</h2>
         <button type="button" class="btn btn--ghost btn--xs" data-close-tok-secret>✕</button>
       </div>
-      <p class="muted">This secret is shown <strong>once</strong>. Store it in your LLM client env — it cannot be retrieved later.</p>
+      <p class="muted">Copy this secret now. You can use <strong>Copy again</strong> during this browser session; it is not stored on the server.</p>
       <pre class="mem-detail tok-secret-value" id="tok-secret-value"></pre>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--accent" id="tok-copy-secret">Copy token</button>
+        <button type="button" class="btn btn--ghost" id="tok-copy-secret-again">Copy again</button>
         <button type="button" class="btn btn--ghost" data-close-tok-secret>Done</button>
       </div>
       <p id="tok-secret-status" class="mem-status muted" aria-live="polite"></p>

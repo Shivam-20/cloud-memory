@@ -1562,9 +1562,9 @@
 }
 .tokv-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto auto auto;
-  gap: 4px 12px;
+  gap: 6px 12px;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1574,14 +1574,36 @@
 .tokv-row-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+.tokv-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .tokv-row-name { font-weight: 600; font-size: 13px; }
+.tokv-row-status { flex-shrink: 0; }
+.tokv-row-prefix {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tokv-row .tok-actions {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: start;
+  justify-content: flex-end;
+}
 .tokv-scopes {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   grid-column: 1;
+  grid-row: 2;
 }
 .tokv-scope {
   font-size: 10px;
@@ -1595,8 +1617,10 @@
 .tokv-scope--muted { color: var(--muted); }
 .tokv-row-meta {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   grid-column: 1;
+  grid-row: 3;
 }
 .tokv-revoke { grid-column: 2; grid-row: 1 / -1; align-self: center; }
 

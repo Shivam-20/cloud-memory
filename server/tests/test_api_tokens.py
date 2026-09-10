@@ -188,6 +188,68 @@ def test_revoke_blocks_bearer(authed_client) -> None:
     assert r2.status_code == 401
 
 
+def test_rotate_token(store) -> None:
+    rec, pt1 = store.create(name="rot", scopes=["memory:read"])
+    assert store.verify(pt1) is not None
+    rotated = store.rotate(rec.id)
+    assert rotated is not None
+    rec2, pt2 = rotated
+    assert pt2 != pt1
+    assert store.verify(pt1) is None
+    assert store.verify(pt2) is not None
+    assert rec2.token_hash != rec.token_hash
+
+
+def test_rotate_token_api(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens",
+        json={"name": "rotate-me", "preset": "read"},
+    )
+    tid = r.json()["token"]["id"]
+    pt1 = r.json()["token"]["token"]
+    r2 = authed_client.post(f"/api/tokens/{tid}/rotate")
+    assert r2.status_code == 200
+    pt2 = r2.json()["token"]["token"]
+    assert pt2 != pt1
+    assert authed_client.get(
+        "/api/memories",
+        headers={"Authorization": f"Bearer {pt1}"},
+    ).status_code == 401
+    assert authed_client.get(
+        "/api/memories",
+        headers={"Authorization": f"Bearer {pt2}"},
+    ).status_code == 200
+
+
+def test_pause_and_resume_token(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens",
+        json={"name": "pause-me", "preset": "read"},
+    )
+    tid = r.json()["token"]["id"]
+    pt = r.json()["token"]["token"]
+
+    paused = authed_client.post(f"/api/tokens/{tid}/pause")
+    assert paused.status_code == 200
+    assert paused.json()["token"]["status"] == "revoked"
+
+    blocked = authed_client.get(
+        "/api/memories",
+        headers={"Authorization": f"Bearer {pt}"},
+    )
+    assert blocked.status_code == 401
+
+    resumed = authed_client.post(f"/api/tokens/{tid}/resume")
+    assert resumed.status_code == 200
+    assert resumed.json()["token"]["status"] == "active"
+
+    allowed = authed_client.get(
+        "/api/memories",
+        headers={"Authorization": f"Bearer {pt}"},
+    )
+    assert allowed.status_code == 200
+
+
 def test_unauthenticated_401(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret")
