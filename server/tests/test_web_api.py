@@ -63,10 +63,20 @@ def test_schema_lists_all_fields(client) -> None:
 
 
 def test_static_assets_served(client) -> None:
-    for path in ("styles.css", "app.js"):
+    for path in ("styles.css", "redesign.css", "app.js", "sample-design.css", "sample-design.html"):
         r = client.get(f"/static/{path}")
         assert r.status_code == 200
         assert len(r.text) > 0
+
+
+def test_sample_redirects_to_static_mock(client) -> None:
+    r = client.get("/sample", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/static/sample-design.html"
+    page = client.get("/static/sample-design.html")
+    assert page.status_code == 200
+    assert 'href="styles.css"' in page.text
+    assert 'href="sample-design.css"' in page.text
 
 
 # ── Config endpoints ──────────────────────────────────────────────────────
@@ -262,6 +272,27 @@ def test_api_guide_includes_patch_update(client) -> None:
     assert ("PATCH", "/api/memories/{memory_id}") in methods
     write_scope = next(s for s in guide["auth"]["scopes"] if s["scope"] == "memory:write")
     assert any("PATCH" in a for a in write_scope["allows"])
+
+
+def test_api_guide_includes_mcp_and_llm_quickstart(client) -> None:
+    r = client.get("/api/guide")
+    guide = r.json()["guide"]
+    assert "mcp" in guide
+    assert guide["mcp"]["install"]["auto_all_tools"] == "memory mcp install"
+    assert any(t["name"] == "memory_store" for t in guide["mcp"]["tools"])
+    assert "llm_quickstart" in guide
+    assert "path_a_mcp" in guide["llm_quickstart"]
+    assert "path_b_http" in guide["llm_quickstart"]
+    assert "rows[]" in " ".join(guide["llm_quickstart"]["llm_rules"])
+
+
+def test_skill_prompt_includes_mcp_setup(client) -> None:
+    prompt = client.get("/api/skill-prompt").json()["prompt"]
+    assert "memory mcp install" in prompt
+    assert "memory_store" in prompt
+    assert "memory_search" in prompt
+    assert "START HERE" in prompt
+    assert "Path B" in prompt or "Local MCP" in prompt
 
 
 def test_openapi_and_docs_available(client) -> None:

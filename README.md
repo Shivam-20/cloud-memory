@@ -215,9 +215,9 @@ memory ui --port 8080          # use a specific port
 memory ui --no-browser         # just print the URL (SSH tunnel, etc.)
 ```
 
-It has three tabs: **Credentials** (MongoDB + R2 form, per-field validation,
-Test MongoDB / R2 / All with live status chips), **Config** (masked resolved
-view + file actions), and **Memories** (search/filter/browse/preview/delete).
+It has tabs for **Configure**, **Memories**, **Tokens**, **Audit**, **Skill**, and **Help**.
+For UI redesign work, preview the static mockup at **`/sample`** after starting
+`memory ui` — see [`references/ui-improvement-plan.md`](references/ui-improvement-plan.md).
 
 ---
 

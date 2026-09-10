@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -1169,10 +1169,22 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
         zf.writestr("remote-memory/.env.example", env_example)
         zf.writestr(
             "remote-memory/README.txt",
-            "1. Copy SKILL.md into your tool's skills directory.\n"
-            "2. Create an API token in the memory admin UI (Tokens tab).\n"
-            "3. Set MEMORY_API_TOKEN from .env.example.\n"
-            f"4. OpenAPI: {base}/openapi.json  Guide: {base}/api/guide\n",
+            "remote-memory skill pack\n"
+            "======================\n\n"
+            "HTTP API path (hosted server):\n"
+            "  1. Copy remote-memory/SKILL.md into your tool's skills directory.\n"
+            "  2. Admin UI → API Tokens → Create token (memory:read + memory:write).\n"
+            "  3. Copy .env.example → .env and set MEMORY_API_TOKEN (shown once).\n"
+            "  4. Test: curl -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
+            f"{base}/api/memories?limit=3\n\n"
+            "Local MCP path (same machine as agent):\n"
+            "  1. pip install -e <memory-repo>/server\n"
+            "  2. memory setup  (MongoDB Atlas + Cloudflare R2)\n"
+            "  3. memory mcp install  (Cursor, Claude Code, Codex, …)\n"
+            "  4. Verify: call memory_stats() from your agent\n\n"
+            f"Guide (JSON): {base}/api/guide\n"
+            f"Skill prompt: {base}/api/skill-prompt\n"
+            f"OpenAPI: {base}/openapi.json\n",
         )
     buf.seek(0)
     return StreamingResponse(
@@ -1199,7 +1211,16 @@ def derive(body: Dict[str, Any]) -> Dict[str, Any]:
 # ── SPA root ──────────────────────────────────────────────────────────────
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(
+        str(STATIC_DIR / "index.html"),
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/sample")
+def sample_design() -> RedirectResponse:
+    """Redirect to the static mockup so relative CSS/JS paths resolve under /static/."""
+    return RedirectResponse(url="/static/sample-design.html", status_code=302)
 
 
 @app.exception_handler(404)

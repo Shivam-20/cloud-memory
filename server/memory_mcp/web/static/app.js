@@ -132,15 +132,15 @@ const MENU_MODE_LABELS = {
 function getMenuMode() {
   try {
     const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-    return MENU_MODES.includes(raw.mode) ? raw.mode : "both";
+    return MENU_MODES.includes(raw.mode) ? raw.mode : "top";
   } catch {
-    return "both";
+    return "top";
   }
 }
 
 function saveMenuMode(mode) {
   const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-  raw.mode = MENU_MODES.includes(mode) ? mode : "both";
+  raw.mode = MENU_MODES.includes(mode) ? mode : "top";
   localStorage.setItem(MENU_KEY, JSON.stringify(raw));
 }
 
@@ -263,6 +263,32 @@ function relativeTime(iso) {
   if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
   if (sec < 86400 * 30) return `${Math.floor(sec / 86400)}d ago`;
   return new Date(t).toLocaleDateString();
+}
+
+function shortRelativeTime(iso) {
+  const rel = relativeTime(iso);
+  if (rel === "just now") return "now";
+  if (rel === "—") return "—";
+  return rel.replace(/ ago$/, "");
+}
+
+function parseApiTime(iso) {
+  if (!iso) return NaN;
+  let s = String(iso);
+  if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) &&
+    !/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
+  ) {
+    s += "Z";
+  }
+  return Date.parse(s);
+}
+
+function memoryActivityVerb(row) {
+  const created = parseApiTime(row.created_at);
+  const updated = parseApiTime(row.updated_at || row.created_at);
+  if (Number.isNaN(created) || Number.isNaN(updated)) return "Updated";
+  return updated - created > 60_000 ? "Updated" : "Stored";
 }
 
 function escapeHtml(s) {
@@ -426,11 +452,68 @@ function toggleTheme() {
 // /api/me proves otherwise. A network error keeps the lock screen up.
 let AUTH = { auth_enabled: true, authenticated: false, username: null };
 
+function renderDashHeroSub(cfg, stats) {
+  const el = $("#dash-sub");
+  if (!el) return;
+  const parts = [];
+  if (stats && stats.total != null) {
+    const n = stats.total;
+    parts.push(`${n.toLocaleString()} memor${n === 1 ? "y" : "ies"}`);
+  }
+  if (cfg) {
+    if (cfg.complete) parts.push("Mongo + R2 configured");
+    else if (cfg.status_line) parts.push(cfg.status_line);
+    else parts.push("Backends incomplete");
+  }
+  el.textContent = parts.length ? parts.join(" · ") : "Your shared memory workspace";
+}
+
+function renderDashConfigChips(cfg) {
+  const el = $("#dash-config-status");
+  if (!el) return;
+  if (!cfg) {
+    el.innerHTML = "";
+    return;
+  }
+  const chips = [
+    `<span class="chip ${cfg.mongo_configured ? "chip-ok" : "chip-fail"}">mongo ${cfg.mongo_configured ? "✓" : "✗"}</span>`,
+    `<span class="chip ${cfg.r2_configured ? "chip-ok" : "chip-fail"}">r2 ${cfg.r2_configured ? "✓" : "✗"}</span>`,
+  ];
+  el.innerHTML = `<div class="chips">${chips.join(" ")}</div>`;
+}
+
+function renderAuthGate() {
+  const msg = "Sign in to load dashboard data.";
+  const sub = $("#dash-sub");
+  if (sub) sub.textContent = msg;
+  const cfg = $("#dash-config-status");
+  if (cfg) cfg.innerHTML = "";
+  const health = $("#dash-health");
+  if (health) health.innerHTML = `<span class="muted small">${escapeHtml(msg)}</span>`;
+  const types = $("#dash-type-bars");
+  if (types) types.innerHTML = `<li class="muted small">${escapeHtml(msg)}</li>`;
+  const mem = $("#dash-memories");
+  if (mem) {
+    mem.innerHTML = `<div class="empty-state"><div class="empty-state-title">Sign in required</div>
+      <div class="empty-state-desc">Use your admin credentials to view memories and stats.</div></div>`;
+  }
+  const activity = $("#dash-activity");
+  if (activity) activity.innerHTML = `<span class="muted small">${escapeHtml(msg)}</span>`;
+  const gs = $("#global-status");
+  if (gs) {
+    const label = gs.querySelector(".hchip-label");
+    if (label) label.textContent = "sign in";
+    gs.className = "hchip hchip--idle";
+    gs.title = "Admin sign-in required";
+  }
+}
+
 function showLogin() {
   const screen = $("#login-screen");
   if (screen) screen.classList.remove("hidden");
   AUTH.authenticated = false;
   updateAuthUI();
+  renderAuthGate();
   // Move focus to the username field (dialog semantics).
   const uname = $("#login-username");
   if (uname && !uname.disabled) uname.focus();
@@ -525,8 +608,12 @@ async function onLogout() {
 }
 
 // ── Tabs ─────────────────────────────────────────────────────────────────
+function isNavTab(el) {
+  return el && el.dataset.tab && VALID_TABS.includes(el.dataset.tab);
+}
+
 function initTabs() {
-  const tabs = $$(".tab");
+  const tabs = $$(".tab").filter(isNavTab);
   tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => activateTab(tab.dataset.tab));
     // Arrow-key tablist navigation (WAI-ARIA tabs pattern).
@@ -557,6 +644,7 @@ function activateTab(name) {
   closeMemoryPreview();
   document.body.classList.toggle("tab-dashboard", name === "dashboard");
   $$(".tab").forEach((t) => {
+    if (!isNavTab(t)) return;
     const active = t.dataset.tab === name;
     t.classList.toggle("tab--active", active);
     t.setAttribute("aria-selected", active ? "true" : "false");
@@ -582,12 +670,18 @@ function activateTab(name) {
         `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
     }
   }
-  // Reflect overflow-menu state (Skill/Help live behind "More" on small screens).
+  // Skill/Help are in the overflow menu on small screens (see styles.css @640px).
   const moreBtn = $("#tabs-more");
   const moreMenu = $("#tabs-more-menu");
   if (moreBtn) {
-    moreBtn.classList.toggle("tab--active", name === "skill" || name === "help");
+    const overflowActive = name === "skill" || name === "help";
+    moreBtn.classList.toggle("tab--active", overflowActive);
+    moreBtn.removeAttribute("aria-selected");
     moreBtn.setAttribute("aria-expanded", "false");
+    const moreLabel = $("#tabs-more-label");
+    if (moreLabel) {
+      moreLabel.textContent = name === "skill" ? "Skill" : name === "help" ? "Help" : "More";
+    }
   }
   if (moreMenu) moreMenu.hidden = true;
   updateMenuActive(name);
@@ -612,7 +706,7 @@ async function loadSkillTab() {
   if (body) body.textContent = "Loading…";
   if (status) {
     status.textContent = "";
-    status.className = "mem-status muted";
+    status.className = "sklv-status muted small";
   }
 
   const [promptRes, guideRes] = await Promise.all([
@@ -623,50 +717,67 @@ async function loadSkillTab() {
   if (promptRes.ok && promptRes.data.prompt) {
     skillPromptCache = promptRes.data.prompt;
     if (body) body.textContent = skillPromptCache;
+    const meta = $("#skill-prompt-meta");
+    if (meta) {
+      const lines = skillPromptCache.split("\n").length;
+      meta.textContent = `${lines} lines · from /api/skill-prompt`;
+    }
   } else {
     skillPromptCache = "";
     if (body) body.textContent = `Could not load prompt: ${promptRes.error || "error"}`;
+    const meta = $("#skill-prompt-meta");
+    if (meta) meta.textContent = "";
   }
 
   if (guideRes.ok && guideRes.data.guide) {
     renderSkillApiSummary(guideRes.data.guide);
   } else if (summary) {
-    summary.textContent = guideRes.error || "Could not load API guide.";
+    summary.innerHTML = `<p class="muted">${escapeHtml(guideRes.error || "Could not load API guide.")}</p>`;
   }
+}
+
+function skillEndpointLabel(method, path) {
+  if (path === "/api/stats") return "Stats";
+  if (method === "GET" && path === "/api/memories") return "Search";
+  if (method === "GET") return "Get";
+  if (method === "POST" && path.includes("bulk")) return "Bulk delete";
+  if (method === "POST") return "Store";
+  if (method === "PATCH") return "Update";
+  if (method === "DELETE") return "Delete";
+  return method;
 }
 
 function renderSkillApiSummary(guide) {
   const el = $("#skill-api-summary");
   if (!el) return;
-  const endpoints = guide.endpoints || [];
-  const auth = guide.auth || {};
+  const base = guide.base_url || window.location.origin;
+  const endpoints = (guide.endpoints || []).filter((e) => {
+    const p = e.path || "";
+    return p === "/api/stats" || p.startsWith("/api/memories");
+  });
   const rows = endpoints
     .map((e) => {
-      const authLabel = e.auth || "public";
-      return `<tr>
-        <td><code>${escapeHtml(e.method)}</code></td>
-        <td><code>${escapeHtml(e.path)}</code></td>
-        <td>${escapeHtml(authLabel)}</td>
-        <td>${escapeHtml(e.use || "")}</td>
-      </tr>`;
+      const label = skillEndpointLabel(e.method, e.path);
+      const path = (e.path || "").replace("{id}", "…");
+      return `<div class="sklv-ref-row">
+        <dt>${escapeHtml(label)}</dt>
+        <dd><code>${escapeHtml(e.method)} ${escapeHtml(path)}</code></dd>
+      </div>`;
     })
     .join("");
+  const guideUrl = `${base.replace(/\/$/, "")}/api/guide`;
   el.innerHTML = `
-    <p><strong>Base URL:</strong> <code>${escapeHtml(guide.base_url || "")}</code></p>
-    <p><strong>Auth:</strong> ${escapeHtml((auth.header || "Bearer token"))}</p>
-    <p class="muted">${escapeHtml(guide.description || "")}</p>
-    <div class="mem-table-wrap" style="max-height:none">
-      <table class="mem-table">
-        <thead><tr><th>method</th><th>path</th><th>auth</th><th>use</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
+    <div class="sklv-meta">
+      <span class="sklv-meta-item"><span class="sklv-meta-k">Base</span> <code class="sklv-meta-v">${escapeHtml(base)}</code></span>
     </div>
-    <p class="muted" style="margin-top:10px">
-      Full request/response examples:
-      <a href="${escapeHtml(guide.openapi || "/openapi.json")}" target="_blank" rel="noopener">OpenAPI</a>
-      ·
-      <a href="${escapeHtml((guide.base_url || "") + "/api/guide")}" target="_blank" rel="noopener">/api/guide</a>
-    </p>`;
+    <dl class="sklv-ref">${rows || `<div class="muted small">No memory endpoints listed.</div>`}</dl>
+    <p class="sklv-hint muted small">Responses use <code>rows[]</code> for lists. Auth header: <code>Authorization: Bearer …</code></p>
+    <div class="sklv-scopes" aria-label="Token scopes">
+      <span class="sklv-scope">memory:read</span>
+      <span class="sklv-scope">memory:write</span>
+      <span class="sklv-scope">memory:delete</span>
+    </div>
+    <a class="sklv-more" href="${escapeHtml(guideUrl)}" target="_blank" rel="noopener">Full API guide →</a>`;
 }
 
 async function onCopySkillPrompt() {
@@ -675,14 +786,14 @@ async function onCopySkillPrompt() {
   if (!text || text === "Loading…") {
     if (status) {
       status.textContent = "Nothing to copy yet.";
-      status.className = "mem-status status-warn";
+      status.className = "sklv-status status-warn";
     }
     return;
   }
   const ok = await copyText(text);
   if (status) {
     status.textContent = ok ? "✓ Prompt copied — paste into your LLM or skill file." : "Could not copy.";
-    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
+    status.className = ok ? "sklv-status status-ok" : "sklv-status status-err";
   }
   showToast(ok ? "Skill prompt copied" : "Copy failed", ok ? "ok" : "err");
 }
@@ -693,7 +804,7 @@ async function onCopyGuideUrl() {
   const status = $("#skill-status");
   if (status) {
     status.textContent = ok ? `✓ Copied ${url}` : "Could not copy URL.";
-    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
+    status.className = ok ? "sklv-status status-ok" : "sklv-status status-err";
   }
   showToast(ok ? "Guide URL copied" : "Copy failed", ok ? "ok" : "err");
 }
@@ -765,13 +876,17 @@ async function loadTokens() {
     return;
   }
   if (tbody) tbody.innerHTML = "";
-  if (cardList) cardList.innerHTML = "";
+  if (cardList) {
+    cardList.innerHTML = "";
+    if (!cardList.classList.contains("tokv-list")) cardList.classList.add("tokv-list");
+  }
   tokens.forEach((t) => {
     const last =
       t.last_used_at
         ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
         : "never";
-    const scopes = (t.scopes || []).map((s) => `<span class="chip chip-idle">${escapeHtml(s)}</span>`).join(" ");
+    const scopesTable = (t.scopes || []).map((s) => `<span class="chip chip-idle">${escapeHtml(s)}</span>`).join(" ");
+    const scopesCard = (t.scopes || []).map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ");
     const statusClass =
       t.status === "active" ? "chip-ok" : t.status === "expired" ? "chip-warn" : "chip-fail";
 
@@ -780,7 +895,7 @@ async function loadTokens() {
       tr.innerHTML = `
         <td>${escapeHtml(t.name)}</td>
         <td><code class="small">${escapeHtml(t.token_prefix || "")}</code></td>
-        <td class="tok-scopes">${scopes}</td>
+        <td class="tok-scopes">${scopesTable}</td>
         <td>${t.expires_at ? fmtTs(t.expires_at) : "never"}</td>
         <td class="small">${escapeHtml(last)}</td>
         <td><span class="chip ${statusClass}">${escapeHtml(t.status)}</span></td>
@@ -791,17 +906,18 @@ async function loadTokens() {
 
     if (cardList) {
       const card = document.createElement("div");
-      card.className = "mem-card";
-      card.style.cursor = "default";
+      card.className = "tokv-row" + (t.status !== "active" ? " tokv-row--expired" : "");
       card.innerHTML = `
-        <div class="mem-card-top">
-          <strong>${escapeHtml(t.name)}</strong>
-          <span class="chip ${statusClass}">${escapeHtml(t.status)}</span>
+        <div class="tokv-row-main">
+          <span class="tokv-row-name">${escapeHtml(t.name)}</span>
+          <span class="tokv-row-prefix muted small"><code>${escapeHtml(t.token_prefix || "")}</code></span>
         </div>
-        <div class="muted small"><code>${escapeHtml(t.token_prefix || "")}</code></div>
-        <div class="mem-card-meta tok-scopes">${scopes}</div>
-        <div class="muted small" style="margin-top:8px">Expires: ${t.expires_at ? fmtTs(t.expires_at) : "never"} · Last used: ${escapeHtml(last)}</div>
-        <div class="tok-actions" style="margin-top:10px"></div>`;
+        <div class="tokv-scopes tok-scopes">${scopesCard}</div>
+        <div class="tokv-row-meta muted small">
+          <span>expires ${t.expires_at ? fmtTs(t.expires_at) : "never"}</span>
+          <span>used ${escapeHtml(last)}</span>
+        </div>
+        <div class="tok-actions"></div>`;
       tokenActionButtons(t, card.querySelector(".tok-actions"));
       cardList.appendChild(card);
     }
@@ -912,17 +1028,33 @@ function readAuditFilters() {
   return { user, action, days };
 }
 
+function auditWindowLabel(days) {
+  const d = String(days || "30");
+  if (d === "1") return "24h";
+  if (d === "7") return "7 days";
+  return "30 days";
+}
+
+function auditRowMeta(r) {
+  const details = r.details || {};
+  const detailText = Object.entries(details)
+    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : String(v ?? "")}`)
+    .join(" · ");
+  const parts = [];
+  if (r.ts) parts.push(r.ts);
+  if (r.ip) parts.push(`IP ${r.ip}`);
+  if (detailText) parts.push(detailText);
+  return parts.join(" · ");
+}
+
 async function loadAudit() {
   if (currentTab !== "audit") return;
   const tbody = $("#audit-tbody");
   const status = $("#audit-status");
   if (!tbody) return;
   const gen = ++auditLoadGen;
-  tbody.innerHTML = `<tr><td colspan="8" class="muted">Loading…</td></tr>`;
-  if (status) {
-    status.textContent = "";
-    status.className = "mem-status muted";
-  }
+  tbody.innerHTML = `<tr><td colspan="5" class="audv-empty muted">Loading…</td></tr>`;
+  if (status) status.textContent = "";
 
   const { user, action, days } = readAuditFilters();
   auditUser = user;
@@ -938,17 +1070,19 @@ async function loadAudit() {
   if (gen !== auditLoadGen) return; // stale response
 
   if (!listRes.ok) {
-    tbody.innerHTML = `<tr><td colspan="8" class="status-err">✗ ${escapeHtml(listRes.error)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="audv-empty status-err">✗ ${escapeHtml(listRes.error)}</td></tr>`;
     renderAuditActors(actorsRes, []);
+    updateAuditPager();
     return;
   }
   const data = listRes.data;
   if (data.enabled === false) {
     tbody.innerHTML =
-      `<tr><td colspan="8" class="muted">${escapeHtml(data.message || "Audit requires MongoDB — not configured.")}</td></tr>`;
+      `<tr><td colspan="5" class="audv-empty muted">${escapeHtml(data.message || "Audit requires MongoDB — not configured.")}</td></tr>`;
     auditTotal = 0;
     updateAuditPager();
     renderAuditActors(actorsRes, []);
+    if (status) status.textContent = "Audit unavailable";
     return;
   }
 
@@ -957,49 +1091,44 @@ async function loadAudit() {
   renderAuditActors(actorsRes, rows);
   if (!rows.length) {
     tbody.innerHTML =
-      `<tr><td colspan="8" class="muted">No audit events yet. Mutations and logins will appear here.</td></tr>`;
+      `<tr><td colspan="5" class="audv-empty muted">No audit events in this window.</td></tr>`;
   } else {
     tbody.innerHTML = "";
     rows.forEach((r) => {
       const tr = document.createElement("tr");
+      const meta = auditRowMeta(r);
+      if (meta) tr.title = meta;
       tr.innerHTML = auditRowHtml(r);
       tbody.appendChild(tr);
     });
   }
   updateAuditPager();
   if (status) {
+    const pages = auditTotal === 0 ? 1 : Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
+    const windowLabel = auditWindowLabel(days);
     status.textContent =
       auditTotal === 0
-        ? "No events in this window."
-        : `Showing ${rows.length} of ${auditTotal} · 30-day retention`;
-    status.className = "mem-status muted";
+        ? `No events in the last ${windowLabel}.`
+        : `${auditTotal} event${auditTotal === 1 ? "" : "s"} · page ${auditPage} of ${pages} · ${windowLabel}`;
   }
 }
 
 function auditRowHtml(r) {
-  const details = r.details || {};
-  const detailText = Object.entries(details)
-    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : String(v ?? "")}`)
-    .join("  ");
   const resource = r.resource_type
-    ? `${r.resource_type}${r.resource_id ? ":" + String(r.resource_id).slice(0, 14) : ""}`
+    ? `${r.resource_type}${r.resource_id ? "/" + String(r.resource_id).slice(0, 16) : ""}`
     : "—";
-  const kind = r.actor_kind === "token"
-    ? `token${r.token_id ? ` ${r.token_id.slice(0, 12)}` : ""}`
-    : (r.actor_kind || "");
-  const outcome =
-    r.outcome === "failure"
-      ? `<span class="chip chip-fail">failure</span>`
-      : `<span class="chip chip-ok">success</span>`;
+  const kind = r.actor_kind === "token" ? "token" : r.actor_kind === "admin" ? "admin" : "system";
+  const kindClass =
+    kind === "token" ? "audv-kind--token" : kind === "admin" ? "audv-kind--admin" : "audv-kind--system";
+  const failed = r.outcome === "failure";
+  const outcomeClass = failed ? "audv-outcome--fail" : "audv-outcome--ok";
+  const outcomeLabel = failed ? "failed" : "success";
   return `
-    <td title="${escapeHtml(r.ts || "")}">${escapeHtml(relativeTime(r.ts))}</td>
-    <td><strong>${escapeHtml(r.actor_name)}</strong></td>
-    <td class="small">${escapeHtml(kind)}</td>
-    <td><code class="small">${escapeHtml(r.action)}</code></td>
-    <td class="small">${escapeHtml(resource)}</td>
-    <td>${outcome}</td>
-    <td class="small">${escapeHtml(r.ip || "—")}</td>
-    <td class="small">${escapeHtml(detailText || "—")}</td>`;
+    <td class="audv-time">${escapeHtml(relativeTime(r.ts))}</td>
+    <td class="audv-actor"><span class="audv-kind ${kindClass}">${escapeHtml(kind)}</span> ${escapeHtml(r.actor_name || "—")}</td>
+    <td><code class="audv-action">${escapeHtml(r.action || "—")}</code></td>
+    <td class="audv-resource muted small">${escapeHtml(resource)}</td>
+    <td><span class="audv-outcome ${outcomeClass}">${escapeHtml(outcomeLabel)}</span></td>`;
 }
 
 function renderAuditActors(res, listRows = []) {
@@ -1035,7 +1164,7 @@ function renderAuditActors(res, listRows = []) {
   sel.innerHTML = "";
   const allOpt = document.createElement("option");
   allOpt.value = "";
-  allOpt.textContent = "all names";
+  allOpt.textContent = "All actors";
   sel.appendChild(allOpt);
   actors.forEach((a) => {
     const name = a.actor_name == null ? "" : String(a.actor_name);
@@ -1050,14 +1179,25 @@ function renderAuditActors(res, listRows = []) {
   sel.value = cur;
 
   host.innerHTML = "";
-  actors.slice(0, 8).forEach((a) => {
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = "audv-actor-chip" + (cur ? "" : " is-active");
+  allBtn.textContent = "All";
+  allBtn.addEventListener("click", () => {
+    auditUser = "";
+    sel.value = "";
+    auditPage = 1;
+    loadAudit();
+  });
+  host.appendChild(allBtn);
+
+  actors.slice(0, 12).forEach((a) => {
     const name = a.actor_name == null ? "" : String(a.actor_name);
     if (!name) return;
     const el = document.createElement("button");
     el.type = "button";
-    el.className =
-      "filter-chip audit-actor-chip" + (cur === name ? " is-active" : "");
-    el.innerHTML = `${escapeHtml(name)} <span class="audit-chip-count">${escapeHtml(String(a.count))}</span>`;
+    el.className = "audv-actor-chip" + (cur === name ? " is-active" : "");
+    el.innerHTML = `${escapeHtml(name)} <span class="audv-actor-count">${escapeHtml(String(a.count))}</span>`;
     el.title = `Filter to ${name}`;
     el.addEventListener("click", () => {
       auditUser = cur === name ? "" : name;
@@ -1075,8 +1215,7 @@ function updateAuditPager() {
   const next = $("#audit-page-next");
   const pages = auditTotal === 0 ? 1 : Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
   if (info) {
-    info.textContent =
-      auditTotal === 0 ? "No results" : `Page ${auditPage} of ${pages} · ${auditTotal} events`;
+    info.textContent = auditTotal === 0 ? "No results" : `Page ${auditPage} of ${pages}`;
   }
   if (prev) prev.disabled = auditPage <= 1;
   if (next) next.disabled = auditPage >= pages || auditTotal === 0;
@@ -1114,68 +1253,153 @@ async function copyText(text) {
 }
 
 // ── Configure tab: credential fields ─────────────────────────────────────
+const CFG_SECTION_META = {
+  MongoDB: { title: "MongoDB Atlas", desc: "Full-text search index", test: "mongo" },
+  "Cloudflare R2": { title: "Cloudflare R2", desc: "Markdown content store", test: "r2" },
+};
+const CFG_ADVANCED_R2 = new Set(["r2_endpoint", "r2_public_base", "r2_presign_ttl"]);
+
+function createCfgInput(f) {
+  const input = document.createElement("input");
+  input.id = `f-${f.attr}`;
+  input.className = "cfgv-input";
+  input.type = f.secret ? "password" : "text";
+  input.dataset.attr = f.attr;
+  input.dataset.secret = f.secret ? "1" : "0";
+  if (f.secret) input.classList.add("cfgv-secret");
+  if (f.attr === "r2_presign_ttl") {
+    input.inputMode = "numeric";
+    input.pattern = "[0-9]*";
+    input.addEventListener("input", () => {
+      if (input.value && !/^\d+$/.test(input.value)) input.value = input.value.replace(/\D/g, "");
+    });
+  }
+  if (f.attr === "r2_endpoint") input.placeholder = "Auto: https://<account>.r2.cloudflarestorage.com";
+  if (f.attr === "r2_public_base") input.placeholder = "Leave blank for private bucket";
+  return input;
+}
+
+function createCfgField(f) {
+  const field = document.createElement("label");
+  field.className = "cfgv-field";
+  if (f.attr === "r2_presign_ttl") field.classList.add("cfgv-field--narrow");
+  field.dataset.attr = f.attr;
+
+  const lbl = document.createElement("span");
+  lbl.className = "cfgv-label";
+  const labelText = f.label.replace(/\s*\*$/, "");
+  lbl.textContent = labelText;
+  if (f.label.includes("*")) {
+    const req = document.createElement("span");
+    req.className = "req";
+    req.textContent = " *";
+    lbl.appendChild(req);
+  }
+
+  let input = createCfgInput(f);
+  if (f.secret) {
+    const wrap = document.createElement("div");
+    wrap.className = "cfgv-input-wrap";
+    const reveal = document.createElement("button");
+    reveal.type = "button";
+    reveal.className = "cfgv-reveal";
+    reveal.setAttribute("aria-label", "Show value");
+    reveal.textContent = "Show";
+    reveal.addEventListener("click", () => toggleRowSecret(input, reveal));
+    wrap.append(input, reveal);
+    field.append(lbl, wrap);
+  } else {
+    field.append(lbl, input);
+  }
+
+  if (f.help) {
+    const hint = document.createElement("span");
+    hint.className = "cfgv-field-hint muted small";
+    hint.textContent = f.help;
+    field.appendChild(hint);
+  }
+  if (f.attr === "r2_endpoint") {
+    const endpointHint = document.createElement("span");
+    endpointHint.id = "endpoint-hint";
+    endpointHint.className = "cfgv-field-hint muted small";
+    field.appendChild(endpointHint);
+  }
+  return field;
+}
+
+function buildCfgCard(section, fields, testTarget) {
+  const meta = CFG_SECTION_META[section] || { title: section, desc: "", test: null };
+  const card = document.createElement("section");
+  card.className = "cfgv-card";
+  const cardId = `cfgv-card-${testTarget || section.replace(/\s+/g, "-").toLowerCase()}`;
+  card.setAttribute("aria-labelledby", cardId);
+
+  const head = document.createElement("div");
+  head.className = "cfgv-card-head";
+  head.innerHTML = `<h3 class="cfgv-card-title" id="${cardId}">${escapeHtml(meta.title)}</h3>
+    <span class="cfgv-card-desc muted small">${escapeHtml(meta.desc)}</span>`;
+  card.appendChild(head);
+
+  if (section === "MongoDB") {
+    const uri = fields.find((x) => x.attr === "mongodb_uri");
+    if (uri) card.appendChild(createCfgField(uri));
+    const row = document.createElement("div");
+    row.className = "cfgv-field-row";
+    const db = fields.find((x) => x.attr === "mongodb_db");
+    const coll = fields.find((x) => x.attr === "memory_collection");
+    if (db) row.appendChild(createCfgField(db));
+    if (coll) row.appendChild(createCfgField(coll));
+    if (row.children.length) card.appendChild(row);
+  } else {
+    fields.forEach((f) => card.appendChild(createCfgField(f)));
+  }
+
+  if (testTarget) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cfgv-test btn btn--ghost btn--xs";
+    btn.dataset.test = testTarget;
+    btn.textContent = testTarget === "mongo" ? "Test MongoDB" : "Test R2";
+    card.appendChild(btn);
+  }
+  return card;
+}
+
 function buildFields() {
   const container = $("#creds-fields");
+  if (!container) return;
   container.innerHTML = "";
-  let lastSection = "";
+
+  const grid = document.createElement("div");
+  grid.className = "cfgv-grid";
+
+  const sections = {};
   SCHEMA.fields.forEach((f) => {
-    if (f.section !== lastSection) {
-      const title = document.createElement("div");
-      title.className = "field-section-title";
-      title.textContent = f.section;
-      container.appendChild(title);
-      lastSection = f.section;
-    }
-
-    const row = document.createElement("div");
-    row.className = "field";
-    row.dataset.attr = f.attr;
-
-    const label = document.createElement("label");
-    label.className = "field-label";
-    label.htmlFor = `f-${f.attr}`;
-    label.textContent = f.label;
-
-    const control = document.createElement("div");
-    control.className = "field-control";
-    const input = document.createElement("input");
-    input.id = `f-${f.attr}`;
-    input.type = f.secret ? "password" : "text";
-    input.dataset.attr = f.attr;
-    input.dataset.secret = f.secret ? "1" : "0";
-    if (f.attr === "r2_presign_ttl") {
-      input.inputMode = "numeric";
-      input.pattern = "[0-9]*";
-      input.addEventListener("input", () => {
-        if (input.value && !/^\d+$/.test(input.value)) input.value = input.value.replace(/\D/g, "");
-      });
-    }
-    control.appendChild(input);
-
-    const actions = document.createElement("div");
-    actions.className = "field-actions";
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "btn btn--ghost btn--xs";
-    copyBtn.textContent = "Copy";
-    copyBtn.addEventListener("click", () => onCopyField(f.attr));
-    actions.appendChild(copyBtn);
-    if (f.secret) {
-      const eye = document.createElement("button");
-      eye.type = "button";
-      eye.className = "btn btn--ghost btn--xs";
-      eye.textContent = "Show";
-      eye.addEventListener("click", () => toggleRowSecret(input, eye));
-      actions.appendChild(eye);
-    }
-
-    const help = document.createElement("div");
-    help.className = "field-help";
-    help.textContent = f.help;
-
-    row.append(label, control, help, actions);
-    container.appendChild(row);
+    (sections[f.section] ||= []).push(f);
   });
+
+  const advancedFields = [];
+  Object.entries(sections).forEach(([section, fields]) => {
+    if (section === "Cloudflare R2") {
+      const main = fields.filter((f) => !CFG_ADVANCED_R2.has(f.attr));
+      advancedFields.push(...fields.filter((f) => CFG_ADVANCED_R2.has(f.attr)));
+      grid.appendChild(buildCfgCard(section, main, "r2"));
+      return;
+    }
+    grid.appendChild(buildCfgCard(section, fields, section === "MongoDB" ? "mongo" : null));
+  });
+  container.appendChild(grid);
+
+  if (advancedFields.length) {
+    const advanced = document.createElement("details");
+    advanced.className = "cfgv-advanced";
+    advanced.innerHTML = `<summary class="cfgv-advanced-summary">Advanced R2 settings</summary>`;
+    const body = document.createElement("div");
+    body.className = "cfgv-advanced-body";
+    advancedFields.forEach((f) => body.appendChild(createCfgField(f)));
+    advanced.appendChild(body);
+    container.appendChild(advanced);
+  }
 }
 
 function toggleRowSecret(input, btn) {
@@ -1187,8 +1411,7 @@ function toggleRowSecret(input, btn) {
 function setAllSecrets(show) {
   $$('input[data-secret="1"]').forEach((input) => {
     input.type = show ? "text" : "password";
-    const row = input.closest(".field");
-    const eye = row && row.querySelector(".field-actions button:last-child");
+    const eye = input.closest(".cfgv-input-wrap")?.querySelector(".cfgv-reveal");
     if (eye) eye.textContent = show ? "Hide" : "Show";
   });
 }
@@ -1204,7 +1427,7 @@ function collectValues() {
 }
 
 function markRequired(missingAttrs) {
-  $$(".field").forEach((row) => row.classList.remove("invalid"));
+  $$(".cfgv-field").forEach((row) => row.classList.remove("invalid"));
   const envToAttr = {
     MONGODB_URI: "mongodb_uri",
     R2_ACCOUNT_ID: "r2_account_id",
@@ -1214,7 +1437,7 @@ function markRequired(missingAttrs) {
   (missingAttrs || []).forEach((env) => {
     const attr = envToAttr[env];
     if (attr) {
-      const row = $(`.field[data-attr="${attr}"]`);
+      const row = $(`.cfgv-field[data-attr="${attr}"]`);
       if (row) row.classList.add("invalid");
     }
   });
@@ -1360,9 +1583,17 @@ async function onOpenConfig() {
 function setChip(target, state) {
   const chip = $(`#chip-${target}`);
   if (!chip) return;
-  const text = { idle: `${target} idle`, testing: `${target} testing…`, ok: `${target} ✓`, fail: `${target} ✗` }[state];
+  const label = target === "mongo" ? "MongoDB" : "R2";
+  const text = {
+    idle: `${label} idle`,
+    testing: `${label} testing…`,
+    ok: `${label} connected`,
+    fail: `${label} failed`,
+  }[state];
   chip.textContent = text;
-  chip.className = `chip chip-${state}`;
+  chip.className = `cfgv-health-item chip chip-${state}`;
+  chip.classList.toggle("cfgv-health-item--ok", state === "ok");
+  chip.classList.toggle("cfgv-health-item--fail", state === "fail");
 }
 
 function setTestButtonsEnabled(enabled) {
@@ -1460,34 +1691,40 @@ async function loadDashboard() {
     api("/api/status"),
   ]);
 
-  if (cfgRes.ok && cfgRes.data) {
-    const data = cfgRes.data;
-    const el = $("#dash-config-status");
-    let html = "";
-    if (data.status_line) html += `<div>${escapeHtml(data.status_line)}</div>`;
-    const chips = [];
-    chips.push(`<span class="chip ${data.mongo_configured ? "chip-ok" : "chip-fail"}">mongo ${data.mongo_configured ? "✓" : "✗"}</span>`);
-    chips.push(`<span class="chip ${data.r2_configured ? "chip-ok" : "chip-fail"}">r2 ${data.r2_configured ? "✓" : "✗"}</span>`);
-    html += `<div class="chips" style="margin-top: 8px;">${chips.join(" ")}</div>`;
-    el.innerHTML = html;
-    updateCompleteness(data);
+  const cfgData = cfgRes.ok ? cfgRes.data : null;
+  const statsData = statsRes.ok && statsRes.data ? statsRes.data.stats : null;
+  if (cfgData) {
+    renderDashConfigChips(cfgData);
+    renderDashHeroSub(cfgData, statsData);
+    updateCompleteness(cfgData);
   } else {
-    $("#dash-config-status").innerHTML = `<span class="status-warn">Could not load config.</span>`;
+    renderDashConfigChips(null);
+    const sub = $("#dash-sub");
+    if (sub) sub.textContent = "Could not load configuration.";
   }
 
   const health = $("#dash-health");
   if (health) {
     if (statusRes.ok && statusRes.data.status) {
       const s = statusRes.data.status;
-      const pill = (name, ok, msg) =>
-        `<span class="health-pill ${ok ? "health-pill--ok" : "health-pill--fail"}" title="${escapeHtml(msg || "")}">${escapeHtml(name)} ${ok ? "OK" : "fail"}</span>`;
-      health.innerHTML =
-        pill("Mongo", s.mongo && s.mongo.ok, s.mongo && s.mongo.message) +
-        pill("R2", s.r2 && s.r2.ok, s.r2 && s.r2.message) +
-        (s.public_base
-          ? `<span class="health-pill" title="Public base"><a href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></span>`
-          : "") +
-        (s.webhook_configured ? `<span class="health-pill health-pill--ok">webhook on</span>` : "");
+      const row = (name, ok, msg, meta = "") =>
+        `<li class="dash-status-row">
+          <span class="dash-status-dot dash-status-dot--${ok ? "ok" : "fail"}"></span>
+          <span class="dash-status-name">${escapeHtml(name)}</span>
+          <span class="dash-status-meta" title="${escapeHtml(msg || "")}">${escapeHtml(meta || (ok ? "healthy" : "fail"))}</span>
+        </li>`;
+      let html = row("MongoDB Atlas", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
+      html += row("Cloudflare R2", s.r2 && s.r2.ok, s.r2 && s.r2.message);
+      html += row("API", true, "", "healthy");
+      if (s.public_base) {
+        html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
+          <span class="dash-status-name">Public base</span>
+          <a class="dash-status-meta" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
+      }
+      if (s.webhook_configured) {
+        html += row("Webhook", true, "", "on");
+      }
+      health.innerHTML = `<ul class="dash-status-list">${html}</ul>`;
     } else {
       health.innerHTML = `<span class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</span>`;
     }
@@ -1519,36 +1756,61 @@ async function loadDashboard() {
 
 function renderDashboardStats(stats, err) {
   const grid = $("#dash-stats");
+  if (!grid) return;
   grid.innerHTML = "";
-  const cards = [];
-  const add = (value, label) => {
-    const card = document.createElement("div");
-    card.className = "stat-card";
-    const v = document.createElement("div");
-    v.className = "stat-value";
-    v.textContent = String(value);
-    const l = document.createElement("div");
-    l.className = "stat-label";
-    l.textContent = label;
-    card.append(v, l);
-    grid.appendChild(card);
+  const add = (value, label, extraClass = "") => {
+    const item = document.createElement("div");
+    item.className = `dash-kpi-item stat-card ${extraClass}`.trim();
+    item.innerHTML = `<span class="dash-kpi-value stat-value">${escapeHtml(String(value))}</span>
+      <span class="dash-kpi-label stat-label">${escapeHtml(label)}</span>`;
+    grid.appendChild(item);
   };
   if (!stats) {
     add("—", err ? "Not configured" : "Total");
+    renderDashTypeBars(null);
     return;
   }
-  add(stats.total, "Total Memories");
+  add(stats.total, "Total");
   const byType = stats.by_type || {};
-  const order = ["note", "decision", "task", "fact", "reference", "code", "preference", "conversation"];
-  order.forEach((t) => {
-    if (byType[t]) add(byType[t], `${t}s`);
+  if (byType.decision) add(byType.decision, "Decisions");
+  const weekish = (byType.task || 0) + (byType.note || 0);
+  if (weekish) add(weekish, "Notes & tasks");
+  const agents = Object.keys(stats.by_project || {}).length;
+  if (agents) add(agents, "Projects");
+  if (!grid.children.length) add(stats.total || 0, "Total");
+  renderDashTypeBars(stats);
+}
+
+function renderDashTypeBars(stats) {
+  const list = $("#dash-type-bars");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!stats || !stats.by_type) {
+    list.innerHTML = `<li class="muted small">No type data yet.</li>`;
+    return;
+  }
+  const byType = stats.by_type || {};
+  const total = stats.total || 1;
+  const order = ["decision", "note", "task", "fact", "reference", "code", "preference", "conversation"];
+  order.forEach((type) => {
+    const n = byType[type];
+    if (!n) return;
+    const pct = Math.max(4, Math.round((n / total) * 100));
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="dash-bar-label">${escapeHtml(type)}</span>
+      <div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--${escapeHtml(type)}" style="width:${pct}%"></div></div>
+      <span class="dash-bar-num">${escapeHtml(String(n))}</span>`;
+    list.appendChild(li);
   });
-  if (!grid.children.length) add(0, "Total Memories");
+  if (!list.children.length) list.innerHTML = `<li class="muted small">No memories yet.</li>`;
 }
 
 function memoryCardEl(r, { selected = false, bulk = true } = {}) {
-  const wrap = document.createElement("div");
-  wrap.className = "mem-card" + (selected ? " is-selected" : "");
+  const useMemv = !!$("#mem-body")?.classList.contains("memv-pane");
+  const wrap = document.createElement(useMemv ? "button" : "div");
+  if (useMemv) wrap.type = "button";
+  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card") + (r.type || "note") +
+    (selected ? (useMemv ? " memv-row--on" : " is-selected") : "");
   wrap.dataset.id = r.id || "";
   wrap.setAttribute("role", "option");
   wrap.setAttribute("aria-selected", selected ? "true" : "false");
@@ -1559,7 +1821,26 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
   const tags = (r.tags || []).slice(0, 4);
   const checked = selectedMemIds.has(r.id) ? "checked" : "";
   const q = (($("#mem-query") || {}).value || "").trim();
-  wrap.innerHTML = `
+  if (useMemv) {
+    const tagStr = tags.length ? tags.join(", ") : "";
+    const sub = [type, tagStr, r.scope].filter(Boolean).join(" · ");
+    wrap.innerHTML = `
+      ${bulk ? `<input type="checkbox" class="mem-card-check memv-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
+      <span class="memv-dot" aria-hidden="true"></span>
+      <span class="memv-row-main">
+        <span class="memv-row-title">${highlightEscaped(title, q)}</span>
+        <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
+      </span>
+      <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      <div class="mem-card-menu" role="menu" hidden>
+        <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
+        <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
+        <button type="button" role="menuitem" data-action="download">Download .md</button>
+        <button type="button" role="menuitem" data-action="edit">Edit</button>
+        <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
+      </div>`;
+  } else {
+    wrap.innerHTML = `
     <div class="mem-card-top">
       <span style="display:inline-flex;align-items:center;gap:6px">
         ${bulk ? `<input type="checkbox" class="mem-card-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
@@ -1584,6 +1865,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
       <button type="button" role="menuitem" data-action="edit">Edit</button>
       <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
     </div>`;
+  }
   const check = wrap.querySelector(".mem-card-check");
   if (check) {
     check.addEventListener("click", (e) => e.stopPropagation());
@@ -1687,46 +1969,65 @@ function renderDashboardMemories(rows) {
   }
   wrap.innerHTML = "";
   rows.forEach((r) => {
-    const card = memoryCardEl(r, { bulk: false });
-    card.style.cursor = "pointer";
-    card.addEventListener("click", () => {
+    const type = r.type || "note";
+    const title = r.title || r.snippet || "(untitled)";
+    const tags = (r.tags || []).slice(0, 3).join(", ");
+    const when = relativeTime(r.updated_at || r.created_at);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "dash-feed-item";
+    btn.dataset.id = r.id || "";
+    btn.innerHTML = `<span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
+      <span class="dash-feed-body">
+        <span class="dash-feed-title">${escapeHtml(title)}</span>
+        <span class="dash-feed-meta muted small">${escapeHtml([tags, r.agent, when].filter(Boolean).join(" · "))}</span>
+      </span>
+      <span class="dash-feed-arrow" aria-hidden="true">→</span>`;
+    btn.addEventListener("click", () => {
       activateTab("memories");
       selectMemory(r.id);
     });
-    wrap.appendChild(card);
+    wrap.appendChild(btn);
   });
 }
 
 function renderDashboardActivity(rows) {
   const list = $("#dash-activity");
+  if (!list) return;
   list.innerHTML = "";
   if (!rows.length) {
-    list.innerHTML = `<p class="muted small">No recent activity.</p>`;
+    list.innerHTML = `<p class="dash-timeline-empty muted small">No recent activity.</p>`;
     return;
   }
-  rows.slice(0, 5).forEach((r) => {
-    const item = document.createElement("div");
-    item.className = "activity-item";
-    const icon = document.createElement("div");
-    icon.className = `activity-icon badge badge--${escapeHtml(r.type || "note")}`;
-    icon.textContent = (r.type || "n").slice(0, 1).toUpperCase();
-    const content = document.createElement("div");
-    content.className = "activity-content";
-    const title = document.createElement("div");
-    title.className = "activity-title";
-    title.textContent = r.title || r.snippet || "(untitled)";
-    const time = document.createElement("div");
-    time.className = "activity-time";
-    time.textContent = relativeTime(r.updated_at || r.created_at);
-    content.append(title, time);
-    item.append(icon, content);
-    item.style.cursor = "pointer";
-    item.addEventListener("click", () => {
+  const ol = document.createElement("ol");
+  ol.className = "dash-timeline-list";
+  rows.slice(0, 6).forEach((r) => {
+    const type = r.type || "note";
+    const title = r.title || r.snippet || "(untitled)";
+    const when = shortRelativeTime(r.updated_at || r.created_at);
+    const verb = memoryActivityVerb(r);
+    const meta = [r.agent, (r.tags || []).slice(0, 2).join(", ")].filter(Boolean).join(" · ");
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "dash-timeline-item";
+    btn.innerHTML = `<span class="dash-timeline-time" title="${escapeHtml(relativeTime(r.updated_at || r.created_at))}">${escapeHtml(when)}</span>
+      <span class="dash-timeline-body">
+        <span class="dash-timeline-row">
+          <span class="badge badge--${escapeHtml(type)} badge--xs">${escapeHtml(type)}</span>
+          <span class="dash-timeline-action">${escapeHtml(verb)}</span>
+        </span>
+        <span class="dash-timeline-title">${escapeHtml(title)}</span>
+        ${meta ? `<span class="dash-timeline-meta muted small">${escapeHtml(meta)}</span>` : ""}
+      </span>`;
+    btn.addEventListener("click", () => {
       activateTab("memories");
       selectMemory(r.id);
     });
-    list.appendChild(item);
+    li.appendChild(btn);
+    ol.appendChild(li);
   });
+  list.appendChild(ol);
 }
 
 // ── Memories tab ─────────────────────────────────────────────────────────
@@ -1934,9 +2235,10 @@ async function selectMemory(id) {
     if (el) el.disabled = false;
   });
 
-  $$(".mem-list .mem-card").forEach((c) => {
+  $$(".mem-list .mem-card, .mem-list .memv-row").forEach((c) => {
     const on = c.dataset.id === id;
     c.classList.toggle("is-selected", on);
+    c.classList.toggle("memv-row--on", on);
     c.setAttribute("aria-selected", on ? "true" : "false");
   });
 
@@ -2426,8 +2728,10 @@ async function boot() {
   $("#save-and-test").addEventListener("click", onSaveAndTest);
   $("#reload-creds").addEventListener("click", loadCredsValues);
   $("#show-secrets").addEventListener("change", (e) => setAllSecrets(e.target.checked));
-  $("#copy-config-path").addEventListener("click", onCopyConfigPath);
-  $("#open-config").addEventListener("click", onOpenConfig);
+  const copyCfgPath = $("#copy-config-path");
+  if (copyCfgPath) copyCfgPath.addEventListener("click", onCopyConfigPath);
+  const openCfg = $("#open-config");
+  if (openCfg) openCfg.addEventListener("click", onOpenConfig);
   $$('[data-test]').forEach((b) => b.addEventListener("click", () => runTest(b.dataset.test)));
   ["r2_account_id", "r2_endpoint"].forEach((attr) => {
     const el = $(`#f-${attr}`);
@@ -2454,7 +2758,9 @@ async function boot() {
   if (filtersToggle) {
     filtersToggle.addEventListener("click", () => {
       const wrap = $("#mem-filters");
-      const open = wrap && wrap.classList.toggle("open");
+      if (!wrap) return;
+      const hidden = wrap.classList.toggle("hidden");
+      const open = !hidden;
       filtersToggle.setAttribute("aria-expanded", open ? "true" : "false");
       filtersToggle.textContent = open ? "Hide filters" : "Filters";
     });
@@ -2524,6 +2830,31 @@ async function boot() {
     runTest("all");
   });
   $("#browse-memories-btn").addEventListener("click", () => activateTab("memories"));
+  const dashActivityAll = $("#dash-activity-all");
+  if (dashActivityAll) {
+    dashActivityAll.addEventListener("click", () => activateTab("memories"));
+  }
+  const dashSearch = $("#dash-search-form");
+  if (dashSearch) {
+    dashSearch.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = ($("#dash-search-input")?.value || "").trim();
+      activateTab("memories");
+      const memQ = $("#mem-query");
+      if (memQ && q) memQ.value = q;
+      memPage = 1;
+      loadMemories();
+    });
+  }
+  $$("[data-go]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const go = btn.dataset.go;
+      if (go === "configure") activateTab("configure");
+      else if (go === "memories") activateTab("memories");
+      else if (go === "tokens") activateTab("tokens");
+      else if (go === "skill") activateTab("skill");
+    });
+  });
 
   // API tokens.
   $("#tok-form").addEventListener("submit", onCreateToken);

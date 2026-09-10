@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <title>memory — Web UI</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260912e" />
+  <link rel="stylesheet" href="/static/redesign.css?v=20260912e" />
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="apple-touch-icon" href="/static/logo.svg" />
 </head>
@@ -81,8 +82,8 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="audit"><span class="tab-ico" aria-hidden="true">🕘</span><span class="tab-label">Audit</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="skill"><span class="tab-ico" aria-hidden="true">✦</span><span class="tab-label">Skill</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="help"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-label">Help</span></button>
-    <button class="tab tab--more" id="tabs-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="tabs-more-menu">
-      <span class="tab-ico" aria-hidden="true">⋯</span><span class="tab-label">More</span>
+    <button class="tab tab--more" id="tabs-more" type="button" role="button" aria-haspopup="menu" aria-expanded="false" aria-controls="tabs-more-menu" title="Skill and Help">
+      <span class="tab-ico" aria-hidden="true">⋯</span><span class="tab-label" id="tabs-more-label">More</span>
     </button>
   </nav>
   <div class="tabs-more-menu" id="tabs-more-menu" role="menu" aria-label="More sections" hidden>
@@ -103,212 +104,261 @@
     <nav class="app-menu-nav" id="app-menu-nav"></nav>
   </aside>
 
-  <main class="content" id="main-content">
-    <aside class="sidebar" id="dash-sidebar">
-      <h2>Overview</h2>
-      <div id="dash-stats" class="stats-grid">
-        <div class="stat-card"><div class="stat-value">—</div><div class="stat-label">Total</div></div>
-      </div>
-      <h2>Recent Activity</h2>
-      <div id="dash-activity" class="activity-list">
-        <p class="muted small">Loading…</p>
-      </div>
-    </aside>
-
+    <main class="content" id="main-content">
     <section class="panels">
-      <!-- Dashboard -->
-      <div class="panel panel--active" id="tab-dashboard">
-        <div class="panel-card">
-          <div class="main-header">
-            <h2>Dashboard</h2>
-            <div class="toolbar toolbar--stack-sm">
-              <button class="btn btn--accent" id="store-memory-btn" type="button">Store New Memory</button>
-              <button class="btn" id="test-connections-btn" type="button">Test Connections</button>
-              <button class="btn btn--ghost" id="browse-memories-btn" type="button">Browse Memories</button>
-            </div>
+  <!-- Dashboard -->
+  <div class="panel panel--active" id="tab-dashboard">
+    <div class="dash">
+      <header class="dash-hero">
+        <div class="dash-hero-text">
+          <h2 class="dash-title">Dashboard</h2>
+          <p id="dash-sub" class="dash-sub muted">Loading…</p>
+        </div>
+        <form class="dash-search" id="dash-search-form" role="search">
+          <svg class="dash-search-ico" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
+          <input type="search" class="dash-search-input" id="dash-search-input" placeholder="Search memories, tags, decisions…" autocomplete="off" />
+          <kbd class="dash-search-kbd">/</kbd>
+        </form>
+      </header>
+
+      <div class="dash-bento">
+        <div class="dash-card dash-kpi">
+          <h3 class="dash-card-title">Overview</h3>
+          <div id="dash-stats" class="dash-kpi-grid stats-grid">
+            <div class="stat-card"><div class="stat-value">—</div><div class="stat-label">Total</div></div>
           </div>
-          <div id="dash-config-status" class="completeness">Loading…</div>
-          <div id="dash-health" class="health-strip" aria-live="polite">
+        </div>
+
+        <div class="dash-card dash-actions">
+          <h3 class="dash-card-title">Quick actions</h3>
+          <div class="dash-action-grid">
+            <button type="button" class="dash-action btn btn--accent" id="store-memory-btn">
+              <span class="dash-action-ico">+</span>
+              <span>Store memory</span>
+            </button>
+            <button type="button" class="dash-action btn" id="browse-memories-btn">
+              <span class="dash-action-ico">⌕</span>
+              <span>Browse all</span>
+            </button>
+            <button type="button" class="dash-action btn" id="test-connections-btn">
+              <span class="dash-action-ico">⚡</span>
+              <span>Test connections</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dash-card dash-status">
+          <div class="dash-card-head">
+            <h3 class="dash-card-title">Infrastructure</h3>
+            <div id="dash-config-status" class="dash-config-chips" aria-label="Backend configuration"></div>
+          </div>
+          <div id="dash-health" class="health-strip dash-status-list" aria-live="polite">
             <span class="muted small">Backend health loading…</span>
           </div>
-          <h3 class="section-title">Recent memories</h3>
-          <div class="card-list" id="dash-memories">
+        </div>
+
+        <div class="dash-card dash-types">
+          <h3 class="dash-card-title">By type</h3>
+          <ul class="dash-bar-list" id="dash-type-bars">
+            <li class="muted small">Loading…</li>
+          </ul>
+        </div>
+
+        <div class="dash-card dash-recent">
+          <div class="dash-card-head">
+            <h3 class="dash-card-title">Recent memories</h3>
+          </div>
+          <div class="card-list dash-feed" id="dash-memories">
             <p class="muted small empty-inline">Loading…</p>
           </div>
         </div>
-      </div>
 
-      <!-- Configure -->
-      <div class="panel" id="tab-configure">
-        <div class="panel-card">
-          <h2>Configure</h2>
-          <div id="setup-guide" class="setup-guide" aria-label="Setup progress">
-            <div class="setup-step" data-step="mongo"><span class="setup-dot"></span><span>1. MongoDB Atlas</span></div>
-            <div class="setup-step" data-step="r2"><span class="setup-dot"></span><span>2. Cloudflare R2</span></div>
-            <div class="setup-step" data-step="test"><span class="setup-dot"></span><span>3. Test &amp; Save</span></div>
+        <div class="dash-card dash-timeline">
+          <div class="dash-card-head">
+            <h3 class="dash-card-title">Activity</h3>
+            <button type="button" class="btn btn--ghost btn--xs" id="dash-activity-all">View all</button>
           </div>
-          <p class="form-intro muted">Connect MongoDB Atlas (search index) and Cloudflare R2 (content store). Credentials go to <code>creds.db</code>; settings to <code>config.toml</code> (0600).</p>
-          <form id="creds-form">
-            <div id="creds-fields"></div>
-            <div class="form-row--hint"><span id="endpoint-hint" class="muted small"></span></div>
-
-            <div class="test-bar">
-              <div class="test-buttons">
-                <button type="button" class="btn" data-test="mongo">Test Mongo</button>
-                <button type="button" class="btn" data-test="r2">Test R2</button>
-                <button type="button" class="btn" data-test="all">Test All</button>
-              </div>
-              <div class="chips">
-                <span id="chip-mongo" class="chip chip-idle">mongo idle</span>
-                <span id="chip-r2" class="chip chip-idle">r2 idle</span>
-              </div>
-            </div>
-            <div id="test-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
-
-            <div id="completeness-text" class="completeness"></div>
-
-            <div class="actions actions--sticky">
-              <button type="submit" class="btn btn--accent">Save</button>
-              <button type="button" class="btn btn--accent" id="save-and-test">Save &amp; Test All</button>
-              <button type="button" class="btn" id="reload-creds">Reload</button>
-              <label class="checkbox"><input type="checkbox" id="show-secrets" /> Show secrets</label>
-              <span class="actions-spacer"></span>
-              <button type="button" class="btn btn--ghost" id="copy-config-path">Copy config path</button>
-              <button type="button" class="btn btn--ghost" id="open-config">Config file</button>
-            </div>
-            <div id="status-log" class="status-log" aria-live="polite"></div>
-          </form>
-
-          <h3 class="section-title">Resolved config</h3>
-          <div class="actions">
-            <button type="button" class="btn" id="cfg-refresh">Refresh</button>
-            <button type="button" class="btn btn--ghost" id="cfg-copy-path">Copy path</button>
-            <button type="button" class="btn btn--ghost" id="cfg-open-file">Open file</button>
-            <button type="button" class="btn btn--ghost" id="cfg-open-folder">Open folder</button>
-          </div>
-          <div id="config-rows" class="config-rows"></div>
-          <div id="config-status" class="config-status muted"></div>
-        </div>
-      </div>
-
-      <!-- Memories -->
-      <div class="panel" id="tab-memories">
-        <div class="panel-card">
-          <div class="main-header">
-            <h2>Memories</h2>
-            <div class="toolbar">
-              <button class="btn btn--accent" id="mem-store-btn" type="button">Store New Memory</button>
-            </div>
-          </div>
-
-          <div class="mem-toolbar">
-            <div class="mem-search-row">
-              <input type="search" id="mem-query" class="input mem-search" placeholder="Search memories…  ( / )" />
-              <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
-            </div>
-            <div class="mem-filters" id="mem-filters">
-              <label class="inline-field"><span class="muted">type</span>
-                <select id="mem-type" class="select"></select>
-              </label>
-              <label class="inline-field"><span class="muted">scope</span>
-                <select id="mem-scope" class="select"></select>
-              </label>
-              <label class="inline-field"><span class="muted">when</span>
-                <select id="mem-days" class="select">
-                  <option value="" selected>any time</option>
-                  <option value="1">last 24h</option>
-                  <option value="7">last 7 days</option>
-                  <option value="30">last 30 days</option>
-                </select>
-              </label>
-              <label class="inline-field"><span class="muted">agent</span>
-                <input id="mem-agent" class="input" type="text" placeholder="e.g. claude" style="width:7rem" />
-              </label>
-              <label class="inline-field"><span class="muted">per page</span>
-                <select id="mem-page-size" class="select">
-                  <option value="10">10</option>
-                  <option value="20" selected>20</option>
-                  <option value="50">50</option>
-                  <option value="100">100</option>
-                </select>
-              </label>
-              <button type="button" class="btn" id="mem-refresh">Refresh</button>
-            </div>
-            <div class="mem-actions">
-              <button type="button" class="btn btn--danger" id="mem-bulk-delete" disabled>Delete selected</button>
-            </div>
-          </div>
-          <div id="mem-filter-chips" class="filter-chips" aria-live="polite"></div>
-
-          <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
-          <p id="mem-status" class="mem-status muted" aria-live="polite"></p>
-
-          <div class="mem-body" id="mem-body">
-            <div class="mem-list-pane">
-              <div id="mem-list" class="mem-list" role="listbox" aria-label="Memory list">
-                <div class="empty-state">
-                  <div class="empty-state-title">Loading memories…</div>
-                  <div class="empty-state-desc muted">Fetching the first page.</div>
-                </div>
-              </div>
-              <div class="pager" id="mem-pager" aria-label="Pagination">
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-first" title="First page">«</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-prev" title="Previous page">‹ Prev</button>
-                <span class="pager-info muted small" id="mem-page-info">Page 1</span>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-next" title="Next page">Next ›</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-page-last" title="Last page">»</button>
-              </div>
-            </div>
-            <div class="mem-detail-wrap" id="mem-detail-wrap">
-              <div class="mem-detail-bar">
-                <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="mem-back">← Back</button>
-                <div class="mem-detail-actions">
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
-                  <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
-                </div>
-              </div>
-              <div id="mem-detail-meta" class="mem-detail-meta muted small">Select a memory to preview.</div>
-              <div id="mem-detail" class="mem-detail md-body muted">Select a memory to preview.</div>
-              <div id="mem-inline-edit-wrap" class="mem-inline-edit hidden">
-                <textarea id="mem-inline-textarea" class="input" rows="12" spellcheck="false" aria-label="Edit memory content"></textarea>
-                <div class="mem-inline-actions">
-                  <button type="button" class="btn btn--accent btn--xs" id="mem-inline-save">Save</button>
-                  <button type="button" class="btn btn--ghost btn--xs" id="mem-inline-cancel">Cancel</button>
-                </div>
-              </div>
-              <div id="mem-related" class="mem-related muted small"></div>
-            </div>
+          <div id="dash-activity" class="dash-activity">
+            <p class="muted small">Loading…</p>
           </div>
         </div>
       </div>
+    </div>
+  </div>
 
-      <!-- API Tokens -->
-      <div class="panel" id="tab-tokens">
-        <div class="panel-card">
-          <div class="main-header">
-            <h2>API Tokens</h2>
-            <div class="toolbar">
-              <button class="btn" id="tok-refresh" type="button">Refresh</button>
+  <!-- Configure -->
+  <div class="panel" id="tab-configure">
+    <div class="cfgv">
+      <header class="cfgv-head">
+        <div>
+          <h2 class="cfgv-title">Configure</h2>
+          <p class="cfgv-sub muted small">Credentials saved to <code>creds.db</code> · settings in <code>config.toml</code></p>
+        </div>
+        <div class="cfgv-health" aria-live="polite">
+          <span class="cfgv-health-item cfgv-health-item--idle" id="chip-mongo">mongo idle</span>
+          <span class="cfgv-health-item cfgv-health-item--idle" id="chip-r2">r2 idle</span>
+        </div>
+      </header>
+
+      <div id="setup-guide" class="setup-guide cfgv-guide" aria-label="Setup progress">
+        <div class="setup-step" data-step="mongo"><span class="setup-dot"></span><span>1. MongoDB Atlas</span></div>
+        <div class="setup-step" data-step="r2"><span class="setup-dot"></span><span>2. Cloudflare R2</span></div>
+        <div class="setup-step" data-step="test"><span class="setup-dot"></span><span>3. Test &amp; Save</span></div>
+      </div>
+
+      <form class="cfgv-form" id="creds-form" autocomplete="off">
+        <div id="creds-fields" class="cfgv-fields"></div>
+
+        <div id="test-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
+
+        <footer class="cfgv-foot">
+          <div class="cfgv-foot-primary">
+            <button type="submit" class="btn btn--accent">Save</button>
+            <button type="button" class="btn" id="save-and-test">Save &amp; test all</button>
+            <button type="button" class="btn btn--ghost" id="reload-creds">Reload</button>
+          </div>
+          <label class="cfgv-show-secrets">
+            <input type="checkbox" id="show-secrets" /> Show all secrets
+          </label>
+          <div id="completeness-text" class="completeness cfgv-completeness hidden" aria-hidden="true"></div>
+          <div id="status-log" class="status-log cfgv-log" aria-live="polite"></div>
+        </footer>
+      </form>
+
+      <details class="cfgv-resolved">
+        <summary class="cfgv-resolved-summary">Resolved config (masked)</summary>
+        <div class="cfgv-resolved-body">
+          <div class="actions cfgv-resolved-actions">
+            <button type="button" class="btn btn--ghost btn--xs" id="cfg-refresh">Refresh</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="cfg-copy-path">Copy path</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="cfg-open-file">Open file</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="cfg-open-folder">Open folder</button>
+          </div>
+          <div id="config-rows" class="config-rows cfgv-kv"></div>
+          <div id="config-status" class="config-status muted small"></div>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- Memories -->
+  <div class="panel" id="tab-memories">
+    <div class="memv">
+      <header class="memv-top">
+        <div class="memv-search-wrap mem-search-row">
+          <svg class="memv-search-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
+          <input type="search" id="mem-query" class="memv-search-input input mem-search" placeholder="Search memories…  ( / )" autocomplete="off" />
+        </div>
+        <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
+        <button type="button" class="btn btn--accent" id="mem-store-btn">Store</button>
+      </header>
+
+      <div class="memv-filters mem-filters hidden" id="mem-filters">
+        <label class="inline-field"><span class="muted">type</span>
+          <select id="mem-type" class="select select--sm"></select>
+        </label>
+        <label class="inline-field"><span class="muted">scope</span>
+          <select id="mem-scope" class="select select--sm"></select>
+        </label>
+        <label class="inline-field"><span class="muted">when</span>
+          <select id="mem-days" class="select select--sm">
+            <option value="" selected>any time</option>
+            <option value="1">last 24h</option>
+            <option value="7">last 7 days</option>
+            <option value="30">last 30 days</option>
+          </select>
+        </label>
+        <label class="inline-field"><span class="muted">agent</span>
+          <input id="mem-agent" class="input" type="text" placeholder="e.g. claude" />
+        </label>
+        <label class="inline-field"><span class="muted">per page</span>
+          <select id="mem-page-size" class="select select--sm">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-refresh">Refresh</button>
+        <button type="button" class="btn btn--danger btn--xs" id="mem-bulk-delete" disabled>Delete selected</button>
+      </div>
+
+      <div id="mem-filter-chips" class="filter-chips memv-chips" aria-live="polite"></div>
+      <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
+      <p id="mem-status" class="memv-status mem-status muted small" aria-live="polite"></p>
+
+      <div class="memv-pane mem-body" id="mem-body">
+        <div class="memv-list-pane mem-list-pane">
+          <div class="memv-list">
+            <div id="mem-list" class="mem-list" role="listbox" aria-label="Memory list">
+              <div class="empty-state">
+                <div class="empty-state-title">Loading memories…</div>
+                <div class="empty-state-desc muted">Fetching the first page.</div>
+              </div>
             </div>
           </div>
-          <p class="form-intro muted">
-            Issue Bearer tokens for LLMs and scripts. Tokens never access Configure;
-            use scopes for memory read / write / delete. Secret is shown once at create.
-          </p>
+          <div class="pager memv-pager" id="mem-pager" aria-label="Pagination">
+            <button type="button" class="btn btn--ghost btn--xs" id="mem-page-first" title="First page">«</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="mem-page-prev" title="Previous page">‹ Prev</button>
+            <span class="pager-info muted small" id="mem-page-info">Page 1</span>
+            <button type="button" class="btn btn--ghost btn--xs" id="mem-page-next" title="Next page">Next ›</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="mem-page-last" title="Last page">»</button>
+          </div>
+        </div>
 
-          <h3 class="section-title">Create token</h3>
-          <form id="tok-form" class="tok-form">
-            <div class="tok-form-grid">
-              <label class="inline-field"><span class="muted">Name</span>
-                <input id="tok-name" class="input" type="text" placeholder="e.g. claude-code" required />
-              </label>
-              <label class="inline-field"><span class="muted">Preset</span>
-                <select id="tok-preset" class="select">
+        <article class="memv-detail">
+          <div class="mem-detail-wrap" id="mem-detail-wrap">
+            <header class="memv-detail-head mem-detail-bar">
+              <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="mem-back">← Back</button>
+              <div class="memv-detail-actions mem-detail-actions">
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
+                <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
+              </div>
+            </header>
+            <div id="mem-detail-meta" class="memv-detail-meta mem-detail-meta muted small">Select a memory to preview.</div>
+            <div id="mem-detail" class="memv-detail-body mem-detail md-body muted">Select a memory to preview.</div>
+            <div id="mem-inline-edit-wrap" class="mem-inline-edit hidden">
+              <textarea id="mem-inline-textarea" class="input" rows="12" spellcheck="false" aria-label="Edit memory content"></textarea>
+              <div class="mem-inline-actions">
+                <button type="button" class="btn btn--accent btn--xs" id="mem-inline-save">Save</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-inline-cancel">Cancel</button>
+              </div>
+            </div>
+            <div id="mem-related" class="mem-related muted small"></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tokens -->
+  <div class="panel" id="tab-tokens">
+    <div class="tokv">
+      <header class="tokv-head">
+        <div>
+          <h2 class="tokv-title">API tokens</h2>
+          <p class="tokv-sub muted small">Bearer tokens for LLMs and scripts · secret shown once at create</p>
+        </div>
+        <button type="button" class="btn btn--ghost btn--xs" id="tok-refresh">Refresh</button>
+      </header>
+
+      <div class="tokv-grid">
+        <section class="tokv-card" aria-labelledby="tokv-create-title">
+          <h3 class="tokv-card-title" id="tokv-create-title">Create token</h3>
+          <form class="tokv-form" id="tok-form">
+            <label class="tokv-field">
+              <span class="tokv-label">Name</span>
+              <input type="text" class="tokv-input input" id="tok-name" placeholder="e.g. claude-code" required />
+            </label>
+            <div class="tokv-field-row">
+              <label class="tokv-field">
+                <span class="tokv-label">Preset</span>
+                <select class="tokv-input tokv-select select" id="tok-preset">
                   <option value="read">Read only</option>
                   <option value="write">Write only</option>
                   <option value="read_write" selected>Read + write</option>
@@ -322,8 +372,9 @@
                   </optgroup>
                 </select>
               </label>
-              <label class="inline-field"><span class="muted">Expires</span>
-                <select id="tok-expiry" class="select">
+              <label class="tokv-field">
+                <span class="tokv-label">Expires</span>
+                <select class="tokv-input tokv-select select" id="tok-expiry">
                   <option value="30" selected>30 days</option>
                   <option value="7">7 days</option>
                   <option value="90">90 days</option>
@@ -331,21 +382,22 @@
                 </select>
               </label>
             </div>
-            <label class="inline-field tok-ips"><span class="muted">Allowed IPs (optional, one per line or CIDR)</span>
-              <textarea id="tok-ips" class="input tok-textarea" rows="2" placeholder="leave empty = any IP"></textarea>
+            <label class="tokv-field">
+              <span class="tokv-label">Allowed IPs <span class="muted">(optional)</span></span>
+              <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One per line or CIDR — empty = any IP"></textarea>
             </label>
-            <div class="actions">
-              <button type="submit" class="btn btn--accent">Create token</button>
-            </div>
-            <p id="tok-form-status" class="mem-status muted" aria-live="polite"></p>
+            <button type="submit" class="btn btn--accent">Create token</button>
+            <p id="tok-form-status" class="mem-status muted small" aria-live="polite"></p>
           </form>
+        </section>
 
-          <h3 class="section-title">Issued tokens</h3>
-          <div id="tok-list" class="card-list tok-card-list">
+        <section class="tokv-card tokv-card--list" aria-labelledby="tokv-list-title">
+          <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
+          <div id="tok-list" class="tokv-list card-list tok-card-list">
             <p class="muted small empty-inline">Loading…</p>
           </div>
-          <div class="mem-table-wrap tok-table-wrap">
-            <table class="mem-table" id="tok-table">
+          <div class="mem-table-wrap tok-table-wrap hidden">
+            <table class="mem-table tok-table" id="tok-table">
               <thead>
                 <tr>
                   <th>name</th>
@@ -362,174 +414,251 @@
               </tbody>
             </table>
           </div>
-
-          <h3 class="section-title">LLM usage</h3>
-          <pre class="mem-detail" id="tok-usage-example">curl -H "Authorization: Bearer mem_…" \
-  "http://HOST:8080/api/memories?q=search"</pre>
-        </div>
+        </section>
       </div>
 
-      <!-- Audit log -->
-      <div class="panel" id="tab-audit">
-        <div class="panel-card">
-          <div class="main-header">
-            <h2>Audit log</h2>
-            <div class="toolbar">
-              <button class="btn" id="audit-refresh" type="button">Refresh</button>
-            </div>
-          </div>
-          <p class="form-intro muted">
-            Who did what in the last 30 days: logins plus memory and token mutations,
-            grouped by the actor (admin session or API token name). Readable by the
-            admin session only — Bearer tokens never see it.
-          </p>
+      <section class="tokv-usage">
+        <h3 class="tokv-card-title">LLM usage</h3>
+        <pre class="tokv-code mem-detail" id="tok-usage-example">curl -H "Authorization: Bearer mem_…" \
+  "http://HOST:8080/api/memories?q=search"</pre>
+        <p class="muted small">Tokens access memory APIs only — not Configure, Audit, or admin routes.</p>
+      </section>
+    </div>
+  </div>
 
-          <div class="audit-toolbar">
-            <label class="inline-field"><span class="muted">name</span>
-              <select id="audit-user" class="select" aria-label="Filter by actor name">
-                <option value="">all names</option>
-              </select>
-            </label>
-            <label class="inline-field"><span class="muted">action</span>
-              <select id="audit-action" class="select">
-                <option value="">all actions</option>
+  <!-- Audit -->
+  <div class="panel" id="tab-audit">
+    <div class="audv">
+      <header class="audv-head">
+        <div>
+          <h2 class="audv-title">Audit log</h2>
+          <p class="audv-sub muted small">Admin session only · logins + memory &amp; token mutations</p>
+        </div>
+        <button type="button" class="btn btn--ghost btn--xs" id="audit-refresh">Refresh</button>
+      </header>
+
+      <div class="audv-toolbar">
+        <div class="audv-filters">
+          <label class="audv-filter">
+            <span class="audv-label">Actor</span>
+            <select class="audv-input audv-select" id="audit-user" aria-label="Filter by actor">
+              <option value="">All actors</option>
+            </select>
+          </label>
+          <label class="audv-filter">
+            <span class="audv-label">Action</span>
+            <select class="audv-input audv-select" id="audit-action">
+              <option value="">All actions</option>
+              <optgroup label="Auth">
                 <option value="auth.login">auth.login</option>
                 <option value="auth.login_failed">auth.login_failed</option>
                 <option value="auth.logout">auth.logout</option>
+              </optgroup>
+              <optgroup label="Memory">
                 <option value="memory.store">memory.store</option>
                 <option value="memory.update">memory.update</option>
                 <option value="memory.delete">memory.delete</option>
                 <option value="memory.bulk_delete">memory.bulk_delete</option>
+              </optgroup>
+              <optgroup label="Tokens">
                 <option value="token.create">token.create</option>
                 <option value="token.update">token.update</option>
                 <option value="token.revoke">token.revoke</option>
                 <option value="token.delete">token.delete</option>
-              </select>
-            </label>
-            <label class="inline-field"><span class="muted">window</span>
-              <select id="audit-days" class="select">
-                <option value="1">last 24h</option>
-                <option value="7">last 7 days</option>
-                <option value="30" selected>last 30 days</option>
-              </select>
-            </label>
-          </div>
+              </optgroup>
+            </select>
+          </label>
+          <label class="audv-filter audv-filter--narrow">
+            <span class="audv-label">Window</span>
+            <select class="audv-input audv-select" id="audit-days">
+              <option value="1">24h</option>
+              <option value="7">7 days</option>
+              <option value="30" selected>30 days</option>
+            </select>
+          </label>
+        </div>
+        <div id="audit-chips" class="audv-actors" aria-label="Quick filter by actor" aria-live="polite"></div>
+      </div>
 
-          <div id="audit-chips" class="filter-chips" aria-live="polite"></div>
-          <p id="audit-status" class="mem-status muted" aria-live="polite"></p>
+      <p id="audit-status" class="audv-status muted small" role="status" aria-live="polite"></p>
 
-          <div class="mem-table-wrap audit-table-wrap">
-            <table class="mem-table" id="audit-table">
-              <thead>
-                <tr>
-                  <th>time</th>
-                  <th>name</th>
-                  <th>kind</th>
-                  <th>action</th>
-                  <th>resource</th>
-                  <th>outcome</th>
-                  <th>ip</th>
-                  <th>details</th>
-                </tr>
-              </thead>
-              <tbody id="audit-tbody">
-                <tr><td colspan="8" class="muted">Loading…</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <div class="audv-table-wrap">
+        <table class="audv-table" id="audit-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Actor</th>
+              <th>Action</th>
+              <th>Resource</th>
+              <th>Outcome</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody">
+            <tr><td colspan="5" class="audv-empty muted">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
 
-          <div class="pager" id="audit-pager" aria-label="Pagination">
-            <button type="button" class="btn btn--ghost btn--xs" id="audit-page-prev" title="Previous page">‹ Prev</button>
-            <span class="pager-info muted small" id="audit-page-info">Page 1</span>
-            <button type="button" class="btn btn--ghost btn--xs" id="audit-page-next" title="Next page">Next ›</button>
+      <footer class="audv-pager" id="audit-pager" aria-label="Pagination">
+        <button type="button" class="btn btn--ghost btn--xs" id="audit-page-prev" title="Previous page">‹ Prev</button>
+        <span class="muted small" id="audit-page-info">Page 1</span>
+        <button type="button" class="btn btn--ghost btn--xs" id="audit-page-next" title="Next page">Next ›</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Skill -->
+  <div class="panel" id="tab-skill">
+    <div class="sklv">
+      <header class="sklv-head">
+        <div class="sklv-head-text">
+          <h2 class="sklv-title">LLM skill prompt</h2>
+          <p class="sklv-sub muted small">Teach agents to use this server via HTTP API or local MCP</p>
+        </div>
+        <div class="sklv-head-actions">
+          <button type="button" class="btn btn--accent" id="skill-copy-prompt">Copy prompt</button>
+          <button type="button" class="btn btn--ghost" id="skill-refresh">Refresh</button>
+        </div>
+      </header>
+
+      <div class="sklv-toolbar">
+        <div class="sklv-toolbar-group">
+          <span class="sklv-toolbar-label">Resources</span>
+          <div class="sklv-links">
+            <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-guide" href="/api/guide" target="_blank" rel="noopener">API guide</a>
+            <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-docs" href="/docs" target="_blank" rel="noopener">OpenAPI UI</a>
+            <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-openapi" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
+            <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-prompt-raw" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">Raw prompt</a>
+            <a class="sklv-link btn btn--accent btn--xs" id="skill-link-pack" href="/api/skill-pack.zip">Skill pack</a>
           </div>
+        </div>
+        <div class="sklv-toolbar-group sklv-toolbar-group--actions">
+          <button type="button" class="btn btn--ghost btn--xs" id="skill-copy-guide-url">Copy guide URL</button>
         </div>
       </div>
 
-      <!-- Skill prompt + OpenAPI -->
-      <div class="panel" id="tab-skill">
-        <div class="panel-card">
-          <div class="main-header">
-            <h2>LLM Skill prompt</h2>
-            <div class="toolbar">
-              <button type="button" class="btn btn--accent" id="skill-copy-prompt">Copy prompt</button>
-              <button type="button" class="btn" id="skill-refresh">Refresh</button>
-            </div>
+      <p id="skill-docs-hint" class="sklv-banner muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
+      <p id="skill-status" class="sklv-status muted small" role="status" aria-live="polite"></p>
+
+      <div class="sklv-grid">
+        <section class="sklv-card sklv-card--prompt" aria-labelledby="sklv-prompt-title">
+          <div class="sklv-card-head">
+            <h3 class="sklv-card-title" id="sklv-prompt-title">Prompt preview</h3>
+            <span class="sklv-card-meta muted small" id="skill-prompt-meta"></span>
           </div>
-          <p class="form-intro muted">
-            Paste this prompt into Claude / Cursor / ChatGPT (or save as a skill) so the model
-            uses <strong>this server</strong> as remote memory via the HTTP API.
-            Create a Bearer token under <strong>Tokens</strong> first, then put it in
-            <code>MEMORY_API_TOKEN</code>.
-          </p>
+          <pre class="sklv-prompt" id="skill-prompt-body" tabindex="0">Loading…</pre>
+        </section>
 
-          <div class="skill-links">
-            <a class="btn btn--ghost" id="skill-link-docs" href="/docs" target="_blank" rel="noopener">OpenAPI Swagger UI</a>
-            <a class="btn btn--ghost" id="skill-link-openapi" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
-            <a class="btn btn--ghost" id="skill-link-guide" href="/api/guide" target="_blank" rel="noopener">JSON API guide</a>
-            <a class="btn btn--ghost" id="skill-link-prompt-raw" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">Raw prompt</a>
-            <a class="btn btn--accent" id="skill-link-pack" href="/api/skill-pack.zip">Download skill pack (.zip)</a>
-            <button type="button" class="btn btn--ghost" id="skill-copy-guide-url">Copy guide URL</button>
-          </div>
-          <p id="skill-docs-hint" class="muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
-          <p id="skill-status" class="mem-status muted" aria-live="polite"></p>
+        <section class="sklv-card sklv-card--api" aria-labelledby="sklv-api-title">
+          <h3 class="sklv-card-title" id="sklv-api-title">API quick reference</h3>
+          <div id="skill-api-summary" class="sklv-api-body">Loading…</div>
+        </section>
+      </div>
+    </div>
+  </div>
 
-          <h3 class="section-title">Prompt (copy whole block)</h3>
-          <pre class="mem-detail skill-prompt-pre" id="skill-prompt-body">Loading…</pre>
-
-          <h3 class="section-title">API quick reference</h3>
-          <div id="skill-api-summary" class="skill-api-summary muted small">Loading…</div>
+  <!-- Help -->
+  <div class="panel" id="tab-help">
+    <div class="helpv">
+      <header class="helpv-head">
+        <div>
+          <h2 class="helpv-title">Help &amp; documentation</h2>
+          <p class="helpv-sub muted small">Configure backends, browse memories, connect LLM clients via API or MCP.</p>
         </div>
+      </header>
+      <p id="help-docs-hint" class="muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
+
+      <div class="helpv-quick">
+        <button type="button" class="helpv-quick-card" data-go="configure">
+          <span class="helpv-quick-ico" aria-hidden="true">⚙</span>
+          <span class="helpv-quick-label">Configure</span>
+          <span class="helpv-quick-desc muted small">MongoDB + R2 setup</span>
+        </button>
+        <a class="helpv-quick-card" href="/api/guide" target="_blank" rel="noopener">
+          <span class="helpv-quick-ico" aria-hidden="true">{}</span>
+          <span class="helpv-quick-label">API guide</span>
+          <span class="helpv-quick-desc muted small">MCP + HTTP JSON</span>
+        </a>
+        <a class="helpv-quick-card" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">
+          <span class="helpv-quick-ico" aria-hidden="true">✦</span>
+          <span class="helpv-quick-label">Skill prompt</span>
+          <span class="helpv-quick-desc muted small">LLM install doc</span>
+        </a>
+        <a class="helpv-quick-card" href="/docs" target="_blank" rel="noopener">
+          <span class="helpv-quick-ico" aria-hidden="true">⌘</span>
+          <span class="helpv-quick-label">OpenAPI</span>
+          <span class="helpv-quick-desc muted small">Swagger UI</span>
+        </a>
       </div>
 
-      <!-- Help -->
-      <div class="panel" id="tab-help">
-        <div class="panel-card">
-          <div class="help-content">
-            <h2>Help &amp; Documentation</h2>
-            <p>Use this UI to configure the memory system and browse, search, store, and delete memories.</p>
-            <p id="help-docs-hint" class="muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
+      <div class="helpv-grid helpv-grid--2">
+        <section class="helpv-card" aria-labelledby="helpv-mcp-title">
+          <h3 class="helpv-card-title" id="helpv-mcp-title">MCP setup (local agents)</h3>
+          <ol class="helpv-steps">
+            <li><code>pip install -e server</code> from the memory repo</li>
+            <li><code>memory setup</code> — MongoDB Atlas + Cloudflare R2</li>
+            <li><code>memory mcp install</code> — register in Cursor, Claude, Codex, …</li>
+            <li>Verify: call <code>memory_stats()</code> from your agent</li>
+          </ol>
+        </section>
 
-            <h3>Getting Started</h3>
-            <ol>
-              <li>Open the <strong>Configure</strong> tab and enter your MongoDB Atlas connection string and Cloudflare R2 credentials.</li>
-              <li>Click <strong>Test All</strong> to verify both backends, then <strong>Save</strong>.</li>
-              <li>Use <strong>Store New Memory</strong> to add a memory, and the <strong>Memories</strong> tab to search, browse, and delete.</li>
-              <li>Open <strong>API Tokens</strong> to issue a Bearer token for LLM clients.</li>
-            </ol>
+        <section class="helpv-card" aria-labelledby="helpv-start-title">
+          <h3 class="helpv-card-title" id="helpv-start-title">HTTP API (hosted)</h3>
+          <ol class="helpv-steps">
+            <li>Open <strong>Configure</strong> — MongoDB + R2 credentials.</li>
+            <li><strong>Tokens</strong> → create Bearer token (<code>memory:read</code>, <code>memory:write</code>).</li>
+            <li>Set <code>MEMORY_API_BASE</code> + <code>MEMORY_API_TOKEN</code>.</li>
+            <li>Install skill via <strong>Skill</strong> tab or <a href="/api/skill-prompt?format=text" target="_blank" rel="noopener">/api/skill-prompt</a>.</li>
+          </ol>
+        </section>
 
-            <h3>Memory Types</h3>
-            <ul>
-              <li><strong>note</strong> — general information, meeting notes, ideas</li>
-              <li><strong>fact</strong> — verified information, data points</li>
-              <li><strong>decision</strong> — choices made + rationale</li>
-              <li><strong>task</strong> — action items, todo items</li>
-              <li><strong>preference</strong> — durable user/project preferences</li>
-              <li><strong>reference</strong> — links, citations, pointers</li>
-              <li><strong>code</strong> — code snippets or patterns</li>
-              <li><strong>conversation</strong> — chat excerpts / summaries</li>
-            </ul>
+        <section class="helpv-card" aria-labelledby="helpv-kbd-title">
+          <h3 class="helpv-card-title" id="helpv-kbd-title">Keyboard shortcuts</h3>
+          <dl class="helpv-kbd">
+            <div class="helpv-kbd-row"><dt><kbd>/</kbd></dt><dd>Focus search (Memories)</dd></div>
+            <div class="helpv-kbd-row"><dt><kbd>N</kbd></dt><dd>Store new memory</dd></div>
+            <div class="helpv-kbd-row"><dt><kbd>Esc</kbd></dt><dd>Close dialogs</dd></div>
+          </dl>
+        </section>
+      </div>
 
-            <h3>Scopes</h3>
-            <p>Memories are scoped to <code>global</code>, <code>project</code>, <code>agent</code>, or <code>user</code> to control sharing across agents.</p>
+      <section class="helpv-card" aria-labelledby="helpv-types-title">
+        <h3 class="helpv-card-title" id="helpv-types-title">Memory types</h3>
+        <div class="helpv-types">
+          <div class="helpv-type"><span class="helpv-type-name">note</span><span class="helpv-type-desc muted small">General info, meeting notes, ideas</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">fact</span><span class="helpv-type-desc muted small">Verified data points</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">decision</span><span class="helpv-type-desc muted small">Choices + rationale</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">task</span><span class="helpv-type-desc muted small">Action items, todos</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">preference</span><span class="helpv-type-desc muted small">Durable user/project prefs</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">reference</span><span class="helpv-type-desc muted small">Links, citations</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">code</span><span class="helpv-type-desc muted small">Snippets, patterns</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">conversation</span><span class="helpv-type-desc muted small">Chat excerpts</span></div>
+        </div>
+      </section>
 
-            <h3>API tokens for LLMs</h3>
-            <p>Open <strong>Tokens</strong> to create a Bearer token. Example:</p>
-            <pre class="mem-detail" id="help-token-example">curl -H "Authorization: Bearer mem_…" \
+      <div class="helpv-grid helpv-grid--2">
+        <section class="helpv-card" aria-labelledby="helpv-scope-title">
+          <h3 class="helpv-card-title" id="helpv-scope-title">Scopes</h3>
+          <p class="helpv-prose muted small">Memories are tagged with a scope to control sharing across agents and projects.</p>
+          <ul class="helpv-scope-list">
+            <li><code>global</code> — visible everywhere</li>
+            <li><code>project</code> — limited to a project namespace</li>
+            <li><code>agent</code> — tied to a specific agent</li>
+            <li><code>user</code> — personal, not shared</li>
+          </ul>
+        </section>
+
+        <section class="helpv-card" aria-labelledby="helpv-api-title">
+          <h3 class="helpv-card-title" id="helpv-api-title">HTTP example</h3>
+          <p class="helpv-prose muted small">Responses use <code>rows[]</code> for lists. Search before store; PATCH to update.</p>
+          <pre class="helpv-code mem-detail" id="help-token-example">curl -H "Authorization: Bearer mem_…" \
   "http://HOST:8080/api/memories?q=search"</pre>
-            <p class="muted small">Configure and token admin always require the admin session — tokens only access memory APIs.</p>
-
-            <h3>Keyboard Shortcuts</h3>
-            <ul>
-              <li><strong>Ctrl/Cmd + K</strong> — go to Memories &amp; focus search</li>
-              <li><strong>/</strong> — focus search (Memories)</li>
-              <li><strong>n</strong> — open the Store/Edit memory dialog</li>
-              <li><strong>Escape</strong> — close dialogs / preview</li>
-            </ul>
-          </div>
-        </div>
+          <p class="muted small">Configure and token admin always require the admin session — tokens only access memory APIs.</p>
+        </section>
       </div>
-    </section>
+    </div>
+  </div>
+</section>
   </main>
   </div>
 
@@ -627,6 +756,7 @@
         <div class="brand-text">
           <h1 class="brand-title">memory</h1>
           <p id="login-title">Admin sign in</p>
+          <p class="login-hint muted small">Production requires your MEMORY_ADMIN_PASSWORD.</p>
         </div>
       </div>
       <form id="login-form" class="login-form">
@@ -644,6 +774,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=20260912e" defer></script>
 </body>
 </html>

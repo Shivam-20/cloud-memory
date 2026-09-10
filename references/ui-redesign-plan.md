@@ -1,5 +1,7 @@
 # UI Improvement & Redesign Plan
 
+> **Superseded by sample-first workflow.** See [`ui-improvement-plan.md`](ui-improvement-plan.md) for the current plan and preview at `memory ui` → `/sample`.
+
 ## Overview
 This document outlines a plan to improve and redesign the memory skill web UI (`memory ui`). The current UI is functional but can be enhanced for better usability, accessibility, and visual appeal.
 

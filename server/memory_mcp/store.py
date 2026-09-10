@@ -41,6 +41,13 @@ from .r2 import R2Client, R2Error
 
 log = logging.getLogger(__name__)
 
+# Fail fast on unreachable MongoDB (matches audit store; avoids 30s default hang).
+MONGO_TIMEOUT_MS = 3000
+MONGO_CLIENT_KWARGS = {
+    "serverSelectionTimeoutMS": MONGO_TIMEOUT_MS,
+    "connectTimeoutMS": MONGO_TIMEOUT_MS,
+}
+
 
 class StoreError(Exception):
     """Raised for store-level failures (DB unreachable, etc.)."""
@@ -110,7 +117,7 @@ def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
     host = _mongo_host(cfg.mongodb_uri)
     d = MongoDiagnosis("error", uri_host=host)
     try:
-        client = MongoClient(cfg.mongodb_uri, serverSelectionTimeoutMS=8000)
+        client = MongoClient(cfg.mongodb_uri, **MONGO_CLIENT_KWARGS)
         client.admin.command("ping")
         d.status = "ok"
         d.hint = ""
@@ -142,7 +149,7 @@ def diagnose_mongo(cfg: Config) -> MongoDiagnosis:
     except pymongo.errors.ServerSelectionTimeoutError as exc:
         d.status = "network"
         d.hint = (
-            f"Could not reach MongoDB within 8s: {exc}\n"
+            f"Could not reach MongoDB within {MONGO_TIMEOUT_MS // 1000}s: {exc}\n"
             "Most common causes:\n"
             "  • Your IP is not in the Atlas allowlist. Atlas → Network Access → add your current IP "
             "(or 0.0.0.0/0 for testing).\n"
@@ -179,7 +186,9 @@ class MemoryStore:
         # R2 client (lazy boto3 session).
         self._r2 = R2Client(cfg)
         # Mongo — allow injecting a mock client for tests.
-        self._client = mongo_client or MongoClient(cfg.mongodb_uri)
+        self._client = mongo_client or MongoClient(
+            cfg.mongodb_uri, **MONGO_CLIENT_KWARGS
+        )
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
         self._indexes_ready = False

@@ -311,6 +311,9 @@ mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: in
   flex: 0 0 auto;
   min-height: 44px;
   align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
 }
 
 .tab {

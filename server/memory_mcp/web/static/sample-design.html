@@ -4,756 +4,1313 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>memory — Redesigned UI Sample</title>
-  <link rel="stylesheet" href="/static/styles.css" />
-  <style>
-    /* Sample-specific styles to illustrate the design */
-    :root {
-      --radius: 8px;
-      --gap: 16px;
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
-    body {
-      font-family: var(--font-sans);
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      height: 100vh;
-      background: var(--background, #fafafa);
-      color: var(--foreground, #111);
-    }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: var(--gap) 24px;
-      background: var(--card-background, #fff);
-      border-bottom: 1px solid var(--border, #eee);
-    }
-    .brand {
-      display: flex;
-      align-items: gap;
-      gap: 12px;
-    }
-    .brand-mark {
-      font-size: 1.5rem;
-    }
-    .brand-text h1 {
-      margin: 0;
-      font-size: 1.25rem;
-      font-weight: 600;
-    }
-    .brand-text p {
-      margin: 4px 0 0;
-      font-size: 0.9rem;
-      color: var(--muted, #666);
-    }
-    .tabs {
-      display: flex;
-      border-bottom: 1px solid var(--border, #eee);
-      background: var(--card-background, #fff);
-    }
-    .tab {
-      flex: 1;
-      padding: 16px 24px;
-      font-size: 0.95rem;
-      font-weight: 500;
-      border: none;
-      background: transparent;
-      cursor: pointer;
-      position: relative;
-      color: var(--muted, #666);
-      transition: all 0.2s ease;
-    }
-    .tab:hover {
-      color: var(--foreground, #111);
-      background: var(--secondary-background, #f8f9ff);
-    }
-    .tab--active {
-      color: var(--foreground, #111);
-    }
-    .tab--active::after {
-      content: '';
-      position: absolute;
-      bottom: -1px;
-      left: 0;
-      right: 0;
-      height: 3px;
-      background: var(--primary, #0066ff);
-      border-radius: var(--radius) var(--radius) 0 0;
-    }
-    .tab-panels {
-      flex: 1;
-      overflow: hidden;
-      background: var(--background, #fafafa);
-    }
-    .tab-panel {
-      display: none;
-      padding: 0;
-      height: 100%;
-      overflow: hidden;
-    }
-    .tab-panel--active {
-      display: block;
-    }
-    .content {
-      flex: 1;
-      display: flex;
-      overflow: hidden;
-    }
-    .sidebar {
-      width: 280px;
-      border-right: 1px solid var(--border, #eee);
-      background: var(--card-background, #fff);
-      overflow-y: auto;
-      padding: var(--gap);
-    }
-    .sidebar h2 {
-      margin-top: 0;
-      font-size: 1.1rem;
-      color: var(--foreground, #111);
-    }
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: var(--gap);
-      margin: var(--gap) 0;
-    }
-    .stat-card {
-      background: var(--secondary-background, #f8f9ff);
-      border-radius: var(--radius);
-      padding: 16px;
-      text-align: center;
-    }
-    .stat-value {
-      font-size: 1.5rem;
-      font-weight: 600;
-      color: var(--primary, #0066ff);
-    }
-    .stat-label {
-      font-size: 0.85rem;
-      color: var(--muted, #666);
-      margin-top: 4px;
-    }
-    .activity-list {
-      margin-top: var(--gap);
-    }
-    .activity-item {
-      display: flex;
-      align-items: flex-start;
-      gap: 12px;
-      padding: 12px 0;
-      border-bottom: 1px solid var(--border, #eee);
-    }
-    .activity-item:last-child {
-      border-bottom: none;
-    }
-    .activity-icon {
-      flex-shrink: 0;
-      width: 32px;
-      height: 32px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 0.9rem;
-    }
-    .activity-content {
-      flex: 1;
-    }
-    .activity-title {
-      font-weight: 500;
-      margin-bottom: 4px;
-    }
-    .activity-time {
-      font-size: 0.85rem;
-      color: var(--muted, #666);
-    }
-    .main-content {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      padding: var(--gap);
-    }
-    .main-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: var(--gap);
-      flex-wrap: wrap;
-      gap: 12px;
-    }
-    .main-header h2 {
-      margin: 0;
-      font-size: 1.5rem;
-      font-weight: 600;
-    }
-    .toolbar {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    .toolbar .input {
-      flex: 1;
-      min-width: 200px;
-      padding: 8px 12px;
-      border: 1px solid var(--border, #ddd);
-      border-radius: var(--radius);
-      font-size: 0.95rem;
-    }
-    .toolbar .btn {
-      padding: 8px 16px;
-      font-size: 0.9rem;
-      cursor: pointer;
-      border: none;
-      border-radius: var(--radius);
-      transition: all 0.2s ease;
-    }
-    .toolbar .btn:hover {
-      opacity: 0.9;
-      transform: translateY(-1px);
-    }
-    .toolbar .btn--accent {
-      background: var(--primary, #0066ff);
-      color: white;
-    }
-    .toolbar .btn--ghost {
-      background: transparent;
-      color: var(--foreground, #111);
-      border: 1px solid var(--border, #ddd);
-    }
-    .mem-body {
-      flex: 1;
-      display: flex;
-      gap: var(--gap);
-      overflow: hidden;
-    }
-    .mem-table-wrap {
-      flex: 0 0 380px;
-      border-right: 1px solid var(--border, #eee);
-    }
-    .mem-detail-wrap {
-      flex: 1;
-      min-width: 0;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    th, td {
-      padding: 12px 16px;
-      text-align: left;
-      font-size: 0.9rem;
-      border-bottom: 1px solid var(--border, #eee);
-    }
-    th {
-      font-weight: 600;
-      background: var(--table-header-background, #f8f9fa);
-      position: sticky;
-      top: 0;
-      z-index: 1;
-    }
-    tr:hover {
-      background: var(--table-row-hover, #f5f5f5);
-    }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 12px;
-      font-size: 0.75rem;
-      font-weight: 500;
-    }
-    .badge--note { background: #e3f2fd; color: #0d47a1; }
-    .badge--fact { background: #e8f5e9; color: #1b5e20; }
-    .badge--decision { background: #fff3e0; color: #e65100; }
-    .badge--task { background: #f3e5f5; color: #4a148c; }
-    .badge--reference { background: #fce4ec; color: #880e4f; }
-    .mem-detail {
-      background: var(--secondary-background, #f8f9ff);
-      border-radius: var(--radius);
-      padding: 16px;
-      overflow: auto;
-      height: 100%;
-      white-space: pre-wrap;
-      font-family: 'Courier New', Courier, monospace;
-      font-size: 0.9rem;
-    }
-    .empty-state {
-      text-align: center;
-      padding: 48px 24px;
-      color: var(--muted, #666);
-    }
-    .empty-state-icon {
-      font-size: 4rem;
-      margin-bottom: 16px;
-    }
-    .empty-state-title {
-      font-size: 1.25rem;
-      margin-bottom: 8px;
-    }
-    .empty-state-desc {
-      font-size: 0.95rem;
-      line-height: 1.5;
-    }
-    .config-section {
-      margin-bottom: var(--gap);
-    }
-    .config-section h3 {
-      margin-top: 0;
-      margin-bottom: 12px;
-      font-size: 1.1rem;
-      color: var(--foreground, #111);
-    }
-    .config-group {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    .config-label {
-      flex: 0 0 150px;
-      font-weight: 500;
-      color: var(--muted, #666);
-    }
-    .config-value {
-      flex: 1;
-      min-width: 200px;
-      padding: 8px 12px;
-      border: 1px solid var(--border, #ddd);
-      border-radius: var(--radius);
-      font-size: 0.95rem;
-      background: var(--card-background, #fff);
-    }
-    .help-content {
-      line-height: 1.6;
-      color: var(--foreground, #111);
-    }
-    .help-content h3 {
-      margin-top: 24px;
-      margin-bottom: 12px;
-      color: var(--foreground, #111);
-    }
-    .help-content p {
-      margin-bottom: 16px;
-    }
-    .help-content code {
-      background: var(--secondary-background, #f8f9ff);
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-family: 'Courier New', Courier, monospace;
-      font-size: 0.9rem;
-    }
-    @media (max-width: 900px) {
-      .content {
-        flex-direction: column;
-      }
-      .sidebar {
-        width: 100%;
-        height: 200px;
-        border-right: none;
-        border-bottom: 1px solid var(--border, #eee);
-      }
-      .main-content {
-        flex: 1;
-      }
-      .mem-body {
-        flex-direction: column;
-      }
-      .mem-table-wrap {
-        flex: none;
-        height: 200px;
-        border-right: none;
-        border-bottom: 1px solid var(--border, #eee);
-      }
-      .mem-detail-wrap {
-        height: calc(100% - 200px);
-      }
-      .config-label {
-        flex: 0 0 100px;
-      }
-    }
-  </style>
+  <title>memory — UI Preview (sample)</title>
+  <!-- Relative paths: work at /static/sample-design.html and when opened from disk -->
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="sample-design.css" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
 </head>
-<body>
-  <header class="app-header">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">🧠</span>
-      <div class="brand-text">
-        <h1>memory</h1>
-        <p>MongoDB Atlas search index + Cloudflare R2 content store</p>
-      </div>
+<body class="density-comfortable sample-home">
+  <div class="sample-banner" role="status">
+    <span><strong>Design preview</strong> — static mock with fake data. Production UI is at <a href="/">/</a>.</span>
+    <div class="sample-banner-actions">
+      <button type="button" class="btn btn--ghost btn--xs" id="demo-skeleton">Toggle skeletons</button>
+      <button type="button" class="btn btn--ghost btn--xs" id="demo-cmd">Command palette (⌘K)</button>
+      <button type="button" class="btn btn--ghost btn--xs" id="demo-tour">Tour step 1</button>
     </div>
+  </div>
+
+  <header class="app-header" id="sample-header">
+    <a class="brand" href="sample-design.html" aria-label="memory sample home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="brand-logo" viewBox="0 0 64 64" width="36" height="36" xmlns="http://www.w3.org/2000/svg" focusable="false">
+          <defs>
+            <linearGradient id="hdr-mg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D6E8FF"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="rgba(255,255,255,0.16)"/>
+          <g stroke="url(#hdr-mg)" stroke-width="2.4" stroke-linecap="round" fill="none">
+            <path d="M20 28 L32 18 L44 28"/><path d="M20 28 L32 38 L44 28"/><path d="M32 18 L32 38"/>
+            <path d="M20 28 L20 44 L32 50 L44 44 L44 28"/>
+          </g>
+          <g fill="#FFFFFF">
+            <circle cx="32" cy="18" r="3.4"/><circle cx="20" cy="28" r="3.2"/><circle cx="44" cy="28" r="3.2"/>
+            <circle cx="32" cy="38" r="3.8"/><circle cx="32" cy="50" r="3"/>
+          </g>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1 class="brand-title">memory</h1>
+        <p class="brand-sub">UI preview · sample-first plan</p>
+      </div>
+    </a>
     <div class="header-actions">
-      <span id="global-status" class="chip chip-idle" title="Backend readiness">checking…</span>
+      <span class="hchip hchip--ok" title="Mock backend">
+        <span class="hchip-dot" aria-hidden="true"></span>
+        <span class="hchip-label">ready</span>
+      </span>
       <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle theme">
-        <span class="theme-icon theme-icon--moon">🌙</span>
-        <span class="theme-icon theme-icon--sun">☀️</span>
+        <span class="theme-icon theme-icon--moon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M17.3 13.2A7.5 7.5 0 0 1 6.8 2.7a7.5 7.5 0 1 0 10.5 10.5z"/></svg>
+        </span>
+        <span class="theme-icon theme-icon--sun" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M10 3.2a.8.8 0 0 1 .8-.8h0a.8.8 0 0 1 .8.8v1.4a.8.8 0 0 1-.8.8h0a.8.8 0 0 1-.8-.8V3.2zm0 11.4a.8.8 0 0 1 .8-.8h0a.8.8 0 0 1 .8.8v1.4a.8.8 0 0 1-.8.8h0a.8.8 0 0 1-.8-.8v-1.4zM10 6.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6z"/></svg>
+        </span>
       </button>
     </div>
   </header>
 
   <nav class="tabs" role="tablist" aria-label="Sections">
-    <button class="tab tab--active" role="tab" aria-selected="true" data-tab="dashboard">Dashboard</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="configure">Configure</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="memories">Memories</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="help">Help</button>
+    <button class="tab tab--active" role="tab" data-tab="dashboard"><span class="tab-label">Dashboard</span></button>
+    <button class="tab" role="tab" data-tab="configure"><span class="tab-label">Configure</span></button>
+    <button class="tab" role="tab" data-tab="memories"><span class="tab-label">Memories</span></button>
+    <button class="tab" role="tab" data-tab="tokens"><span class="tab-label">Tokens</span></button>
+    <button class="tab" role="tab" data-tab="audit"><span class="tab-label">Audit</span></button>
+    <button class="tab" role="tab" data-tab="skill"><span class="tab-label">Skill</span></button>
+    <button class="tab" role="tab" data-tab="help"><span class="tab-label">Help</span></button>
   </nav>
 
-  <main class="content">
-    <aside class="sidebar">
-      <h2>Overview</h2>
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-value">1,243</div>
-          <div class="stat-label">Total Memories</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">456</div>
-          <div class="stat-label">Decisions</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">321</div>
-          <div class="stat-label">Tasks</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">187</div>
-          <div class="stat-label">References</div>
-        </div>
-      </div>
-      <h2>Recent Activity</h2>
-      <div class="activity-list">
-        <div class="activity-item">
-          <div class="activity-icon badge badge--decision">D</div>
-          <div class="activity-content">
-            <div class="activity-title">Configured memory system</div>
-            <div class="activity-time">2 hours ago</div>
-          </div>
-        </div>
-        <div class="activity-item">
-          <div class="activity-icon badge badge--note">N</div>
-          <div class="activity-content">
-            <div class="activity-title">Stored meeting notes</div>
-            <div class="activity-time">5 hours ago</div>
-          </div>
-        </div>
-        <div class="activity-item">
-          <div class="activity-icon badge badge--task">T</div>
-          <div class="activity-content">
-            <div class="activity-title">Updated project documentation</div>
-            <div class="activity-time">1 day ago</div>
-          </div>
-        </div>
-      </div>
-    </aside>
+  <div class="app-shell">
+    <main class="content sample-content" id="main-content">
+      <section class="panels">
+        <!-- Modern dashboard -->
+        <div class="panel panel--active" id="tab-dashboard">
+          <div class="dash">
+            <header class="dash-hero">
+              <div class="dash-hero-text">
+                <p class="dash-eyebrow">Friday, Sep 11</p>
+                <h2 class="dash-title">Your shared memory</h2>
+                <p class="dash-sub muted">1,243 memories across agents · Mongo + R2 healthy</p>
+              </div>
+              <form class="dash-search" id="dash-search-form" role="search">
+                <svg class="dash-search-ico" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
+                <input type="search" class="dash-search-input" id="dash-search-input" placeholder="Search memories, tags, decisions…" autocomplete="off" />
+                <kbd class="dash-search-kbd">/</kbd>
+              </form>
+            </header>
 
-    <section class="tab-panels">
-      <!-- Dashboard Tab Panel -->
-      <div class="tab-panel tab-panel--active" id="dashboard-panel">
-        <div class="main-content">
-          <div class="main-header">
-            <h2>Dashboard</h2>
-            <div class="toolbar">
-              <button class="btn btn--accent">Store New Memory</button>
-              <button class="btn">Test Connections</button>
-              <button class="btn btn--ghost">Browse Memories</button>
+            <div class="dash-bento">
+              <!-- KPI row -->
+              <div class="dash-card dash-kpi">
+                <div class="dash-kpi-item">
+                  <span class="dash-kpi-value">1,243</span>
+                  <span class="dash-kpi-label">Total</span>
+                  <span class="dash-kpi-delta dash-kpi-delta--up">+12 this week</span>
+                </div>
+                <div class="dash-kpi-item">
+                  <span class="dash-kpi-value">456</span>
+                  <span class="dash-kpi-label">Decisions</span>
+                </div>
+                <div class="dash-kpi-item">
+                  <span class="dash-kpi-value">89</span>
+                  <span class="dash-kpi-label">This week</span>
+                </div>
+                <div class="dash-kpi-item">
+                  <span class="dash-kpi-value">4</span>
+                  <span class="dash-kpi-label">Agents</span>
+                </div>
+              </div>
+
+              <!-- Quick actions -->
+              <div class="dash-card dash-actions">
+                <h3 class="dash-card-title">Quick actions</h3>
+                <div class="dash-action-grid">
+                  <button type="button" class="dash-action" data-go="store">
+                    <span class="dash-action-ico">+</span>
+                    <span>Store memory</span>
+                  </button>
+                  <button type="button" class="dash-action" data-go="memories">
+                    <span class="dash-action-ico">⌕</span>
+                    <span>Browse all</span>
+                  </button>
+                  <button type="button" class="dash-action" data-go="configure">
+                    <span class="dash-action-ico">⚙</span>
+                    <span>Configure</span>
+                  </button>
+                  <button type="button" class="dash-action" data-go="cmd">
+                    <span class="dash-action-ico">⌘</span>
+                    <span>Command</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- System status -->
+              <div class="dash-card dash-status">
+                <h3 class="dash-card-title">Infrastructure</h3>
+                <ul class="dash-status-list">
+                  <li class="dash-status-row">
+                    <span class="dash-status-dot dash-status-dot--ok"></span>
+                    <span class="dash-status-name">MongoDB Atlas</span>
+                    <span class="dash-status-meta">42 ms</span>
+                  </li>
+                  <li class="dash-status-row">
+                    <span class="dash-status-dot dash-status-dot--ok"></span>
+                    <span class="dash-status-name">Cloudflare R2</span>
+                    <span class="dash-status-meta">118 ms</span>
+                  </li>
+                  <li class="dash-status-row">
+                    <span class="dash-status-dot dash-status-dot--ok"></span>
+                    <span class="dash-status-name">API</span>
+                    <span class="dash-status-meta">healthy</span>
+                  </li>
+                </ul>
+                <button type="button" class="btn btn--ghost btn--xs dash-status-link" data-go="configure">Manage →</button>
+              </div>
+
+              <!-- Type breakdown -->
+              <div class="dash-card dash-types">
+                <h3 class="dash-card-title">By type</h3>
+                <ul class="dash-bar-list">
+                  <li><span class="dash-bar-label">decision</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--decision" style="width:37%"></div></div><span class="dash-bar-num">456</span></li>
+                  <li><span class="dash-bar-label">note</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--note" style="width:28%"></div></div><span class="dash-bar-num">348</span></li>
+                  <li><span class="dash-bar-label">task</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:26%"></div></div><span class="dash-bar-num">321</span></li>
+                  <li><span class="dash-bar-label">fact</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--fact" style="width:18%"></div></div><span class="dash-bar-num">118</span></li>
+                </ul>
+              </div>
+
+              <!-- Recent memories (compact) -->
+              <div class="dash-card dash-recent">
+                <div class="dash-card-head">
+                  <h3 class="dash-card-title">Recent</h3>
+                  <button type="button" class="btn btn--ghost btn--xs" data-go="memories">View all</button>
+                </div>
+                <ul class="dash-feed">
+                  <li>
+                    <button type="button" class="dash-feed-item" data-id="jwt">
+                      <span class="badge badge--decision">decision</span>
+                      <span class="dash-feed-body">
+                        <span class="dash-feed-title">Use JWT for stateless auth</span>
+                        <span class="dash-feed-meta muted small">auth, backend · claude · 2h ago</span>
+                      </span>
+                      <span class="dash-feed-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                  <li>
+                    <button type="button" class="dash-feed-item" data-id="kickoff">
+                      <span class="badge badge--note">note</span>
+                      <span class="dash-feed-body">
+                        <span class="dash-feed-title">Project kickoff notes</span>
+                        <span class="dash-feed-meta muted small">meeting · 5h ago</span>
+                      </span>
+                      <span class="dash-feed-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                  <li>
+                    <button type="button" class="dash-feed-item" data-id="atlas">
+                      <span class="badge badge--task">task</span>
+                      <span class="dash-feed-body">
+                        <span class="dash-feed-title">Setup MongoDB Atlas cluster</span>
+                        <span class="dash-feed-meta muted small">devops · 1d ago</span>
+                      </span>
+                      <span class="dash-feed-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
+
+              <!-- Activity timeline -->
+              <div class="dash-card dash-timeline">
+                <h3 class="dash-card-title">Activity</h3>
+                <ol class="dash-timeline-list">
+                  <li><span class="dash-timeline-time">2h</span><span class="dash-timeline-text">claude stored a <strong>decision</strong></span></li>
+                  <li><span class="dash-timeline-time">5h</span><span class="dash-timeline-text">codex searched <em>auth strategy</em></span></li>
+                  <li><span class="dash-timeline-time">1d</span><span class="dash-timeline-text">cursor updated <strong>3 tasks</strong></span></li>
+                  <li><span class="dash-timeline-time">2d</span><span class="dash-timeline-text">API token <code>claude-code</code> created</span></li>
+                </ol>
+              </div>
             </div>
           </div>
+        </div>
 
-          <div class="mem-body">
-            <!-- Memories List Placeholder -->
-            <div class="mem-table-wrap">
-              <table class="mem-table">
+        <!-- Memories — clean split view -->
+        <div class="panel" id="tab-memories">
+          <div class="memv">
+            <header class="memv-top">
+              <form class="memv-search" id="memv-search-form" role="search">
+                <svg class="memv-search-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
+                <input type="search" class="memv-search-input" id="memv-search" placeholder="Search memories…" value="authentication" />
+              </form>
+              <button type="button" class="btn btn--ghost" id="memv-filter-btn" aria-expanded="false" aria-controls="memv-filters">Filters</button>
+              <button type="button" class="btn btn--accent" id="memv-store-btn">Store</button>
+            </header>
+
+            <div class="memv-filters hidden" id="memv-filters">
+              <select class="select select--sm" aria-label="Type">
+                <option value="">All types</option>
+                <option value="decision" selected>decision</option>
+                <option value="note">note</option>
+                <option value="task">task</option>
+              </select>
+              <select class="select select--sm" aria-label="Scope">
+                <option value="">Any scope</option>
+                <option value="project" selected>project</option>
+                <option value="global">global</option>
+              </select>
+              <select id="density-select" class="select select--sm" aria-label="Density">
+                <option value="comfortable" selected>Comfortable</option>
+                <option value="compact">Compact</option>
+              </select>
+              <button type="button" class="memv-clear muted small">Clear filters</button>
+            </div>
+
+            <p class="memv-status muted small" id="memv-count">3 matches · page 1 of 42</p>
+
+            <div class="memv-pane">
+              <div class="memv-list" id="memv-list" role="listbox" aria-label="Memory list">
+                <button type="button" class="memv-row memv-row--decision memv-row--on" role="option" aria-selected="true" data-id="jwt">
+                  <span class="memv-dot" aria-hidden="true"></span>
+                  <span class="memv-row-main">
+                    <span class="memv-row-title">Use JWT for stateless auth</span>
+                    <span class="memv-row-sub muted small">decision · auth, backend</span>
+                  </span>
+                  <span class="memv-row-time muted small">2h</span>
+                </button>
+                <button type="button" class="memv-row memv-row--fact" role="option" data-id="python">
+                  <span class="memv-dot" aria-hidden="true"></span>
+                  <span class="memv-row-main">
+                    <span class="memv-row-title">Python 3.11 performance gains</span>
+                    <span class="memv-row-sub muted small">fact · python</span>
+                  </span>
+                  <span class="memv-row-time muted small">2d</span>
+                </button>
+                <button type="button" class="memv-row memv-row--task" role="option" data-id="atlas">
+                  <span class="memv-dot" aria-hidden="true"></span>
+                  <span class="memv-row-main">
+                    <span class="memv-row-title">Setup MongoDB Atlas cluster</span>
+                    <span class="memv-row-sub muted small">task · devops</span>
+                  </span>
+                  <span class="memv-row-time muted small">1d</span>
+                </button>
+                <button type="button" class="memv-row memv-row--note" role="option" data-id="kickoff">
+                  <span class="memv-dot" aria-hidden="true"></span>
+                  <span class="memv-row-main">
+                    <span class="memv-row-title">Project kickoff notes</span>
+                    <span class="memv-row-sub muted small">note · meeting</span>
+                  </span>
+                  <span class="memv-row-time muted small">5h</span>
+                </button>
+                <button type="button" class="memv-row memv-row--reference" role="option" data-id="api">
+                  <span class="memv-dot" aria-hidden="true"></span>
+                  <span class="memv-row-main">
+                    <span class="memv-row-title">API endpoint design notes</span>
+                    <span class="memv-row-sub muted small">reference · api</span>
+                  </span>
+                  <span class="memv-row-time muted small">4d</span>
+                </button>
+              </div>
+
+              <article class="memv-detail">
+                <header class="memv-detail-head">
+                  <div>
+                    <h3 class="memv-detail-title" id="memv-preview-title">Use JWT for stateless auth</h3>
+                    <p class="memv-detail-meta muted small" id="memv-preview-meta">decision · project/myapp · claude · 2h ago</p>
+                  </div>
+                  <div class="memv-detail-actions">
+                    <button type="button" class="memv-link memv-link--on" data-mode="rendered">Preview</button>
+                    <button type="button" class="memv-link" data-mode="raw">Raw</button>
+                    <span class="memv-actions-sep" aria-hidden="true"></span>
+                    <button type="button" class="memv-link">Copy</button>
+                    <button type="button" class="memv-link memv-link--danger">Delete</button>
+                  </div>
+                </header>
+                <div class="memv-detail-body md-body" id="mem-preview">
+                  <p>Decided on <strong>JWT (RS256)</strong>. Access token 15 minutes, refresh 30 days. Rotation every 90 days.</p>
+                  <h2>Rationale</h2>
+                  <ul>
+                    <li>Stateless — scales horizontally without session store</li>
+                    <li>Standard libraries in every language</li>
+                  </ul>
+                  <h2>Rejected</h2>
+                  <p>Opaque session IDs — requires sticky sessions and Redis.</p>
+                </div>
+              </article>
+            </div>
+          </div>
+        </div>
+
+        <!-- Configure -->
+        <div class="panel" id="tab-configure">
+          <div class="cfgv">
+            <header class="cfgv-head">
+              <div>
+                <h2 class="cfgv-title">Configure</h2>
+                <p class="cfgv-sub muted small">Credentials saved to <code>creds.db</code> · settings in <code>config.toml</code></p>
+              </div>
+              <div class="cfgv-health" aria-live="polite">
+                <span class="cfgv-health-item cfgv-health-item--ok" id="cfgv-chip-mongo">MongoDB connected</span>
+                <span class="cfgv-health-item cfgv-health-item--ok" id="cfgv-chip-r2">R2 connected</span>
+              </div>
+            </header>
+
+            <form class="cfgv-form" id="cfgv-form" autocomplete="off">
+              <div class="cfgv-grid">
+                <section class="cfgv-card" aria-labelledby="cfgv-mongo-title">
+                  <div class="cfgv-card-head">
+                    <h3 class="cfgv-card-title" id="cfgv-mongo-title">MongoDB Atlas</h3>
+                    <span class="cfgv-card-desc muted small">Full-text search index</span>
+                  </div>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Connection URI <span class="req">*</span></span>
+                    <div class="cfgv-input-wrap">
+                      <input type="password" class="cfgv-input cfgv-secret" data-secret value="mongodb+srv://user:••••••@cluster.mongodb.net/llm_memory" />
+                      <button type="button" class="cfgv-reveal" data-reveal aria-label="Show value">Show</button>
+                    </div>
+                  </label>
+                  <div class="cfgv-field-row">
+                    <label class="cfgv-field">
+                      <span class="cfgv-label">Database</span>
+                      <input type="text" class="cfgv-input" value="llm_memory" />
+                    </label>
+                    <label class="cfgv-field">
+                      <span class="cfgv-label">Collection</span>
+                      <input type="text" class="cfgv-input" value="memories" />
+                    </label>
+                  </div>
+                  <button type="button" class="cfgv-test btn btn--ghost btn--xs" data-test="mongo">Test MongoDB</button>
+                </section>
+
+                <section class="cfgv-card" aria-labelledby="cfgv-r2-title">
+                  <div class="cfgv-card-head">
+                    <h3 class="cfgv-card-title" id="cfgv-r2-title">Cloudflare R2</h3>
+                    <span class="cfgv-card-desc muted small">Markdown content store</span>
+                  </div>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Account ID <span class="req">*</span></span>
+                    <input type="text" class="cfgv-input" value="a1b2c3d4e5f6g7h8i9j0" />
+                  </label>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Access key ID <span class="req">*</span></span>
+                    <div class="cfgv-input-wrap">
+                      <input type="password" class="cfgv-input cfgv-secret" data-secret value="••••••••••••••••" />
+                      <button type="button" class="cfgv-reveal" data-reveal aria-label="Show value">Show</button>
+                    </div>
+                  </label>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Secret access key <span class="req">*</span></span>
+                    <div class="cfgv-input-wrap">
+                      <input type="password" class="cfgv-input cfgv-secret" data-secret value="••••••••••••••••••••••••••••" />
+                      <button type="button" class="cfgv-reveal" data-reveal aria-label="Show value">Show</button>
+                    </div>
+                  </label>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Bucket</span>
+                    <input type="text" class="cfgv-input" value="memory-bucket" />
+                  </label>
+                  <button type="button" class="cfgv-test btn btn--ghost btn--xs" data-test="r2">Test R2</button>
+                </section>
+              </div>
+
+              <details class="cfgv-advanced">
+                <summary class="cfgv-advanced-summary">Advanced R2 settings</summary>
+                <div class="cfgv-advanced-body">
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Endpoint</span>
+                    <input type="text" class="cfgv-input" placeholder="Auto: https://&lt;account&gt;.r2.cloudflarestorage.com" />
+                  </label>
+                  <label class="cfgv-field">
+                    <span class="cfgv-label">Public base URL</span>
+                    <input type="text" class="cfgv-input" placeholder="Leave blank for private bucket" />
+                  </label>
+                  <label class="cfgv-field cfgv-field--narrow">
+                    <span class="cfgv-label">Presign TTL (seconds)</span>
+                    <input type="number" class="cfgv-input" value="3600" min="60" max="86400" />
+                  </label>
+                </div>
+              </details>
+
+              <footer class="cfgv-foot">
+                <div class="cfgv-foot-primary">
+                  <button type="submit" class="btn btn--accent">Save</button>
+                  <button type="button" class="btn" id="cfgv-save-test">Save &amp; test all</button>
+                  <button type="button" class="btn btn--ghost" id="cfgv-reload">Reload</button>
+                </div>
+                <label class="cfgv-show-secrets">
+                  <input type="checkbox" id="cfgv-show-secrets" /> Show all secrets
+                </label>
+                <p class="cfgv-log muted small" id="cfgv-log" role="status">MongoDB ✓ · R2 ✓ · ready to save</p>
+              </footer>
+            </form>
+
+            <details class="cfgv-resolved">
+              <summary class="cfgv-resolved-summary">Resolved config (masked)</summary>
+              <dl class="cfgv-kv">
+                <dt>MONGODB_URI</dt><dd>mongodb+srv://user:*****@cluster.mongodb.net/llm_memory</dd>
+                <dt>MONGODB_DB</dt><dd>llm_memory</dd>
+                <dt>MEMORY_COLLECTION</dt><dd>memories</dd>
+                <dt>R2_ACCOUNT_ID</dt><dd>a1b2c3d4e5f6g7h8i9j0</dd>
+                <dt>R2_BUCKET</dt><dd>memory-bucket</dd>
+                <dt>R2_PRESIGN_TTL</dt><dd>3600</dd>
+                <dt>Config path</dt><dd><code>~/.config/memory/config.toml</code></dd>
+              </dl>
+            </details>
+          </div>
+        </div>
+
+        <!-- Tokens -->
+        <div class="panel" id="tab-tokens">
+          <div class="tokv">
+            <header class="tokv-head">
+              <div>
+                <h2 class="tokv-title">API tokens</h2>
+                <p class="tokv-sub muted small">Bearer tokens for LLMs and scripts · secret shown once at create</p>
+              </div>
+              <div class="tokv-stats">
+                <span class="tokv-stat"><strong>3</strong> active</span>
+                <span class="tokv-stat tokv-stat--muted"><strong>1</strong> expired</span>
+              </div>
+            </header>
+
+            <div class="tokv-grid">
+              <section class="tokv-card" aria-labelledby="tokv-create-title">
+                <h3 class="tokv-card-title" id="tokv-create-title">Create token</h3>
+                <form class="tokv-form" id="tokv-form">
+                  <label class="tokv-field">
+                    <span class="tokv-label">Name</span>
+                    <input type="text" class="tokv-input" id="tokv-name" placeholder="e.g. cursor-agent" required />
+                  </label>
+                  <div class="tokv-field-row">
+                    <label class="tokv-field">
+                      <span class="tokv-label">Preset</span>
+                      <select class="tokv-input tokv-select" id="tokv-preset">
+                        <option value="read">Read only</option>
+                        <option value="read_write" selected>Read + write</option>
+                        <option value="full">Full memory</option>
+                        <option value="cursor">Cursor (read+write)</option>
+                        <option value="claude">Claude (read+write)</option>
+                      </select>
+                    </label>
+                    <label class="tokv-field">
+                      <span class="tokv-label">Expires</span>
+                      <select class="tokv-input tokv-select" id="tokv-expiry">
+                        <option value="7">7 days</option>
+                        <option value="30" selected>30 days</option>
+                        <option value="90">90 days</option>
+                        <option value="never">Never</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="tokv-field">
+                    <span class="tokv-label">Allowed IPs <span class="muted">(optional)</span></span>
+                    <textarea class="tokv-input tokv-textarea" rows="2" placeholder="One per line or CIDR — empty = any IP"></textarea>
+                  </label>
+                  <button type="submit" class="btn btn--accent">Create token</button>
+                </form>
+                <div class="tokv-secret hidden" id="tokv-secret" role="alert">
+                  <p class="tokv-secret-label">Copy now — shown once</p>
+                  <code class="tokv-secret-value" id="tokv-secret-value">mem_tok_a1b2_mem_xxxxxxxxxxxxxxxx</code>
+                  <button type="button" class="btn btn--ghost btn--xs" id="tokv-copy-secret">Copy</button>
+                </div>
+              </section>
+
+              <section class="tokv-card tokv-card--list" aria-labelledby="tokv-list-title">
+                <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
+                <ul class="tokv-list" id="tokv-list">
+                  <li class="tokv-row">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">cursor-agent</span>
+                      <span class="tokv-row-prefix muted small">mem_tok_7f3a…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-scope">memory:write</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span>expires Oct 11</span>
+                      <span>used 2h ago</span>
+                    </div>
+                    <button type="button" class="tokv-revoke btn btn--ghost btn--xs">Revoke</button>
+                  </li>
+                  <li class="tokv-row">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">claude-code</span>
+                      <span class="tokv-row-prefix muted small">mem_tok_9c1e…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-scope">memory:write</span>
+                      <span class="tokv-scope">memory:delete</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span>expires Dec 1</span>
+                      <span>used 1d ago</span>
+                    </div>
+                    <button type="button" class="tokv-revoke btn btn--ghost btn--xs">Revoke</button>
+                  </li>
+                  <li class="tokv-row tokv-row--expired">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">ci-readonly</span>
+                      <span class="tokv-row-prefix muted small">mem_tok_2d8b…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope tokv-scope--muted">memory:read</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span>expired Aug 2</span>
+                      <span>never used</span>
+                    </div>
+                    <button type="button" class="tokv-revoke btn btn--ghost btn--xs" disabled>Revoked</button>
+                  </li>
+                </ul>
+              </section>
+            </div>
+
+            <section class="tokv-usage">
+              <div class="tokv-usage-head">
+                <h3 class="tokv-card-title">LLM usage</h3>
+                <button type="button" class="btn btn--ghost btn--xs" id="tokv-copy-curl">Copy curl</button>
+              </div>
+              <pre class="tokv-code" id="tokv-curl">curl -H "Authorization: Bearer mem_tok_…" \
+  "http://127.0.0.1:8080/api/memories?q=search&limit=10"</pre>
+              <p class="muted small">Tokens access memory APIs only — not Configure, Audit, or admin routes.</p>
+            </section>
+          </div>
+        </div>
+
+        <!-- Audit -->
+        <div class="panel" id="tab-audit">
+          <div class="audv">
+            <header class="audv-head">
+              <div>
+                <h2 class="audv-title">Audit log</h2>
+                <p class="audv-sub muted small">Admin session only · last 30 days · logins + memory &amp; token mutations</p>
+              </div>
+              <button type="button" class="btn btn--ghost btn--xs" id="audv-refresh">Refresh</button>
+            </header>
+
+            <div class="audv-filters">
+              <label class="audv-filter">
+                <span class="audv-label">Actor</span>
+                <select class="audv-input audv-select" id="audv-actor">
+                  <option value="">All names</option>
+                  <option value="admin">admin</option>
+                  <option value="cursor-agent">cursor-agent</option>
+                  <option value="claude-code">claude-code</option>
+                </select>
+              </label>
+              <label class="audv-filter">
+                <span class="audv-label">Action</span>
+                <select class="audv-input audv-select" id="audv-action">
+                  <option value="">All actions</option>
+                  <option value="auth.login">auth.login</option>
+                  <option value="memory.store">memory.store</option>
+                  <option value="memory.update">memory.update</option>
+                  <option value="memory.delete">memory.delete</option>
+                  <option value="token.create">token.create</option>
+                  <option value="token.revoke">token.revoke</option>
+                </select>
+              </label>
+              <label class="audv-filter audv-filter--narrow">
+                <span class="audv-label">Window</span>
+                <select class="audv-input audv-select" id="audv-days">
+                  <option value="1">24h</option>
+                  <option value="7">7 days</option>
+                  <option value="30" selected>30 days</option>
+                </select>
+              </label>
+            </div>
+
+            <p class="audv-status muted small" id="audv-status" role="status">142 events · page 1 of 6</p>
+
+            <div class="audv-table-wrap">
+              <table class="audv-table">
                 <thead>
                   <tr>
-                    <th>Type</th>
-                    <th>Title</th>
-                    <th>Tags</th>
-                    <th>Updated</th>
+                    <th>Time</th>
+                    <th>Actor</th>
+                    <th>Action</th>
+                    <th>Resource</th>
+                    <th>Outcome</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody id="audv-tbody">
                   <tr>
-                    <td><span class="badge badge--decision">D</span></td>
-                    <td>Use JWT for stateless auth</td>
-                    <td><span class="badge">auth</span><span class="badge">backend</span></td>
-                    <td>2 hours ago</td>
+                    <td class="audv-time">2h ago</td>
+                    <td><span class="audv-kind audv-kind--token">token</span> cursor-agent</td>
+                    <td><code class="audv-action">memory.store</code></td>
+                    <td class="audv-resource muted small">memory/a1b2c3d4</td>
+                    <td><span class="audv-outcome audv-outcome--ok">success</span></td>
                   </tr>
                   <tr>
-                    <td><span class="badge badge--note">N</span></td>
-                    <td>Meeting notes: Project kickoff</td>
-                    <td><span class="badge">meeting</span><span class="badge">planning</span></td>
-                    <td>5 hours ago</td>
+                    <td class="audv-time">5h ago</td>
+                    <td><span class="audv-kind audv-kind--admin">admin</span> admin</td>
+                    <td><code class="audv-action">token.create</code></td>
+                    <td class="audv-resource muted small">token/7f3a…</td>
+                    <td><span class="audv-outcome audv-outcome--ok">success</span></td>
                   </tr>
                   <tr>
-                    <td><span class="badge badge--task">T</span></td>
-                    <td>Setup MongoDB Atlas cluster</td>
-                    <td><span class="badge">devops</span><span class="badge">database</span></td>
-                    <td>1 day ago</td>
+                    <td class="audv-time">1d ago</td>
+                    <td><span class="audv-kind audv-kind--token">token</span> claude-code</td>
+                    <td><code class="audv-action">memory.update</code></td>
+                    <td class="audv-resource muted small">memory/f8e2a901</td>
+                    <td><span class="audv-outcome audv-outcome--ok">success</span></td>
+                  </tr>
+                  <tr>
+                    <td class="audv-time">2d ago</td>
+                    <td><span class="audv-kind audv-kind--admin">admin</span> admin</td>
+                    <td><code class="audv-action">auth.login</code></td>
+                    <td class="audv-resource muted small">—</td>
+                    <td><span class="audv-outcome audv-outcome--ok">success</span></td>
+                  </tr>
+                  <tr>
+                    <td class="audv-time">3d ago</td>
+                    <td><span class="audv-kind audv-kind--admin">admin</span> admin</td>
+                    <td><code class="audv-action">auth.login_failed</code></td>
+                    <td class="audv-resource muted small">—</td>
+                    <td><span class="audv-outcome audv-outcome--fail">failed</span></td>
+                  </tr>
+                  <tr>
+                    <td class="audv-time">4d ago</td>
+                    <td><span class="audv-kind audv-kind--token">token</span> claude-code</td>
+                    <td><code class="audv-action">memory.delete</code></td>
+                    <td class="audv-resource muted small">memory/old123</td>
+                    <td><span class="audv-outcome audv-outcome--ok">success</span></td>
                   </tr>
                 </tbody>
               </table>
             </div>
 
-            <!-- Memory Detail Preview -->
-            <div class="mem-detail-wrap">
-              <p class="muted small">Preview (frontmatter + markdown body):</p>
-              <div class="mem-detail">
+            <footer class="audv-pager">
+              <button type="button" class="btn btn--ghost btn--xs" id="audv-prev" disabled>‹ Prev</button>
+              <span class="muted small" id="audv-page">Page 1 of 6</span>
+              <button type="button" class="btn btn--ghost btn--xs" id="audv-next">Next ›</button>
+            </footer>
+          </div>
+        </div>
+
+        <!-- Skill -->
+        <div class="panel" id="tab-skill">
+          <div class="sklv">
+            <header class="sklv-head">
+              <div>
+                <h2 class="sklv-title">LLM skill prompt</h2>
+                <p class="sklv-sub muted small">Teach agents to use this server as remote memory via HTTP API or local MCP</p>
+              </div>
+              <div class="sklv-head-actions">
+                <button type="button" class="btn btn--accent btn--xs" id="sklv-copy-prompt">Copy prompt</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="sklv-refresh">Refresh</button>
+              </div>
+            </header>
+
+            <div class="sklv-links">
+              <a class="sklv-link btn btn--ghost btn--xs" href="/docs" target="_blank" rel="noopener">OpenAPI</a>
+              <a class="sklv-link btn btn--ghost btn--xs" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
+              <a class="sklv-link btn btn--ghost btn--xs" href="/api/guide" target="_blank" rel="noopener">API guide</a>
+              <a class="sklv-link btn btn--ghost btn--xs" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">Raw prompt</a>
+              <a class="sklv-link btn btn--accent btn--xs" href="/api/skill-pack.zip">Skill pack (.zip)</a>
+            </div>
+
+            <div class="sklv-grid">
+              <section class="sklv-card" aria-labelledby="sklv-prompt-title">
+                <h3 class="sklv-card-title" id="sklv-prompt-title">Prompt preview</h3>
+                <pre class="sklv-prompt" id="sklv-prompt">---
+name: remote-memory
+description: ALWAYS-ON global memory. HTTP API + local MCP paths.
 ---
+
+# START HERE — pick your integration
+
+| Mode | Best for |
+|------|----------|
+| HTTP API | Hosted server — curl/fetch + Bearer token |
+| Local MCP | memory_store, memory_search tool calls |
+
+## Path A — HTTP API
+1. API Tokens → Create token
+2. export MEMORY_API_BASE + MEMORY_API_TOKEN
+3. GET /api/memories?limit=3
+
+## Path B — Local MCP
+1. pip install -e server && memory setup
+2. memory mcp install
+3. Verify: memory_stats()
+
+## ALWAYS-ON workflow
+Recall at session start → store during work → end-of-task checklist
+…</pre>
+              </section>
+
+              <section class="sklv-card" aria-labelledby="sklv-api-title">
+                <h3 class="sklv-card-title" id="sklv-api-title">API quick reference</h3>
+                <dl class="sklv-ref">
+                  <div class="sklv-ref-row">
+                    <dt>Search</dt>
+                    <dd><code>GET /api/memories?q=…</code></dd>
+                  </div>
+                  <div class="sklv-ref-row">
+                    <dt>Get</dt>
+                    <dd><code>GET /api/memories/{id}</code></dd>
+                  </div>
+                  <div class="sklv-ref-row">
+                    <dt>Store</dt>
+                    <dd><code>POST /api/memories</code></dd>
+                  </div>
+                  <div class="sklv-ref-row">
+                    <dt>Update</dt>
+                    <dd><code>PATCH /api/memories/{id}</code></dd>
+                  </div>
+                  <div class="sklv-ref-row">
+                    <dt>Delete</dt>
+                    <dd><code>DELETE /api/memories/{id}</code></dd>
+                  </div>
+                  <div class="sklv-ref-row">
+                    <dt>Stats</dt>
+                    <dd><code>GET /api/stats</code></dd>
+                  </div>
+                </dl>
+                <p class="sklv-hint muted small">List responses use <code>rows[]</code>. Auth: <code>Authorization: Bearer …</code></p>
+                <div class="sklv-scopes">
+                  <span class="sklv-scope">memory:read</span>
+                  <span class="sklv-scope">memory:write</span>
+                  <span class="sklv-scope">memory:delete</span>
+                </div>
+              </section>
+            </div>
+
+            <p class="sklv-status muted small" id="sklv-status" role="status">Create a Bearer token under Tokens before using the HTTP path.</p>
+          </div>
+        </div>
+
+        <!-- Help -->
+        <div class="panel" id="tab-help">
+          <div class="helpv">
+            <header class="helpv-head">
+              <div>
+                <h2 class="helpv-title">Help &amp; documentation</h2>
+                <p class="helpv-sub muted small">Configure backends, browse memories, connect LLM clients via API or MCP.</p>
+              </div>
+            </header>
+
+            <div class="helpv-quick">
+              <a class="helpv-quick-card" href="#" data-go="configure">
+                <span class="helpv-quick-ico" aria-hidden="true">⚙</span>
+                <span class="helpv-quick-label">Configure</span>
+                <span class="helpv-quick-desc muted small">MongoDB + R2 setup</span>
+              </a>
+              <a class="helpv-quick-card" href="/api/guide" target="_blank" rel="noopener">
+                <span class="helpv-quick-ico" aria-hidden="true">{}</span>
+                <span class="helpv-quick-label">API guide</span>
+                <span class="helpv-quick-desc muted small">MCP + HTTP JSON</span>
+              </a>
+              <a class="helpv-quick-card" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">
+                <span class="helpv-quick-ico" aria-hidden="true">✦</span>
+                <span class="helpv-quick-label">Skill prompt</span>
+                <span class="helpv-quick-desc muted small">LLM install doc</span>
+              </a>
+              <a class="helpv-quick-card" href="/docs" target="_blank" rel="noopener">
+                <span class="helpv-quick-ico" aria-hidden="true">⌘</span>
+                <span class="helpv-quick-label">OpenAPI</span>
+                <span class="helpv-quick-desc muted small">Swagger UI</span>
+              </a>
+            </div>
+
+            <div class="helpv-grid helpv-grid--2">
+              <section class="helpv-card" aria-labelledby="helpv-mcp-title">
+                <h3 class="helpv-card-title" id="helpv-mcp-title">MCP setup (local agents)</h3>
+                <ol class="helpv-steps">
+                  <li><code>pip install -e server</code> from the memory repo</li>
+                  <li><code>memory setup</code> — MongoDB Atlas + Cloudflare R2</li>
+                  <li><code>memory mcp install</code> — register in Cursor, Claude, Codex, …</li>
+                  <li>Verify: call <code>memory_stats()</code> from your agent</li>
+                </ol>
+                <pre class="helpv-code helpv-code--compact" id="helpv-mcp-json">{
+  "mcpServers": {
+    "memory": {
+      "command": "python",
+      "args": ["-m", "memory_mcp.server"]
+    }
+  }
+}</pre>
+                <p class="helpv-prose muted small">Cursor: <code>~/.cursor/mcp.json</code> · Claude: <code>claude mcp add memory -- python -m memory_mcp.server</code></p>
+              </section>
+
+              <section class="helpv-card" aria-labelledby="helpv-start-title">
+                <h3 class="helpv-card-title" id="helpv-start-title">HTTP API (hosted)</h3>
+                <ol class="helpv-steps">
+                  <li>Open <button type="button" class="helpv-inline-link" data-go="configure">Configure</button> — MongoDB + R2 credentials.</li>
+                  <li><button type="button" class="helpv-inline-link" data-go="tokens">Tokens</button> → create Bearer token (<code>memory:read</code>, <code>memory:write</code>).</li>
+                  <li>Set <code>MEMORY_API_BASE</code> + <code>MEMORY_API_TOKEN</code>.</li>
+                  <li>Install skill via <button type="button" class="helpv-inline-link" data-go="skill">Skill</button> tab or <a href="/api/skill-prompt?format=text" target="_blank" rel="noopener">/api/skill-prompt</a>.</li>
+                </ol>
+              </section>
+
+              <section class="helpv-card" aria-labelledby="helpv-kbd-title">
+                <h3 class="helpv-card-title" id="helpv-kbd-title">Keyboard shortcuts</h3>
+                <dl class="helpv-kbd">
+                  <div class="helpv-kbd-row"><dt><kbd>⌘</kbd><kbd>K</kbd></dt><dd>Command palette</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>G</kbd><kbd>D</kbd></dt><dd>Go to Dashboard</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>G</kbd><kbd>M</kbd></dt><dd>Go to Memories</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>G</kbd><kbd>C</kbd></dt><dd>Go to Configure</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>N</kbd></dt><dd>Store new memory</dd></div>
+                  <div class="helpv-kbd-row"><dt><kbd>Esc</kbd></dt><dd>Close dialogs</dd></div>
+                </dl>
+              </section>
+            </div>
+
+            <section class="helpv-card" aria-labelledby="helpv-types-title">
+              <h3 class="helpv-card-title" id="helpv-types-title">Memory types</h3>
+              <div class="helpv-types">
+                <div class="helpv-type"><span class="helpv-type-name">note</span><span class="helpv-type-desc muted small">General info, meeting notes, ideas</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">fact</span><span class="helpv-type-desc muted small">Verified data points</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">decision</span><span class="helpv-type-desc muted small">Choices + rationale</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">task</span><span class="helpv-type-desc muted small">Action items, todos</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">preference</span><span class="helpv-type-desc muted small">Durable user/project prefs</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">reference</span><span class="helpv-type-desc muted small">Links, citations</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">code</span><span class="helpv-type-desc muted small">Snippets, patterns</span></div>
+                <div class="helpv-type"><span class="helpv-type-name">conversation</span><span class="helpv-type-desc muted small">Chat excerpts</span></div>
+              </div>
+            </section>
+
+            <div class="helpv-grid helpv-grid--2">
+              <section class="helpv-card" aria-labelledby="helpv-scope-title">
+                <h3 class="helpv-card-title" id="helpv-scope-title">Scopes</h3>
+                <p class="helpv-prose muted small">Memories are tagged with a scope to control sharing across agents and projects.</p>
+                <ul class="helpv-scope-list">
+                  <li><code>global</code> — visible everywhere</li>
+                  <li><code>project</code> — limited to a project namespace</li>
+                  <li><code>agent</code> — tied to a specific agent</li>
+                  <li><code>user</code> — personal, not shared</li>
+                </ul>
+              </section>
+
+              <section class="helpv-card" aria-labelledby="helpv-api-title">
+                <div class="helpv-card-head-row">
+                  <h3 class="helpv-card-title" id="helpv-api-title">HTTP example</h3>
+                  <button type="button" class="btn btn--ghost btn--xs" id="helpv-copy-curl">Copy curl</button>
+                </div>
+                <p class="helpv-prose muted small">Responses use <code>rows[]</code> for lists. Search before store; PATCH to update.</p>
+                <pre class="helpv-code" id="helpv-curl">curl -H "Authorization: Bearer mem_tok_…" \
+  "http://127.0.0.1:8080/api/memories?q=search&limit=10"</pre>
+              </section>
+            </div>
+
+            <aside class="helpv-note" role="note">
+              <strong>Design preview</strong> — this sample mirrors production help content with mock navigation.
+              Plan doc: <code>references/ui-improvement-plan.md</code>
+            </aside>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Command palette -->
+  <div class="cmd-palette-backdrop hidden" id="cmd-backdrop" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="cmd-palette">
+      <input type="text" class="cmd-palette-input" id="cmd-input" placeholder="Type a command or search…" autocomplete="off" />
+      <div class="cmd-palette-list" id="cmd-list">
+        <div class="cmd-palette-section">Navigate</div>
+        <button type="button" class="cmd-palette-item cmd-palette-item--active" data-cmd="dashboard">
+          Go to Dashboard <span class="cmd-palette-kbd">G D</span>
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="configure">
+          Go to Configure <span class="cmd-palette-kbd">G C</span>
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="memories">
+          Go to Memories <span class="cmd-palette-kbd">G M</span>
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="tokens">
+          Go to Tokens
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="audit">
+          Go to Audit
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="skill">
+          Go to Skill
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="help">
+          Go to Help
+        </button>
+        <div class="cmd-palette-section">Actions</div>
+        <button type="button" class="cmd-palette-item" data-cmd="store">
+          Store new memory <span class="cmd-palette-kbd">N</span>
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="test">
+          Test all connections
+        </button>
+        <button type="button" class="cmd-palette-item" data-cmd="theme">
+          Toggle theme <span class="cmd-palette-kbd">T</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    "use strict";
+
+    const MEMORIES = {
+      jwt: {
+        title: "Use JWT for stateless auth",
+        type: "decision",
+        scope: "project/myapp",
+        agent: "claude",
+        when: "2h ago",
+        id: "a1b2c3d4",
+        html: `<p>Decided on <strong>JWT (RS256)</strong>. Access token 15 minutes, refresh 30 days. Rotation every 90 days.</p>
+<h2>Rationale</h2><ul><li>Stateless — scales horizontally</li><li>Standard libraries everywhere</li></ul>
+<h2>Rejected</h2><p>Opaque session IDs — requires sticky sessions and Redis.</p>
+<pre><code>Authorization: Bearer eyJhbG…</code></pre>`,
+        raw: `---
 id: a1b2c3d4
 type: decision
 tags: [auth, backend]
 scope: project
 project: myapp
 agent: claude
-created_at: 2026-08-14T10:30:00Z
 ---
 # Use JWT for stateless auth
 
-Decided on JWT (RS256). Access 15m, refresh 30d. Rotation every 90d. Rejected opaque session IDs (stateful).
-              </div>
-              <button class="btn btn--ghost mt-4">Copy Content</button>
-            </div>
-          </div>
-        </div>
-      </div>
+Decided on JWT (RS256). Access 15m, refresh 30d.`,
+      },
+      python: {
+        title: "Python 3.11 performance gains",
+        type: "fact",
+        scope: "global",
+        agent: "codex",
+        when: "2d ago",
+        id: "f8e2a901",
+        html: `<h1>Python 3.11 performance gains</h1>
+<p>CPython 3.11 is ~10–60% faster than 3.10 on typical workloads (Faster CPython project).</p>
+<pre><code>python3.11 -m pip install -e .</code></pre>`,
+        raw: `---\ntype: fact\ntags: [python]\n---\n# Python 3.11 performance gains\n\nCPython 3.11 is faster…`,
+      },
+      atlas: {
+        title: "Setup MongoDB Atlas cluster",
+        type: "task",
+        scope: "project/myapp",
+        agent: "claude",
+        when: "1d ago",
+        id: "c3d4e5f6",
+        html: `<h1>Setup MongoDB Atlas cluster</h1>
+<p>Create M0 free cluster, enable <code>$text</code> index on <code>content</code> + <code>title</code>.</p>
+<ul><li>Region: closest to R2 bucket</li><li>Network access: allow current IP</li></ul>`,
+        raw: `---\ntype: task\ntags: [devops, database]\n---\n# Setup MongoDB Atlas cluster`,
+      },
+      kickoff: {
+        title: "Project kickoff notes",
+        type: "note",
+        scope: "project/myapp",
+        agent: "cursor",
+        when: "5h ago",
+        id: "n7k8m9p0",
+        html: `<h1>Project kickoff notes</h1><p>Team aligned on memory skill as shared context layer across agents.</p>`,
+        raw: `---\ntype: note\ntags: [meeting]\n---\n# Project kickoff notes`,
+      },
+      api: {
+        title: "API endpoint design notes",
+        type: "reference",
+        scope: "project/myapp",
+        agent: "claude",
+        when: "4d ago",
+        id: "r1s2t3u4",
+        html: `<h1>API endpoint design notes</h1>
+<p>REST conventions for memory CRUD + search. Use <code>/api/memories</code> with Bearer tokens.</p>
+<pre><code>GET /api/memories?q=auth&amp;type=decision</code></pre>`,
+        raw: `---\ntype: reference\ntags: [api, design]\n---\n# API endpoint design notes`,
+      },
+    };
 
-      <!-- Configure Tab Panel -->
-      <div class="tab-panel" id="configure-panel">
-        <div class="main-content">
-          <div class="main-header">
-            <h2>Configure</h2>
-          </div>
+    let previewMode = "rendered";
 
-          <div class="config-section">
-            <h3>MongoDB Atlas</h3>
-            <div class="config-group">
-              <div class="config-label">Connection URI</div>
-              <input type="text" class="config-value" value="mongodb+srv://test11:*****@encryptofy.dkgjyx7.mongodb.net/llm_memory" placeholder="Enter MongoDB connection string" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Database Name</div>
-              <input type="text" class="config-value" value="llm_memory" placeholder="Database name" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Collection Name</div>
-              <input type="text" class="config-value" value="memories" placeholder="Collection name" />
-            </div>
-          </div>
+    const $ = (s, r = document) => r.querySelector(s);
+    const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
-          <div class="config-section">
-            <h3>Cloudflare R2</h3>
-            <div class="config-group">
-              <div class="config-label">Account ID</div>
-              <input type="text" class="config-value" value="*****" placeholder="Cloudflare Account ID" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Access Key ID</div>
-              <input type="text" class="config-value" value="*****" placeholder="Access Key ID" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Secret Access Key</div>
-              <input type="password" class="config-value" value="*****" placeholder="Secret Access Key" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Bucket Name</div>
-              <input type="text" class="config-value" value="memory-bucket" placeholder="Bucket name" />
-            </div>
-          </div>
+    // Theme
+    const TOKEN_KEY = "memory.theme";
+    function applyTheme(t) {
+      document.documentElement.setAttribute("data-theme", t);
+      localStorage.setItem(TOKEN_KEY, t);
+    }
+    applyTheme(localStorage.getItem(TOKEN_KEY) || "light");
+    $("#theme-toggle")?.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+    });
 
-          <div class="config-section">
-            <h3>Search Settings</h3>
-            <div class="config-group">
-              <div class="config-label">Default Limit</div>
-              <input type="number" class="config-value" value="10" min="1" max="100" />
-            </div>
-            <div class="config-group">
-              <div class="config-label">Search Timeout (s)</div>
-              <input type="number" class="config-value" value="30" min="5" max="300" />
-            </div>
-          </div>
-
-          <div class="toolbar" style="margin-top: 24px;">
-            <button class="btn btn--accent">Save Configuration</button>
-            <button class="btn">Test All Connections</button>
-            <button class="btn btn--ghost">Reset to Defaults</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Memories Tab Panel -->
-      <div class="tab-panel" id="memories-panel">
-        <div class="main-content">
-          <div class="main-header">
-            <h2>Memories</h2>
-            <div class="toolbar">
-              <input type="text" class="input" placeholder="Search memories..." />
-              <button class="btn btn--accent">Store New Memory</button>
-              <button class="btn">Advanced Search</button>
-            </div>
-          </div>
-
-          <div class="mem-body">
-            <!-- Memories List -->
-            <div class="mem-table-wrap">
-              <table class="mem-table">
-                <thead>
-                  <tr>
-                    <th>Type</th>
-                    <th>Title</th>
-                    <th>Tags</th>
-                    <th>Updated</th>
-                    <th>Size</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><span class="badge badge--decision">D</span></td>
-                    <td>Use JWT for stateless auth</td>
-                    <td><span class="badge">auth</span><span class="badge">backend</span></td>
-                    <td>2 hours ago</td>
-                    <td>2.1 KB</td>
-                  </tr>
-                  <tr>
-                    <td><span class="badge badge--note">N</span></td>
-                    <td>Meeting notes: Project kickoff</td>
-                    <td><span class="badge">meeting</span><span class="badge">planning</span></td>
-                    <td>5 hours ago</td>
-                    <td>15.3 KB</td>
-                  </tr>
-                  <tr>
-                    <td><span class="badge badge--task">T</span></td>
-                    <td>Setup MongoDB Atlas cluster</td>
-                    <td><span class="badge">devops</span><span class="badge">database</span></td>
-                    <td>1 day ago</td>
-                    <td>8.7 KB</td>
-                  </tr>
-                  <tr>
-                    <td><span class="badge badge--fact">F</span></td>
-                    <td>Python 3.11 performance improvements</td>
-                    <td><span class="badge">python</span><span class="badge">performance</span></td>
-                    <td>2 days ago</td>
-                    <td>3.2 KB</td>
-                  </tr>
-                  <tr>
-                    <td><span class="badge badge--reference">R</span></td>
-                    <td>Project architecture diagram</td>
-                    <td><span class="badge">diagram</span><span class="badge">architecture</span></td>
-                    <td>3 days ago</td>
-                    <td>1.2 MB</td>
-                  </tr>
-                  <tr>
-                    <td><span class="badge badge--note">N</span></td>
-                    <td>API endpoint design notes</td>
-                    <td><span class="badge">api</span><span class="badge">design</span></td>
-                    <td>4 days ago</td>
-                    <td>7.8 KB</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <!-- Memory Detail Preview -->
-            <div class="mem-detail-wrap">
-              <p class="muted small">Preview (select a memory to view details):</p>
-              <div class="mem-detail">
-Select a memory from the list above to view its detailed content here.
-The preview will show the frontmatter metadata and formatted markdown body.
-              </div>
-              <div class="toolbar" style="margin-top: 16px;">
-                <button class="btn btn--ghost">Copy Content</button>
-                <button class="btn btn--ghost">Edit Memory</button>
-                <button class="btn btn--ghost">Delete Memory</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Help Tab Panel -->
-      <div class="tab-panel" id="help-panel">
-        <div class="main-content">
-          <div class="main-header">
-            <h2>Help & Documentation</h2>
-          </div>
-
-          <div class="help-content">
-            <p>Welcome to the memory system help documentation. This guide will help you understand how to use the memory system effectively.</p>
-
-            <h3>Getting Started</h3>
-            <p>The memory system allows you to store and retrieve information using natural language queries. Memories can be of different types:</p>
-            <ul>
-              <li><strong>Notes</strong> (N): General information, meeting notes, ideas</li>
-              <li><strong>Facts</strong> (F): Verified information, data points, references</li>
-              <li><strong>Decisions</strong> (D): Choices made, conclusions, resolutions</li>
-              <li><strong>Tasks</strong> (T): Action items, todo items, work to be done</li>
-              <li><strong>References</strong> (R): Files, documents, links to external resources</li>
-            </ul>
-
-            <h3>Storing Memories</h3>
-            <p>To store a new memory, click the "Store New Memory" button in the Dashboard or Memories tab. You'll be prompted to:</p>
-            <ol>
-              <li>Select a memory type</li>
-              <li>Enter a title</li>
-              <li>Add tags (optional)</li>
-              <li>Enter the content in markdown format</li>
-              <li>Click "Store" to save the memory</li>
-            </ol>
-
-            <h3>Searching Memories</h3>
-            <p>Use the search bar in the Memories tab to find memories by:</p>
-            <ul>
-              <li>Title or content</li>
-              <li>Tags</li>
-              <li>Memory type</li>
-              <li>Date ranges</li>
-            </ul>
-            <p>Advanced search options are available by clicking the "Advanced Search" button.</p>
-
-            <h3>Configuration</h3>
-            <p>The Configure tab allows you to set up connections to:</p>
-            <ul>
-              <li><strong>MongoDB Atlas</strong>: For storing memory metadata and enabling text search</li>
-              <li><strong>Cloudflare R2</strong>: For storing large memory content (files, images, etc.)</li>
-            </ul>
-            <p>Both services offer free tiers suitable for getting started.</p>
-
-            <h3>Keyboard Shortcuts</h3>
-            <ul>
-              <li><strong>Ctrl + N</strong>: Store new memory</li>
-              <li><strong>Ctrl + F</strong>: Focus search bar</li>
-              <li><strong>Ctrl + S</strong>: Save configuration</li>
-              <li><strong>Escape</strong>: Close dialogs/popovers</li>
-            </ul>
-
-            <h3>Support</h3>
-            <p>For additional help, please refer to the official documentation or contact support.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <script>
-    // Tab switching functionality
-    document.addEventListener('DOMContentLoaded', function() {
-      const tabs = document.querySelectorAll('.tab');
-      const tabPanels = document.querySelectorAll('.tab-panel');
-
-      tabs.forEach(tab => {
-        tab.addEventListener('click', function() {
-          // Remove active class from all tabs
-          tabs.forEach(t => t.classList.remove('tab--active'));
-          // Add active class to clicked tab
-          this.classList.add('tab--active');
-
-          // Hide all tab panels
-          tabPanels.forEach(panel => panel.classList.remove('tab-panel--active'));
-          // Show the selected tab panel
-          const tabId = this.getAttribute('data-tab') + '-panel';
-          document.getElementById(tabId).classList.add('tab-panel--active');
-        });
+    // Tabs
+    function activateTab(name) {
+      $$(".tab").forEach((t) => {
+        const on = t.dataset.tab === name;
+        t.classList.toggle("tab--active", on);
+        t.setAttribute("aria-selected", on ? "true" : "false");
       });
+      $$(".panel").forEach((p) => p.classList.toggle("panel--active", p.id === `tab-${name}`));
+    }
+    $$(".tab").forEach((tab) => {
+      tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+    });
+
+    // Dashboard interactions
+    $("#dash-search-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = ($("#dash-search-input")?.value || "").trim();
+      activateTab("memories");
+      const memQ = $("#memv-search");
+      if (memQ && q) memQ.value = q;
+    });
+    $$("[data-go]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        if (btn.tagName === "A") e.preventDefault();
+        const go = btn.dataset.go;
+        if (go === "memories") activateTab("memories");
+        else if (go === "configure") activateTab("configure");
+        else if (go === "tokens") activateTab("tokens");
+        else if (go === "skill") activateTab("skill");
+        else if (go === "cmd") openCmd();
+        else if (go === "store") activateTab("memories");
+      });
+    });
+    $$(".dash-feed-item[data-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activateTab("memories");
+        selectMemory(btn.dataset.id);
+      });
+    });
+
+    function renderPreview(mem) {
+      const preview = $("#mem-preview");
+      if (!preview) return;
+      if (previewMode === "raw") {
+        preview.classList.remove("md-body");
+        preview.innerHTML = `<pre class="memv-raw-pre"></pre>`;
+        const pre = preview.querySelector("pre");
+        if (pre) pre.textContent = mem.raw || "";
+      } else {
+        preview.classList.add("md-body");
+        preview.innerHTML = mem.html;
+      }
+    }
+
+    function selectMemory(id) {
+      const mem = MEMORIES[id];
+      if (!mem) return;
+      $$(".memv-row[data-id]").forEach((c) => {
+        const on = c.dataset.id === id;
+        c.setAttribute("aria-selected", on ? "true" : "false");
+        c.classList.toggle("memv-row--on", on);
+      });
+      const title = $("#memv-preview-title");
+      const meta = $("#memv-preview-meta");
+      if (title) title.textContent = mem.title;
+      if (meta) meta.textContent = `${mem.type} · ${mem.scope} · ${mem.agent} · ${mem.when || "recently"}`;
+      renderPreview(mem);
+    }
+
+    $$(".memv-row[data-id]").forEach((row) => {
+      row.addEventListener("click", () => selectMemory(row.dataset.id));
+    });
+
+    $$(".memv-link[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        previewMode = btn.dataset.mode || "rendered";
+        $$(".memv-link[data-mode]").forEach((b) => b.classList.toggle("memv-link--on", b === btn));
+        const selected = $(".memv-row[aria-selected='true']");
+        if (selected) selectMemory(selected.dataset.id);
+      });
+    });
+
+    $("#memv-filter-btn")?.addEventListener("click", () => {
+      const panel = $("#memv-filters");
+      const btn = $("#memv-filter-btn");
+      if (!panel || !btn) return;
+      const open = panel.classList.toggle("hidden");
+      btn.setAttribute("aria-expanded", open ? "false" : "true");
+    });
+
+    // Density
+    $("#density-select")?.addEventListener("change", (e) => {
+      document.body.classList.remove("density-compact", "density-comfortable");
+      document.body.classList.add(`density-${e.target.value}`);
+    });
+
+
+    // Command palette
+    const backdrop = $("#cmd-backdrop");
+    function openCmd() {
+      backdrop?.classList.remove("hidden");
+      $("#cmd-input")?.focus();
+    }
+    function closeCmd() {
+      backdrop?.classList.add("hidden");
+    }
+    $("#demo-cmd")?.addEventListener("click", openCmd);
+    backdrop?.addEventListener("click", (e) => { if (e.target === backdrop) closeCmd(); });
+    $$("#cmd-list .cmd-palette-item").forEach((item) => {
+      item.addEventListener("click", () => {
+        const cmd = item.dataset.cmd;
+        if (["dashboard", "memories", "configure", "tokens", "audit", "skill", "help"].includes(cmd)) activateTab(cmd);
+        if (cmd === "theme") $("#theme-toggle")?.click();
+        closeCmd();
+      });
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); openCmd(); }
+      if (e.key === "Escape") closeCmd();
+    });
+
+    // Skeleton demo
+    let skeletonOn = false;
+    const realListHtml = $("#memv-list")?.innerHTML;
+    $("#demo-skeleton")?.addEventListener("click", () => {
+      skeletonOn = !skeletonOn;
+      const list = $("#memv-list");
+      if (!list) return;
+      if (skeletonOn) {
+        list.classList.add("skeleton-demo");
+        list.innerHTML = Array(5).fill(0).map(() =>
+          `<div class="memv-row memv-row--skel"><div class="skeleton-line skeleton-line--med"></div></div>`
+        ).join("");
+      } else {
+        list.classList.remove("skeleton-demo");
+        list.innerHTML = realListHtml;
+        $$(".memv-row[data-id]", list).forEach((row) => {
+          row.addEventListener("click", () => selectMemory(row.dataset.id));
+        });
+      }
+    });
+
+    // Configure tab (sample interactions)
+    function setCfgChip(id, ok, label) {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = label;
+      el.classList.toggle("cfgv-health-item--ok", ok);
+      el.classList.toggle("cfgv-health-item--fail", !ok);
+    }
+    function cfgLog(msg) {
+      const el = $("#cfgv-log");
+      if (el) el.textContent = msg;
+    }
+    $$(".cfgv-reveal").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const input = btn.previousElementSibling;
+        if (!input || input.tagName !== "INPUT") return;
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.textContent = show ? "Hide" : "Show";
+      });
+    });
+    $("#cfgv-show-secrets")?.addEventListener("change", (e) => {
+      const show = e.target.checked;
+      $$(".cfgv-secret").forEach((inp) => { inp.type = show ? "text" : "password"; });
+      $$(".cfgv-reveal").forEach((btn) => { btn.textContent = show ? "Hide" : "Show"; });
+    });
+    $$(".cfgv-test").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.test;
+        btn.disabled = true;
+        btn.textContent = "Testing…";
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = t === "mongo" ? "Test MongoDB" : "Test R2";
+          if (t === "mongo") setCfgChip("#cfgv-chip-mongo", true, "MongoDB connected");
+          else setCfgChip("#cfgv-chip-r2", true, "R2 connected");
+          cfgLog(`${t === "mongo" ? "MongoDB" : "R2"} test passed`);
+        }, 600);
+      });
+    });
+    $("#cfgv-save-test")?.addEventListener("click", () => {
+      cfgLog("Saved and tested — MongoDB ✓ · R2 ✓");
+      setCfgChip("#cfgv-chip-mongo", true, "MongoDB connected");
+      setCfgChip("#cfgv-chip-r2", true, "R2 connected");
+    });
+    $("#cfgv-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      cfgLog("Configuration saved");
+    });
+    $("#cfgv-reload")?.addEventListener("click", () => cfgLog("Reloaded from disk"));
+
+    // Tokens tab
+    $("#tokv-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = ($("#tokv-name")?.value || "new-token").trim();
+      const secret = document.getElementById("tokv-secret");
+      const val = document.getElementById("tokv-secret-value");
+      if (secret && val) {
+        val.textContent = `mem_tok_${Math.random().toString(36).slice(2, 6)}_mem_${Math.random().toString(36).slice(2, 18)}`;
+        secret.classList.remove("hidden");
+      }
+      const list = $("#tokv-list");
+      if (list) {
+        const li = document.createElement("li");
+        li.className = "tokv-row";
+        li.innerHTML = `<div class="tokv-row-main"><span class="tokv-row-name">${name}</span><span class="tokv-row-prefix muted small">mem_tok_new…</span></div><div class="tokv-scopes"><span class="tokv-scope">memory:read</span><span class="tokv-scope">memory:write</span></div><div class="tokv-row-meta muted small"><span>expires in 30d</span><span>never used</span></div><button type="button" class="tokv-revoke btn btn--ghost btn--xs">Revoke</button>`;
+        list.prepend(li);
+      }
+    });
+    $("#tokv-copy-secret")?.addEventListener("click", async () => {
+      const el = $("#tokv-secret-value");
+      if (!el) return;
+      try { await navigator.clipboard.writeText(el.textContent); } catch { /* */ }
+    });
+    $("#tokv-copy-curl")?.addEventListener("click", async () => {
+      const pre = $("#tokv-curl");
+      if (!pre) return;
+      try { await navigator.clipboard.writeText(pre.textContent.trim()); } catch { /* */ }
+    });
+    $("#tokv-list")?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".tokv-revoke");
+      if (!btn || btn.disabled) return;
+      const row = btn.closest(".tokv-row");
+      row?.classList.add("tokv-row--expired");
+      btn.textContent = "Revoked";
+      btn.disabled = true;
+    });
+
+    // Audit tab
+    let audPage = 1;
+    const audTotal = 6;
+    function audUpdatePager() {
+      const st = $("#audv-status");
+      const pg = $("#audv-page");
+      if (st) st.textContent = `142 events · page ${audPage} of ${audTotal}`;
+      if (pg) pg.textContent = `Page ${audPage} of ${audTotal}`;
+      const prev = $("#audv-prev");
+      const next = $("#audv-next");
+      if (prev) prev.disabled = audPage <= 1;
+      if (next) next.disabled = audPage >= audTotal;
+    }
+    $("#audv-prev")?.addEventListener("click", () => { if (audPage > 1) { audPage--; audUpdatePager(); } });
+    $("#audv-next")?.addEventListener("click", () => { if (audPage < audTotal) { audPage++; audUpdatePager(); } });
+    $("#audv-refresh")?.addEventListener("click", () => {
+      const st = $("#audv-status");
+      if (st) st.textContent = "Refreshed · 142 events · page 1 of 6";
+      audPage = 1;
+      audUpdatePager();
+    });
+
+    // Skill tab
+    $("#sklv-copy-prompt")?.addEventListener("click", async () => {
+      const pre = $("#sklv-prompt");
+      if (!pre) return;
+      try {
+        await navigator.clipboard.writeText(pre.textContent.trim());
+        const btn = $("#sklv-copy-prompt");
+        if (btn) { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy prompt"; }, 1500); }
+      } catch { /* */ }
+    });
+    $("#sklv-refresh")?.addEventListener("click", () => {
+      const st = $("#sklv-status");
+      if (st) st.textContent = "Prompt refreshed from /api/skill-prompt";
+    });
+
+    // Help tab
+    $("#helpv-copy-curl")?.addEventListener("click", async () => {
+      const pre = $("#helpv-curl");
+      if (!pre) return;
+      try {
+        await navigator.clipboard.writeText(pre.textContent.trim());
+        const btn = $("#helpv-copy-curl");
+        if (btn) { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy curl"; }, 1500); }
+      } catch { /* sample — clipboard may be blocked */ }
+    });
+
+    // Tour demo
+    $("#demo-tour")?.addEventListener("click", () => {
+      const el = $("#sample-header");
+      el?.classList.add("tour-spotlight");
+      setTimeout(() => el?.classList.remove("tour-spotlight"), 2500);
     });
   </script>
 </body>
