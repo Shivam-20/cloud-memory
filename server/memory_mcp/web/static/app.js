@@ -2368,11 +2368,13 @@ async function runCardAction(r, action) {
 
 function updateBulkDeleteBtn() {
   const btn = $("#mem-bulk-delete");
-  if (!btn) return;
-  btn.disabled = selectedMemIds.size === 0;
-  btn.textContent = selectedMemIds.size
-    ? `Delete selected (${selectedMemIds.size})`
-    : "Delete selected";
+  const editBtn = $("#mem-bulk-edit");
+  const n = selectedMemIds.size;
+  if (btn) {
+    btn.disabled = n === 0;
+    btn.textContent = n ? `Delete selected (${n})` : "Delete selected";
+  }
+  if (editBtn) editBtn.disabled = n === 0;
 }
 
 function renderDashboardMemories(rows) {
@@ -3134,6 +3136,153 @@ async function onBulkDelete() {
   loadDashboard();
 }
 
+// ── Tag management ───────────────────────────────────────────────────────
+function setTagsStatus(text, kind = "muted") {
+  const el = $("#tags-status");
+  if (el) {
+    el.textContent = text;
+    el.className = `mem-status ${kind}`;
+  }
+}
+
+async function loadTagsList() {
+  const host = $("#tags-list");
+  if (!host) return;
+  host.innerHTML = `<p class="muted small">Loading…</p>`;
+  const { ok, data, error } = await api("/api/tags");
+  if (!ok) {
+    host.innerHTML = `<p class="status-err small">✗ ${escapeHtml(error || "Failed")}</p>`;
+    return;
+  }
+  const tags = data.tags || [];
+  if (!tags.length) {
+    host.innerHTML = `<p class="muted small">No tags yet.</p>`;
+    return;
+  }
+  host.innerHTML = "";
+  tags.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "tags-manage-row";
+    row.innerHTML =
+      `<span class="tag-pill">#${escapeHtml(t.tag)} <span class="muted">${t.count}</span></span>` +
+      `<span class="tags-manage-actions"></span>`;
+    const actions = row.querySelector(".tags-manage-actions");
+    const ren = document.createElement("button");
+    ren.type = "button";
+    ren.className = "btn btn--ghost btn--xs";
+    ren.textContent = "Rename";
+    ren.addEventListener("click", () => onRenameTag(t.tag));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn btn--danger btn--xs";
+    del.textContent = "Delete";
+    del.addEventListener("click", () => onDeleteTag(t.tag));
+    actions.appendChild(ren);
+    actions.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+function openTagsModal() {
+  $("#tags-modal")?.classList.remove("hidden");
+  setTagsStatus("");
+  loadTagsList();
+}
+
+async function onRenameTag(tag) {
+  const to = prompt(`Rename tag “${tag}” to:`, tag);
+  if (to === null) return;
+  const next = to.trim();
+  if (!next || next === tag) return;
+  setTagsStatus("Renaming…", "muted");
+  const { ok, data, error } = await api("/api/tags/rename", {
+    method: "POST",
+    body: { from_tag: tag, to_tag: next },
+  });
+  if (!ok) {
+    setTagsStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setTagsStatus(`Renamed in ${data.count} memor${data.count === 1 ? "y" : "ies"}.`, "status-ok");
+  showToast(`Renamed tag → ${next}`, "ok");
+  loadTagsList();
+  loadMemories();
+}
+
+async function onDeleteTag(tag) {
+  if (!confirm(`Remove tag “${tag}” from all memories?`)) return;
+  setTagsStatus("Deleting…", "muted");
+  const { ok, data, error } = await api("/api/tags/delete", {
+    method: "POST",
+    body: { tag },
+  });
+  if (!ok) {
+    setTagsStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setTagsStatus(`Removed from ${data.count} memor${data.count === 1 ? "y" : "ies"}.`, "status-ok");
+  showToast(`Deleted tag #${tag}`, "ok");
+  loadTagsList();
+  loadMemories();
+}
+
+// ── Bulk edit ────────────────────────────────────────────────────────────
+function openBulkEditModal() {
+  const n = selectedMemIds.size;
+  if (!n) return;
+  const c = $("#bulk-edit-count");
+  if (c) c.textContent = `${n} selected`;
+  ["#bulk-add-tags", "#bulk-remove-tags", "#bulk-project"].forEach((s) => {
+    const el = $(s);
+    if (el) el.value = "";
+  });
+  const sc = $("#bulk-scope");
+  if (sc) sc.value = "";
+  const st = $("#bulk-edit-status");
+  if (st) st.textContent = "";
+  $("#bulk-edit-modal")?.classList.remove("hidden");
+}
+
+function _splitTagList(s) {
+  return (s || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+async function onApplyBulkEdit() {
+  const ids = Array.from(selectedMemIds);
+  if (!ids.length) return;
+  const add = _splitTagList($("#bulk-add-tags")?.value);
+  const remove = _splitTagList($("#bulk-remove-tags")?.value);
+  const scope = ($("#bulk-scope") || {}).value || "";
+  const project = (($("#bulk-project") || {}).value || "").trim();
+  if (!add.length && !remove.length && !scope && !project) {
+    showToast("Nothing to change", "warn");
+    return;
+  }
+  const body = { ids, add_tags: add, remove_tags: remove };
+  if (scope) body.scope = scope;
+  if (project) body.project = project;
+  const st = $("#bulk-edit-status");
+  if (st) {
+    st.textContent = "Applying…";
+    st.className = "mem-status muted";
+  }
+  const { ok, data, error } = await api("/api/memories/bulk-edit", { method: "POST", body });
+  if (!ok) {
+    if (st) {
+      st.textContent = `✗ ${error}`;
+      st.className = "mem-status status-err";
+    }
+    return;
+  }
+  showToast(`Updated ${data.count} memories`, "ok");
+  $("#bulk-edit-modal")?.classList.add("hidden");
+  selectedMemIds.clear();
+  loadMemories();
+}
+
 // ── Utils ────────────────────────────────────────────────────────────────
 function formatVal(v) {
   if (Array.isArray(v)) return v.join(", ");
@@ -3287,6 +3436,15 @@ async function boot() {
     });
   }
   if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
+  if ($("#mem-bulk-edit")) $("#mem-bulk-edit").addEventListener("click", openBulkEditModal);
+  if ($("#mem-tags-btn")) $("#mem-tags-btn").addEventListener("click", openTagsModal);
+  if ($("#bulk-edit-apply")) $("#bulk-edit-apply").addEventListener("click", onApplyBulkEdit);
+  $$("[data-close-tags]").forEach((el) =>
+    el.addEventListener("click", () => $("#tags-modal")?.classList.add("hidden"))
+  );
+  $$("[data-close-bulk-edit]").forEach((el) =>
+    el.addEventListener("click", () => $("#bulk-edit-modal")?.classList.add("hidden"))
+  );
   if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
   if ($("#store-content")) {
     $("#store-content").addEventListener("input", debounce(updateStorePreview, 120));

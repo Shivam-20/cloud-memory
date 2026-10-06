@@ -2347,3 +2347,30 @@
   .tokv-list-scroll { max-height: none; overflow: visible; }
 }
 
+/* ── Tag / bulk-edit management ── */
+.tags-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 50vh;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+.tags-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.tag-pill {
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--accent);
+}
+.tags-manage-actions { display: flex; gap: 6px; }
+
+

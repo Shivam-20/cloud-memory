@@ -250,6 +250,7 @@
           <input type="search" id="mem-query" class="memv-search-input input mem-search" placeholder="Search memories…  ( / )" autocomplete="off" />
         </div>
         <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
+        <button type="button" class="btn btn--ghost" id="mem-tags-btn">Tags</button>
         <button type="button" class="btn btn--accent" id="mem-store-btn">Store</button>
       </header>
 
@@ -287,6 +288,7 @@
           </select>
         </label>
         <button type="button" class="btn btn--ghost btn--xs" id="mem-refresh">Refresh</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-bulk-edit" disabled>Bulk edit</button>
         <button type="button" class="btn btn--danger btn--xs" id="mem-bulk-delete" disabled>Delete selected</button>
       </div>
 
@@ -827,6 +829,60 @@
         <button type="button" class="btn btn--accent" id="tok-edit-save">Save changes</button>
       </div>
       <p id="tok-edit-status" class="mem-status muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Manage tags -->
+  <div class="modal hidden" id="tags-modal" role="dialog" aria-modal="true" aria-labelledby="tags-modal-title">
+    <div class="modal-backdrop" data-close-tags></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="tags-modal-title">Manage tags</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-tags>✕</button>
+      </div>
+      <p class="muted small">Rename (merge) or delete a tag across all memories. Renaming rewrites each memory's <code>.md</code> frontmatter too.</p>
+      <div id="tags-list" class="tags-manage-list"><p class="muted small">Loading…</p></div>
+      <p id="tags-status" class="mem-status muted" aria-live="polite"></p>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-tags>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk edit -->
+  <div class="modal hidden" id="bulk-edit-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-edit-title">
+    <div class="modal-backdrop" data-close-bulk-edit></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="bulk-edit-title">Bulk edit</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-bulk-edit>✕</button>
+      </div>
+      <p class="muted small" id="bulk-edit-count">0 selected</p>
+      <label class="tokv-field"><span class="tokv-label">Add tags <span class="muted">(comma-separated)</span></span>
+        <input type="text" class="tokv-input input" id="bulk-add-tags" placeholder="e.g. reviewed, auth" />
+      </label>
+      <label class="tokv-field"><span class="tokv-label">Remove tags <span class="muted">(comma-separated)</span></span>
+        <input type="text" class="tokv-input input" id="bulk-remove-tags" placeholder="e.g. draft" />
+      </label>
+      <div class="tokv-field-row">
+        <label class="tokv-field"><span class="tokv-label">Set scope</span>
+          <select class="tokv-input tokv-select select" id="bulk-scope">
+            <option value="">Keep unchanged</option>
+            <option value="global">global</option>
+            <option value="project">project</option>
+            <option value="agent">agent</option>
+            <option value="user">user</option>
+          </select>
+        </label>
+        <label class="tokv-field"><span class="tokv-label">Set project</span>
+          <input type="text" class="tokv-input input" id="bulk-project" placeholder="blank = keep unchanged" />
+        </label>
+      </div>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-bulk-edit>Cancel</button>
+        <button type="button" class="btn btn--accent" id="bulk-edit-apply">Apply</button>
+      </div>
+      <p id="bulk-edit-status" class="mem-status muted" aria-live="polite"></p>
     </div>
   </div>
 

@@ -741,6 +741,9 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     html = client.get("/").text
     assert 'id="mem-status-filter"' in html
     assert 'id="mem-archive"' in html
+    assert 'id="mem-tags-btn"' in html
+    assert 'id="bulk-edit-modal"' in html
+    assert 'id="tags-modal"' in html
     assert 'id="tok-access"' in html
     assert 'id="tok-presets"' in html
     assert 'id="tok-edit-modal"' in html
@@ -752,6 +755,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert "onToggleArchiveMemory" in js
     assert "renderTokenPresets" in js
     assert "onRotateToken" in js and "onSaveEditToken" in js
+    assert "loadTagsList" in js and "onApplyBulkEdit" in js
     assert "memory_access" in js
     assert "API_TOKEN_STORAGE_KEY" in js
 
