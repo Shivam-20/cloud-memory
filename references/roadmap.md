@@ -18,13 +18,13 @@ own. "Locked" decisions are settled; everything else is a proposal.
 - **Deploy:** OCI `ubuntu@161.118.181.5:/opt/memory`, `memory-ui.service`,
   `./scripts/deploy-oci.sh sync`. (`references/deploy-oci.md`)
 
-## Phase 0 — Hardening & quick wins  *(shipped; tag/bulk UI pending)*
+## Phase 0 — Hardening & quick wins  *(✅ shipped)*
 
 | Item | What | Status |
 |---|---|---|
 | Auto cache-busting | `/` injects a computed `?v=<hash>` (asset size+mtime) | ✅ shipped |
-| Tag management | `GET /api/tags`, `POST /api/tags/rename|delete`; `memory tags/tag-rename/tag-delete` — rewrites Mongo + R2 frontmatter | ✅ shipped (API/CLI; UI pending) |
-| Bulk edit | `POST /api/memories/bulk-edit` (add/remove tags, set scope/project; owner-guarded) | ✅ shipped (API/CLI; UI pending) |
+| Tag management | `GET /api/tags`, `POST /api/tags/rename|delete`; `memory tags/tag-rename/tag-delete`; Memories-tab **Manage tags** modal | ✅ shipped |
+| Bulk edit | `POST /api/memories/bulk-edit` (add/remove tags, set scope/project; owner-guarded); **Bulk edit** modal | ✅ shipped |
 | Token expiry reminders | `TokenStore.expiring`, `GET /api/tokens/expiring`, `memory token-expiry [--notify]` | ✅ shipped |
 
 Prereqs: none. Deps: none.
@@ -75,6 +75,6 @@ Touches auth, tokens, UI; treat as a project.
 
 ## Suggested immediate next step
 
-Phase 0 is shipped — next up: the **tag/bulk-edit UI** (backend/API already
-done), then **Phase 1** (observability & data safety), then **Phase 2**
-(semantic search) once the Cloudflare Workers AI token is available.
+Phase 0 is fully shipped (backend + UI). Next: **Phase 1** (observability &
+data safety), then **Phase 2** (semantic search) once the Cloudflare Workers AI
+token is available.
