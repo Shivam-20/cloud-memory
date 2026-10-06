@@ -325,6 +325,7 @@
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-history" disabled>History</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-graph-btn">Graph</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-archive" disabled>Archive</button>
@@ -341,6 +342,11 @@
               </div>
             </div>
             <div id="mem-related" class="mem-related muted small"></div>
+            <div id="mem-links" class="mem-links muted small"></div>
+            <div class="mem-link-add">
+              <input id="mem-link-input" class="input input--sm" type="text" placeholder="link to memory id…" aria-label="Memory id to link" />
+              <button type="button" class="btn btn--ghost btn--xs" id="mem-link-add" disabled>Link</button>
+            </div>
           </div>
         </article>
       </div>
@@ -910,6 +916,23 @@
       <p id="mem-history-status" class="mem-status muted" aria-live="polite"></p>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-mem-history>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Memory link graph -->
+  <div class="modal hidden" id="mem-graph-modal" role="dialog" aria-modal="true" aria-labelledby="mem-graph-title">
+    <div class="modal-backdrop" data-close-mem-graph></div>
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <h2 id="mem-graph-title">Link graph</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-mem-graph>✕</button>
+      </div>
+      <p class="muted small">Nodes are memories; edges are explicit links (related_ids). The current memory is highlighted.</p>
+      <div id="mem-graph" class="mem-graph"></div>
+      <p id="mem-graph-status" class="mem-status muted" aria-live="polite"></p>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-mem-graph>Close</button>
       </div>
     </div>
   </div>

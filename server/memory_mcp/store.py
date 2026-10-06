@@ -529,6 +529,7 @@ class MemoryStore:
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
             "owner": doc.get("owner"),
+            "related_ids": doc.get("related_ids"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
             "expires_at": expires_at
@@ -745,6 +746,7 @@ class MemoryStore:
             "agent": overrides.get("agent", doc.get("agent")),
             "source": overrides.get("source", doc.get("source")),
             "owner": overrides.get("owner", doc.get("owner")),
+            "related_ids": list(overrides.get("related_ids", doc.get("related_ids") or [])),
             "created_at": doc.get("created_at"),
             "updated_at": _now(),
             "expires_at": overrides.get("expires_at", doc.get("expires_at")),
@@ -869,6 +871,70 @@ class MemoryStore:
             agent=snap.get("agent"),
             source=snap.get("source"),
         )
+
+    # ── Links (related_ids) ──────────────────────────────────────────
+    def link(self, memory_id: str, related_id: str) -> Dict[str, Any]:
+        """Add a directed link memory_id → related_id (both must exist)."""
+        if memory_id == related_id:
+            raise StoreError("cannot link a memory to itself")
+        self._require(related_id)
+        doc = self._require(memory_id)
+        ids = list(dict.fromkeys([*(doc.get("related_ids") or []), related_id]))
+        self._rewrite_frontmatter(doc, related_ids=ids)
+        self._coll.update_one(
+            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
+        )
+        return self.get(memory_id, include_content=False)
+
+    def unlink(self, memory_id: str, related_id: str) -> Dict[str, Any]:
+        """Remove a link memory_id → related_id."""
+        doc = self._require(memory_id)
+        ids = [i for i in (doc.get("related_ids") or []) if i != related_id]
+        self._rewrite_frontmatter(doc, related_ids=ids)
+        self._coll.update_one(
+            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
+        )
+        return self.get(memory_id, include_content=False)
+
+    def related(self, memory_id: str, *, include_incoming: bool = True) -> List[Dict[str, Any]]:
+        """Previews of linked memories (outgoing links + incoming, unless disabled)."""
+        doc = self._require(memory_id)
+        ids = list(doc.get("related_ids") or [])
+        if include_incoming:
+            for d in self._coll.find({"related_ids": memory_id}, {"_id": 1}):
+                rid = str(d["_id"])
+                if rid not in ids:
+                    ids.append(rid)
+        out: List[Dict[str, Any]] = []
+        for rid in ids:
+            d = self._coll.find_one({"_id": rid})
+            if not d:
+                continue
+            view = schema.public_view(d)
+            view.pop("content", None)
+            view["snippet"] = schema.snippet(d.get("content", ""), 120)
+            out.append(view)
+        return out
+
+    def graph(self, *, limit: int = 500, owner: Optional[str] = None) -> Dict[str, Any]:
+        """Nodes + edges (from related_ids) across active memories."""
+        self.ensure_indexes()
+        q: Dict[str, Any] = {"archived_at": None}
+        if owner is not None:
+            q["owner"] = owner
+        nodes: List[Dict[str, Any]] = []
+        edges: List[Dict[str, str]] = []
+        cursor = self._coll.find(
+            q, {"title": 1, "type": 1, "related_ids": 1}
+        ).limit(max(1, min(int(limit), 2000)))
+        for d in cursor:
+            mid = str(d["_id"])
+            nodes.append({"id": mid, "title": d.get("title"), "type": d.get("type")})
+            for rid in d.get("related_ids") or []:
+                edges.append({"from": mid, "to": rid})
+        node_ids = {n["id"] for n in nodes}
+        edges = [e for e in edges if e["to"] in node_ids]
+        return {"nodes": nodes, "edges": edges}
 
     # ── List / stats ─────────────────────────────────────────────────
     def list(

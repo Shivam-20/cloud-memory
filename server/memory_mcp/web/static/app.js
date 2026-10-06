@@ -2766,6 +2766,9 @@ async function selectMemory(id) {
   refreshDetailActions();
   renderMemoryDetail();
   loadRelated(id);
+  if ($("#mem-link-input")) $("#mem-link-input").value = "";
+  updateMemLinkAddBtn();
+  loadMemoryLinks();
 }
 
 async function loadRelated(id) {
@@ -3424,6 +3427,135 @@ async function onRestoreVersion(version) {
   loadMemories();
 }
 
+// ── Memory links + graph ─────────────────────────────────────────────────
+async function loadMemoryLinks() {
+  const id = selectedMemoryId;
+  const host = $("#mem-links");
+  if (!host || !id) return;
+  const { ok, data } = await api(`/api/memories/${encodeURIComponent(id)}/related`);
+  if (!ok) {
+    host.innerHTML = "";
+    return;
+  }
+  const rows = data.related || [];
+  const body = rows.length
+    ? rows
+        .map(
+          (r) =>
+            `<span class="mem-link-item"><button type="button" class="mem-related-item" data-id="${escapeHtml(r.id)}" title="${escapeHtml(r.title || r.snippet || "")}">${escapeHtml(r.title || r.snippet || "(untitled)")}</button>` +
+            `<button type="button" class="mem-link-remove" data-id="${escapeHtml(r.id)}" aria-label="Unlink">×</button></span>`
+        )
+        .join("")
+    : `<span class="muted small">No explicit links.</span>`;
+  host.innerHTML = `<div class="mem-related-title">Links</div>${body}`;
+  host.querySelectorAll(".mem-related-item").forEach((b) =>
+    b.addEventListener("click", () => selectMemory(b.dataset.id))
+  );
+  host.querySelectorAll(".mem-link-remove").forEach((b) =>
+    b.addEventListener("click", () => onUnlinkMemory(b.dataset.id))
+  );
+}
+
+function updateMemLinkAddBtn() {
+  const btn = $("#mem-link-add");
+  const input = $("#mem-link-input");
+  if (btn && input) btn.disabled = !input.value.trim();
+}
+
+async function onAddLinkMemory() {
+  const id = selectedMemoryId;
+  const input = $("#mem-link-input");
+  const rid = (input ? input.value : "").trim();
+  if (!id || !rid) return;
+  const { ok, error } = await api(`/api/memories/${encodeURIComponent(id)}/link`, {
+    method: "POST",
+    body: { related_id: rid },
+  });
+  if (!ok) {
+    showToast(error || "Link failed", "err");
+    return;
+  }
+  if (input) input.value = "";
+  updateMemLinkAddBtn();
+  showToast("Linked", "ok");
+  await selectMemory(id);
+}
+
+async function onUnlinkMemory(rid) {
+  const id = selectedMemoryId;
+  if (!id || !rid) return;
+  const { ok, error } = await api(`/api/memories/${encodeURIComponent(id)}/unlink`, {
+    method: "POST",
+    body: { related_id: rid },
+  });
+  if (!ok) {
+    showToast(error || "Unlink failed", "err");
+    return;
+  }
+  showToast("Unlinked", "ok");
+  await selectMemory(id);
+}
+
+async function openGraph() {
+  $("#mem-graph-modal")?.classList.remove("hidden");
+  const host = $("#mem-graph");
+  const st = $("#mem-graph-status");
+  if (host) host.innerHTML = `<p class="muted small">Loading…</p>`;
+  const { ok, data, error } = await api("/api/graph");
+  if (!ok) {
+    if (host) host.innerHTML = "";
+    if (st) st.textContent = `✗ ${error || "Failed"}`;
+    return;
+  }
+  const g = data.graph || { nodes: [], edges: [] };
+  if (st) st.textContent = `${g.nodes.length} nodes · ${g.edges.length} edges`;
+  renderGraph(g);
+}
+
+function renderGraph(g) {
+  const host = $("#mem-graph");
+  if (!host) return;
+  const nodes = g.nodes || [];
+  if (!nodes.length) {
+    host.innerHTML = `<p class="muted small">No linked memories yet.</p>`;
+    return;
+  }
+  const W = 560;
+  const H = 340;
+  const R = Math.min(W, H) / 2 - 44;
+  const cx = W / 2;
+  const cy = H / 2;
+  const pos = new Map();
+  nodes.forEach((n, i) => {
+    const a = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+    pos.set(n.id, { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) });
+  });
+  const edges = (g.edges || [])
+    .map((e) => {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) return "";
+      return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" class="mg-edge" />`;
+    })
+    .join("");
+  const dots = nodes
+    .map((n) => {
+      const p = pos.get(n.id);
+      const cur = n.id === selectedMemoryId ? " mg-node--cur" : "";
+      const label = n.title || n.id.slice(0, 6);
+      const short = label.length > 16 ? label.slice(0, 15) + "…" : label;
+      return `<g class="mg-node${cur}" data-id="${escapeHtml(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})"><circle r="7" /><text y="-11" text-anchor="middle">${escapeHtml(short)}</text></g>`;
+    })
+    .join("");
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="mg-svg" role="img" aria-label="Memory link graph">${edges}${dots}</svg>`;
+  host.querySelectorAll(".mg-node").forEach((el) =>
+    el.addEventListener("click", () => {
+      selectMemory(el.dataset.id);
+      $("#mem-graph-modal")?.classList.add("hidden");
+    })
+  );
+}
+
 // ── Utils ────────────────────────────────────────────────────────────────
 function formatVal(v) {
   if (Array.isArray(v)) return v.join(", ");
@@ -3558,6 +3690,14 @@ async function boot() {
   if ($("#mem-history")) $("#mem-history").addEventListener("click", openMemoryHistory);
   $$("[data-close-mem-history]").forEach((el) =>
     el.addEventListener("click", () => $("#mem-history-modal")?.classList.add("hidden"))
+  );
+  if ($("#mem-graph-btn")) $("#mem-graph-btn").addEventListener("click", openGraph);
+  if ($("#mem-link-add")) $("#mem-link-add").addEventListener("click", onAddLinkMemory);
+  if ($("#mem-link-input")) {
+    $("#mem-link-input").addEventListener("input", updateMemLinkAddBtn);
+  }
+  $$("[data-close-mem-graph]").forEach((el) =>
+    el.addEventListener("click", () => $("#mem-graph-modal")?.classList.add("hidden"))
   );
   $("#mem-copy-id").addEventListener("click", onCopyMemId);
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);

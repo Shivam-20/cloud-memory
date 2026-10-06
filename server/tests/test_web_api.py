@@ -743,6 +743,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
+    assert 'id="mem-links"' in html
+    assert 'id="mem-graph-modal"' in html
     assert 'id="mem-tags-btn"' in html
     assert 'id="bulk-edit-modal"' in html
     assert 'id="tags-modal"' in html
@@ -757,6 +759,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert '"archive"' in js and '"unarchive"' in js
     assert "onToggleArchiveMemory" in js
     assert "loadMemoryHistory" in js and "onRestoreVersion" in js
+    assert "loadMemoryLinks" in js and "renderGraph" in js
     assert "renderTokenPresets" in js
     assert "onRotateToken" in js and "onSaveEditToken" in js
     assert "loadTagsList" in js and "onApplyBulkEdit" in js
@@ -898,6 +901,21 @@ def test_history_api(web_with_store) -> None:
     r = client.post(f"/api/memories/{a['id']}/restore", json={"version": v})
     assert r.json()["ok"] is True
     assert "one" in client.get(f"/api/memories/{a['id']}").json()["memory"]["content"]
+
+
+def test_links_api(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="a", title="A")
+    b = s.store(content="b", title="B")
+    r = client.post(f"/api/memories/{a['id']}/link", json={"related_id": b["id"]})
+    assert r.json()["ok"] is True
+    rel = client.get(f"/api/memories/{a['id']}/related").json()
+    assert [x["id"] for x in rel["related"]] == [b["id"]]
+    g = client.get("/api/graph").json()
+    assert g["ok"] is True
+    assert any(e["from"] == a["id"] and e["to"] == b["id"] for e in g["graph"]["edges"])
+    u = client.post(f"/api/memories/{a['id']}/unlink", json={"related_id": b["id"]})
+    assert u.json()["ok"] is True
 
 
 

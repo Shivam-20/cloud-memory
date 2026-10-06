@@ -275,6 +275,10 @@ class RestoreBody(BaseModel):
     version: int
 
 
+class LinkBody(BaseModel):
+    related_id: str = ""
+
+
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
@@ -1407,6 +1411,84 @@ def memory_restore(memory_id: str, request: Request, body: RestoreBody) -> Dict[
     )
     _fire_webhook("memory.restored", {"id": memory_id, "version": body.version})
     return _ok(memory=doc)
+
+
+# ── Links + graph ─────────────────────────────────────────────────────────
+def _link_apply(memory_id: str, request: Request, related_id: str, *, add: bool) -> Dict[str, Any]:
+    try:
+        denied = _require_owner(memory_id, request)
+        if denied is not None:
+            return denied
+        store = _store()
+        doc = store.link(memory_id, related_id) if add else store.unlink(memory_id, related_id)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.link" if add else "memory.unlink",
+        resource_type="memory",
+        resource_id=memory_id,
+        details={"to": related_id},
+    )
+    return _ok(memory=doc)
+
+
+@app.post("/api/memories/{memory_id}/link", tags=["memories"], summary="Link two memories")
+def memory_link(memory_id: str, request: Request, body: LinkBody) -> Dict[str, Any]:
+    rid = (body.related_id or "").strip()
+    if not rid:
+        return _err("related_id is required")
+    return _link_apply(memory_id, request, rid, add=True)
+
+
+@app.post(
+    "/api/memories/{memory_id}/unlink", tags=["memories"], summary="Remove a memory link"
+)
+def memory_unlink(memory_id: str, request: Request, body: LinkBody) -> Dict[str, Any]:
+    rid = (body.related_id or "").strip()
+    if not rid:
+        return _err("related_id is required")
+    return _link_apply(memory_id, request, rid, add=False)
+
+
+@app.get(
+    "/api/memories/{memory_id}/related", tags=["memories"], summary="Linked memories"
+)
+def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
+    try:
+        denied = _require_owner(memory_id, request)
+        if denied is not None:
+            return denied
+        rows = _store().related(memory_id)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(related=rows)
+
+
+@app.get("/api/graph", tags=["memories"], summary="Memory link graph")
+def memory_graph(request: Request) -> Dict[str, Any]:
+    """Nodes + edges for the link graph (owner-scoped)."""
+    try:
+        g = _store().graph(owner=_owner_filter(request))
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(graph=g)
 
 
 # ── Tags ──────────────────────────────────────────────────────────────────

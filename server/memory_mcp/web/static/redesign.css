@@ -2379,5 +2379,23 @@
 .wh-ok { color: var(--success); }
 .wh-fail { color: var(--danger); }
 
+/* Memory links + graph */
+.mem-links { margin-top: 8px; }
+.mem-link-item { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; }
+.mem-link-remove { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 4px; }
+.mem-link-remove:hover { color: var(--danger); }
+.mem-link-add { display: flex; gap: 6px; margin-top: 8px; }
+.mem-link-add input { max-width: 280px; padding: 4px 8px; font-size: 12px; }
+.modal-dialog--wide { width: min(760px, 100%); }
+.mem-graph { display: flex; justify-content: center; margin: 8px 0; }
+.mg-svg { width: 100%; max-width: 620px; height: auto; }
+.mg-edge { stroke: var(--border); stroke-width: 1.5; }
+.mg-node { cursor: pointer; }
+.mg-node circle { fill: var(--panel-2); stroke: var(--accent); stroke-width: 1.5; }
+.mg-node--cur circle { fill: var(--accent); }
+.mg-node text { font-size: 9px; fill: var(--muted); }
+.mg-node--cur text { fill: var(--fg); font-weight: 600; }
+
+
 
 

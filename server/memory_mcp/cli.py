@@ -641,6 +641,41 @@ def restore_cmd(
     _print_json(_run(_store().restore, memory_id, version))
 
 
+# ── links ───────────────────────────────────────────────────────────────
+@app.command()
+def link(memory_id: str = typer.Argument(...), related_id: str = typer.Argument(...)) -> None:
+    """Link a memory to another (directed, stored as related_ids)."""
+    _print_json(_run(_store().link, memory_id, related_id))
+
+
+@app.command()
+def unlink(memory_id: str = typer.Argument(...), related_id: str = typer.Argument(...)) -> None:
+    """Remove a link between two memories."""
+    _print_json(_run(_store().unlink, memory_id, related_id))
+
+
+@app.command()
+def related(memory_id: str = typer.Argument(...)) -> None:
+    """List memories linked to this one (outgoing + incoming)."""
+    rows = _run(_store().related, memory_id)
+    if not rows:
+        console.print("[yellow]No links.[/yellow]")
+        return
+    _print_results_table(rows)
+
+
+@app.command()
+def graph(json_out: bool = typer.Option(False, "--json")) -> None:
+    """Show the memory link graph (nodes + edges)."""
+    g = _run(_store().graph)
+    if json_out:
+        _print_json(g)
+        return
+    console.print(
+        f"[green]{len(g['nodes'])} nodes · {len(g['edges'])} edges[/green]"
+    )
+
+
 # ── output helpers ──────────────────────────────────────────────────────
 def _print_json(obj) -> None:
     console.print_json(data=obj, default=str)

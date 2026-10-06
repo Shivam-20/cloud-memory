@@ -57,6 +57,7 @@ FRONTMATTER_KEYS = (
     "agent",
     "source",
     "owner",
+    "related_ids",
     "created_at",
     "updated_at",
     "expires_at",
@@ -205,6 +206,7 @@ def build_index_doc(
     expires_at: Optional[datetime],
     owner: Optional[str] = None,
     archived_at: Optional[datetime] = None,
+    related_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     if not is_valid_type(type_):
         type_ = DEFAULT_TYPE
@@ -222,6 +224,7 @@ def build_index_doc(
         "agent": agent,
         "source": source,
         "owner": owner,
+        "related_ids": list(related_ids or []),
         "metadata": dict(metadata or {}),
         "r2_etag": r2_etag,
         "bytes": bytes_,

@@ -181,12 +181,16 @@ def required_scope(method: str, path: str) -> Optional[str]:
             or p.endswith("bulk-unarchive")
             or p.endswith("bulk-edit")
             or p.endswith("/restore")
+            or p.endswith("/link")
+            or p.endswith("/unlink")
         ):
             return "memory:write"
         if m == "PATCH":
             return "memory:write"
         if m == "DELETE":
             return "memory:delete"
+        return "memory:read"
+    if path == "/api/graph" and m == "GET":
         return "memory:read"
     if path == "/api/tags" and m == "GET":
         return "memory:read"
