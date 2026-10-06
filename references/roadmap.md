@@ -29,16 +29,17 @@ own. "Locked" decisions are settled; everything else is a proposal.
 
 Prereqs: none. Deps: none.
 
-## Phase 1 — Observability & data safety  *(medium)*
+## Phase 1 — Observability & data safety  *(✅ shipped)*
 
-| Item | What | Effort |
+| Item | What | Status |
 |---|---|---|
-| Token usage analytics | Extend `TokenStore.touch()` to bump a counters table; per-token panel + sparkline | M |
-| Export / import / backup | `memory export` (zip of `.md` + `index.json`), `memory import`, scheduled R2 snapshot | M |
-| Webhooks UI + log | Configurable URL + event selection + delivery log (extends `_fire_webhook`) | M |
+| Token usage analytics | `token_usage` counter bumped in `TokenStore.touch()`; `usage_totals`/`usage_series`; `GET /api/tokens/usage`; `memory token-usage`; per-token "N req/30d" in the UI | ✅ shipped |
+| Export / import / backup | `memory_mcp/backup.py` (zip: `manifest.json` + `index.json` + `memories/<id>.md`); `GET /api/export`, `POST /api/import`; `memory export/import`; UI "Export backup" link | ✅ shipped |
+| Webhooks log + test | `memory_mcp/webhooks.py` (bounded delivery log); `GET /api/webhooks`, `POST /api/webhooks/test`; Tokens-tab Webhooks panel | ✅ shipped |
 
-Note: the audit store logs mutations + logins, **not** read usage — usage
-analytics needs the new counter.
+Note: usage is counted at the token layer (`touch` on every authenticated
+request). The webhook URL stays `MEMORY_WEBHOOK_URL` (env, host-only); the UI
+shows status + recent deliveries and can send a test.
 
 ## Phase 2 — Semantic search  *(locked plan)*
 
@@ -75,6 +76,5 @@ Touches auth, tokens, UI; treat as a project.
 
 ## Suggested immediate next step
 
-Phase 0 is fully shipped (backend + UI). Next: **Phase 1** (observability &
-data safety), then **Phase 2** (semantic search) once the Cloudflare Workers AI
-token is available.
+Phases 0 and 1 are fully shipped. Next: **Phase 2** (semantic search) once the
+Cloudflare Workers AI token is available, else **Phase 3** (lifecycle/quality).
