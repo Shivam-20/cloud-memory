@@ -59,11 +59,17 @@ def creds_path() -> Path:
 
 
 # Keys considered secret — masked in `config show`.
-SECRET_KEYS = {"mongodb_uri", "r2_access_key_id", "r2_secret_access_key"}
+SECRET_KEYS = {"mongodb_uri", "r2_access_key_id", "r2_secret_access_key", "cf_api_token"}
 
 # Backend credentials persisted in the SQLite store instead of config.toml.
 CREDENTIAL_KEYS = frozenset(
-    {"mongodb_uri", "r2_account_id", "r2_access_key_id", "r2_secret_access_key"}
+    {
+        "mongodb_uri",
+        "r2_account_id",
+        "r2_access_key_id",
+        "r2_secret_access_key",
+        "cf_api_token",
+    }
 )
 
 # Default values used when neither env nor config provides a value.
@@ -73,6 +79,9 @@ DEFAULTS: Dict[str, Any] = {
     "r2_bucket": "llm-memory",
     "r2_presign_ttl": 3600,
     "default_scope": "global",
+    "embedding_provider": "none",
+    "embedding_model": "@cf/baai/bge-base-en-v1.5",
+    "embedding_dims": 768,
 }
 
 # Mapping of UPPER_SNAKE env var → lower_snake config key.
@@ -88,6 +97,10 @@ ENV_MAP: Dict[str, str] = {
     "R2_PUBLIC_BASE": "r2_public_base",
     "R2_PRESIGN_TTL": "r2_presign_ttl",
     "MEMORY_DEFAULT_SCOPE": "default_scope",
+    "MEMORY_EMBEDDING_PROVIDER": "embedding_provider",
+    "MEMORY_EMBEDDING_MODEL": "embedding_model",
+    "MEMORY_EMBEDDING_DIMS": "embedding_dims",
+    "CF_API_TOKEN": "cf_api_token",
 }
 
 
@@ -191,6 +204,12 @@ class Config:
     # Behaviour
     default_scope: str = DEFAULTS["default_scope"]
 
+    # Semantic search (Phase 2) — optional; provider "none" disables it.
+    embedding_provider: str = DEFAULTS["embedding_provider"]
+    embedding_model: str = DEFAULTS["embedding_model"]
+    embedding_dims: int = DEFAULTS["embedding_dims"]
+    cf_api_token: str = ""
+
     # ── Derived helpers ──────────────────────────────────────────────
     @property
     def r2_resolved_endpoint(self) -> str:
@@ -208,6 +227,12 @@ class Config:
         return all(
             [self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key]
         )
+
+    def is_embedding_configured(self) -> bool:
+        """Semantic search is usable (provider cloudflare + token + account)."""
+        if (self.embedding_provider or "none").strip().lower() != "cloudflare":
+            return False
+        return bool(self.cf_api_token and self.r2_account_id)
 
     def is_complete(self) -> bool:
         return self.is_mongo_configured() and self.is_r2_configured()

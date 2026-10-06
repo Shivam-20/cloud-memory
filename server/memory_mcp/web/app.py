@@ -223,6 +223,10 @@ class SaveConfigBody(BaseModel):
     r2_endpoint: Optional[str] = None
     r2_public_base: Optional[str] = None
     r2_presign_ttl: Optional[Any] = None
+    embedding_provider: Optional[str] = None
+    embedding_model: Optional[str] = None
+    embedding_dims: Optional[Any] = None
+    cf_api_token: Optional[str] = None
 
 
 class TestBody(BaseModel):
@@ -329,6 +333,34 @@ FIELDS = [
     ("R2 endpoint", "r2_endpoint", False, "blank = auto: https://<acct>.r2.cloudflarestorage.com", "Cloudflare R2"),
     ("R2 public base URL", "r2_public_base", False, "blank = private bucket", "Cloudflare R2"),
     ("Presigned URL TTL (sec)", "r2_presign_ttl", False, "default 3600", "Cloudflare R2"),
+    (
+        "Embedding provider",
+        "embedding_provider",
+        False,
+        "none (off) | cloudflare (Workers AI)",
+        "Semantic search",
+    ),
+    (
+        "Embedding model",
+        "embedding_model",
+        False,
+        "@cf/baai/bge-base-en-v1.5 (768-dim)",
+        "Semantic search",
+    ),
+    (
+        "Embedding dims",
+        "embedding_dims",
+        False,
+        "must match the model; 768 for bge-base",
+        "Semantic search",
+    ),
+    (
+        "Cloudflare API token",
+        "cf_api_token",
+        True,
+        "token with Workers AI:Read (Account → Workers AI)",
+        "Semantic search",
+    ),
 ]
 
 TYPES = ["note", "fact", "decision", "task", "preference", "reference", "code", "conversation"]
@@ -537,6 +569,11 @@ def save_config(body: SaveConfigBody) -> Dict[str, Any]:
             raw = raw.replace(" ", "")
         if attr == "r2_presign_ttl":
             updates[attr] = coerce_ttl(raw)
+        elif attr == "embedding_dims":
+            try:
+                updates[attr] = int(raw) if raw else DEFAULTS["embedding_dims"]
+            except ValueError:
+                updates[attr] = DEFAULTS["embedding_dims"]
         else:
             updates[attr] = raw
 

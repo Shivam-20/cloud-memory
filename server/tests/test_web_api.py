@@ -920,4 +920,30 @@ def test_links_api(web_with_store) -> None:
     assert u.json()["ok"] is True
 
 
+def test_schema_includes_embedding_fields(client) -> None:
+    data = client.get("/api/schema").json()
+    attrs = [f["attr"] for f in data["fields"]]
+    for attr in ("embedding_provider", "embedding_model", "embedding_dims", "cf_api_token"):
+        assert attr in attrs
+
+
+def test_embedding_config_roundtrip(tmp_path, monkeypatch) -> None:
+    from memory_mcp.config import Config
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    cfg = Config.load(allow_partial=True)
+    assert cfg.embedding_provider == "none"
+    assert cfg.is_embedding_configured() is False
+
+    cfg.embedding_provider = "cloudflare"
+    cfg.cf_api_token = "cf-token"
+    cfg.r2_account_id = "acct"
+    cfg.save()
+
+    cfg2 = Config.load(allow_partial=True)
+    assert cfg2.embedding_provider == "cloudflare"
+    assert cfg2.cf_api_token == "cf-token"
+    assert cfg2.is_embedding_configured() is True
+
+
 
