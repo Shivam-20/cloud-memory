@@ -946,82 +946,218 @@ function tokenStatusLabel(status) {
   return status === "revoked" ? "paused" : status;
 }
 
-function tokenActionButtons(t, container) {
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.className = "btn btn--ghost btn--xs";
-  copy.textContent = "Copy";
-  copy.addEventListener("click", (e) => {
-    e.stopPropagation();
-    onCopyToken(t);
-  });
-  container.appendChild(copy);
+// ── Token presets / score preview / summary ─────────────────────────────
+const TOK_PRESETS = [
+  { id: "read", name: "Read only", desc: "search & read", scopes: ["memory:read"] },
+  { id: "read_write", name: "Read + write", desc: "store & update", scopes: ["memory:read", "memory:write"] },
+  { id: "full_memory", name: "Full memory", desc: "+ delete", scopes: ["memory:read", "memory:write", "memory:delete"] },
+  { id: "claude", name: "Claude", desc: "read + write", icon: "✳", scopes: ["memory:read", "memory:write"] },
+  { id: "cursor", name: "Cursor", desc: "read + write", icon: "▮", scopes: ["memory:read", "memory:write"] },
+  { id: "codex", name: "Codex", desc: "read + write", icon: "◆", scopes: ["memory:read", "memory:write"] },
+];
+let tokSelectedPreset = "read_write";
+let tokFilter = "";
+let tokPage = 1;
+const TOK_PAGE_SIZE = 10;
+let tokCache = [];
 
-  if (t.status === "active") {
-    const pause = document.createElement("button");
-    pause.type = "button";
-    pause.className = "btn btn--ghost btn--xs";
-    pause.textContent = "Pause";
-    pause.addEventListener("click", (e) => {
-      e.stopPropagation();
-      onPauseToken(t.id, t.name);
-    });
-    container.appendChild(pause);
-  } else if (t.status === "revoked") {
-    const resume = document.createElement("button");
-    resume.type = "button";
-    resume.className = "btn btn--ghost btn--xs";
-    resume.textContent = "Resume";
-    resume.addEventListener("click", (e) => {
-      e.stopPropagation();
-      onResumeToken(t.id, t.name);
-    });
-    container.appendChild(resume);
+function currentTokenScopes() {
+  const custom = $("#tok-custom-toggle");
+  if (custom && custom.checked) {
+    return $$(".tok-scope-check").filter((c) => c.checked).map((c) => c.value);
   }
-  const access = document.createElement("button");
-  access.type = "button";
-  access.className = "btn btn--ghost btn--xs";
-  access.textContent = t.memory_access === "own" ? "Make all-access" : "Make own-only";
-  access.title = "Change which memories this token can see";
-  access.addEventListener("click", (e) => {
-    e.stopPropagation();
-    onToggleTokenAccess(t);
-  });
-  container.appendChild(access);
-
-  const del = document.createElement("button");
-  del.type = "button";
-  del.className = "btn btn--danger btn--xs";
-  del.textContent = "Delete";
-  del.addEventListener("click", (e) => {
-    e.stopPropagation();
-    onDeleteToken(t.id, t.name);
-  });
-  container.appendChild(del);
+  const p = TOK_PRESETS.find((x) => x.id === tokSelectedPreset);
+  return p ? p.scopes.slice() : [];
 }
 
-async function onToggleTokenAccess(t) {
-  const next = t.memory_access === "own" ? "all" : "own";
-  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(t.id)}`, {
-    method: "PATCH",
-    body: { memory_access: next },
+function renderTokenPresets() {
+  const host = $("#tok-presets");
+  if (!host) return;
+  host.innerHTML = "";
+  TOK_PRESETS.forEach((p) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tokv-preset" + (p.id === tokSelectedPreset ? " tokv-preset--on" : "");
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", p.id === tokSelectedPreset ? "true" : "false");
+    b.innerHTML =
+      (p.icon ? `<span class="tokv-preset-icon" aria-hidden="true">${p.icon}</span>` : "") +
+      `<span class="tokv-preset-name">${escapeHtml(p.name)}</span>` +
+      `<span class="tokv-preset-desc">${escapeHtml(p.desc)}</span>`;
+    b.addEventListener("click", () => {
+      tokSelectedPreset = p.id;
+      const custom = $("#tok-custom-toggle");
+      if (custom) custom.checked = false;
+      const cbox = $("#tok-custom");
+      if (cbox) cbox.classList.add("hidden");
+      renderTokenPresets();
+      renderTokenScopePreview();
+      renderTokenSummary();
+    });
+    host.appendChild(b);
   });
-  if (!ok) {
-    showToast(error || "Update failed", "err");
-    return;
-  }
-  showToast(
-    next === "own" ? "Token scoped to its own memories" : "Token set to all memories",
-    "ok"
+}
+
+function renderTokenScopePreview() {
+  const host = $("#tok-scope-preview");
+  if (!host) return;
+  const scopes = currentTokenScopes();
+  host.innerHTML =
+    `<span class="tokv-preview-label">Grants</span>` +
+    (scopes.length
+      ? scopes.map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ")
+      : `<span class="tokv-scope tokv-scope--muted">no scopes</span>`);
+}
+
+function tokenExpiryLabel() {
+  const exp = ($("#tok-expiry") || {}).value || "30";
+  if (exp === "never") return "no expiry";
+  if (exp === "custom") return `expires in ${($("#tok-expiry-days") || {}).value || "?"} days`;
+  return `expires in ${exp} days`;
+}
+
+function renderTokenSummary() {
+  const scopes = currentTokenScopes();
+  const access = ($("#tok-access") || {}).value === "all" ? "all memories" : "own memories";
+  const ss = $("#tok-sum-scopes");
+  if (ss) ss.textContent = scopes.map((s) => s.replace("memory:", "")).join(" + ") || "none";
+  const sa = $("#tok-sum-access");
+  if (sa) sa.textContent = access;
+  const se = $("#tok-sum-expiry");
+  if (se) se.textContent = tokenExpiryLabel();
+}
+
+function tokenActionButtons(t, container) {
+  const mk = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.textContent = label;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fn();
+    });
+    container.appendChild(b);
+  };
+  mk("Copy", "btn btn--ghost btn--xs", () => onCopyToken(t));
+  mk("Rotate", "btn btn--ghost btn--xs", () => onRotateToken(t));
+  mk("Edit", "btn btn--ghost btn--xs", () => onEditToken(t));
+  if (t.status === "active") mk("Pause", "btn btn--ghost btn--xs", () => onPauseToken(t.id, t.name));
+  else if (t.status === "revoked") mk("Resume", "btn btn--ghost btn--xs", () => onResumeToken(t.id, t.name));
+  mk("Delete", "btn btn--danger btn--xs", () => onDeleteToken(t.id, t.name));
+}
+
+function tokenExpiryInfo(t) {
+  if (!t.expires_at) return { label: "never", cls: "" };
+  const days = Math.round((t.expires_at * 1000 - Date.now()) / 86400000);
+  if (days < 0) return { label: `expired ${Math.abs(days)}d ago`, cls: "tokv-expiry--past" };
+  if (days <= 7) return { label: `expires in ${days}d`, cls: "tokv-expiry--soon" };
+  return { label: `expires ${fmtTs(t.expires_at)}`, cls: "" };
+}
+
+function tokenLastUsed(t) {
+  return t.last_used_at
+    ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
+    : "never";
+}
+
+function tokenRowEl(t) {
+  const info = tokenExpiryInfo(t);
+  const row = document.createElement("div");
+  row.className =
+    "tokv-row" +
+    (info.cls === "tokv-expiry--soon" ? " tokv-row--soon" : "") +
+    (t.status === "revoked" ? " tokv-row--paused" : "") +
+    (t.status === "expired" ? " tokv-row--expired" : "");
+  const scopes = (t.scopes || [])
+    .map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`)
+    .join(" ");
+  const accessLabel = t.memory_access === "own" ? "own memories" : "all memories";
+  const accessCls = t.memory_access === "own" ? "" : " tokv-access-badge--all";
+  const badge =
+    t.status === "active"
+      ? `<span class="tokv-badge tokv-badge--ok">active</span>`
+      : `<span class="tokv-badge tokv-badge--idle">${escapeHtml(tokenStatusLabel(t.status))}</span>`;
+  row.innerHTML = `
+    <div class="tokv-row-main">
+      <span class="tokv-row-name">${escapeHtml(t.name)} ${badge}</span>
+      <span class="tokv-row-prefix muted small"><code>${escapeHtml(t.token_prefix || "")}</code></span>
+    </div>
+    <div class="tokv-scopes">
+      ${scopes}
+      <span class="tokv-access-badge${accessCls}" title="Memory visibility">${escapeHtml(accessLabel)}</span>
+    </div>
+    <div class="tokv-row-meta muted small">
+      <span class="${info.cls}">${escapeHtml(info.label)}</span>
+      <span>used ${escapeHtml(tokenLastUsed(t))}</span>
+    </div>
+    <div class="tok-actions tokv-actions"></div>`;
+  tokenActionButtons(t, row.querySelector(".tokv-actions"));
+  return row;
+}
+
+function renderTokenStats(tokens) {
+  const host = $("#tok-stats");
+  if (!host) return;
+  host.querySelectorAll(".tokv-stat").forEach((el) => el.remove());
+  const refresh = $("#tok-refresh");
+  const active = tokens.filter((t) => t.status === "active").length;
+  const paused = tokens.filter((t) => t.status === "revoked").length;
+  const expired = tokens.filter((t) => t.status === "expired").length;
+  const expiring = tokens.filter((t) => {
+    if (t.status !== "active" || !t.expires_at) return false;
+    const d = (t.expires_at * 1000 - Date.now()) / 86400000;
+    return d >= 0 && d <= 7;
+  }).length;
+  const stat = (n, label, cls) => {
+    const s = document.createElement("span");
+    s.className = "tokv-stat" + (cls ? " " + cls : "");
+    s.innerHTML = `<strong>${n}</strong> ${escapeHtml(label)}`;
+    host.insertBefore(s, refresh);
+  };
+  stat(active, "active", "tokv-stat--ok");
+  if (expiring) stat(expiring, "expiring", "tokv-stat--warn");
+  stat(paused, "paused", "tokv-stat--muted");
+  stat(expired, "expired", "tokv-stat--muted");
+}
+
+function renderTokenList() {
+  const list = $("#tok-list");
+  if (!list) return;
+  const q = tokFilter.toLowerCase();
+  const filtered = tokCache.filter(
+    (t) =>
+      !q ||
+      (t.name || "").toLowerCase().includes(q) ||
+      (t.token_prefix || "").toLowerCase().includes(q) ||
+      (t.scopes || []).join(" ").toLowerCase().includes(q)
   );
-  loadTokens();
+  const total = filtered.length;
+  const pages = Math.max(1, Math.ceil(total / TOK_PAGE_SIZE));
+  if (tokPage > pages) tokPage = pages;
+  const start = (tokPage - 1) * TOK_PAGE_SIZE;
+  const page = filtered.slice(start, start + TOK_PAGE_SIZE);
+  list.innerHTML = "";
+  if (!total) {
+    list.innerHTML = tokCache.length
+      ? `<div class="empty-state"><div class="empty-state-title">No matches</div>
+         <div class="empty-state-desc">No tokens match “${escapeHtml(tokFilter)}”.</div></div>`
+      : `<div class="empty-state"><div class="empty-state-title">No tokens yet</div>
+         <div class="empty-state-desc">Create one above for LLM / script access.</div></div>`;
+  } else {
+    page.forEach((t) => list.appendChild(tokenRowEl(t)));
+  }
+  const count = $("#tok-list-count");
+  if (count) count.textContent = total ? `${start + 1}–${start + page.length} of ${total}` : "0 of 0";
+  const prev = $("#tok-page-prev");
+  const next = $("#tok-page-next");
+  if (prev) prev.disabled = tokPage <= 1;
+  if (next) next.disabled = tokPage >= pages;
 }
 
 async function loadTokens() {
-  const tbody = $("#tok-tbody");
-  const cardList = $("#tok-list");
-  if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="muted">Loading…</td></tr>`;
-  if (cardList) cardList.innerHTML = `<p class="muted small empty-inline">Loading…</p>`;
+  const list = $("#tok-list");
+  if (list) list.innerHTML = `<p class="muted small empty-inline">Loading…</p>`;
   const host = window.location.host || "HOST:8080";
   const example = $("#tok-usage-example");
   if (example) {
@@ -1030,86 +1166,18 @@ async function loadTokens() {
   }
   const { ok, data, error } = await api("/api/tokens");
   if (!ok) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="status-err">✗ ${escapeHtml(error || "Failed to load")}</td></tr>`;
-    if (cardList) cardList.innerHTML = `<p class="status-err empty-inline">✗ ${escapeHtml(error || "Failed")}</p>`;
+    if (list) list.innerHTML = `<p class="status-err empty-inline">✗ ${escapeHtml(error || "Failed to load")}</p>`;
     return;
   }
-  const tokens = data.tokens || [];
-  if (!tokens.length) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="muted">No tokens yet — create one above.</td></tr>`;
-    if (cardList) {
-      cardList.innerHTML = `<div class="empty-state"><div class="empty-state-title">No tokens yet</div>
-        <div class="empty-state-desc">Create one above for LLM / script access.</div></div>`;
-    }
-    return;
-  }
-  if (tbody) tbody.innerHTML = "";
-  if (cardList) {
-    cardList.innerHTML = "";
-    if (!cardList.classList.contains("tokv-list")) cardList.classList.add("tokv-list");
-  }
-  tokens.forEach((t) => {
-    const last =
-      t.last_used_at
-        ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
-        : "never";
-    const scopesTable = (t.scopes || []).map((s) => `<span class="chip chip-idle">${escapeHtml(s)}</span>`).join(" ");
-    const accessLabel = t.memory_access === "own" ? "own memories" : "all memories";
-    const scopesCard =
-      (t.scopes || []).map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ") +
-      ` <span class="tokv-scope tokv-scope--access" title="Memory visibility">${escapeHtml(accessLabel)}</span>`;
-    const statusClass =
-      t.status === "active"
-        ? "chip-ok"
-        : t.status === "expired"
-          ? "chip-warn"
-          : t.status === "revoked"
-            ? "chip-idle"
-            : "chip-fail";
-    const statusLabel = tokenStatusLabel(t.status);
-
-    if (tbody) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${escapeHtml(t.name)}</td>
-        <td><code class="small">${escapeHtml(t.token_prefix || "")}</code></td>
-        <td class="tok-scopes">${scopesTable}</td>
-        <td>${t.expires_at ? fmtTs(t.expires_at) : "never"}</td>
-        <td class="small">${escapeHtml(last)}</td>
-        <td><span class="chip ${statusClass}">${escapeHtml(statusLabel)}</span></td>
-        <td class="tok-actions"></td>`;
-      tokenActionButtons(t, tr.querySelector(".tok-actions"));
-      tbody.appendChild(tr);
-    }
-
-    if (cardList) {
-      const card = document.createElement("div");
-      card.className = "tokv-row" + (t.status !== "active" ? " tokv-row--expired" : "");
-      card.innerHTML = `
-        <div class="tokv-row-main">
-          <div class="tokv-row-head">
-            <span class="tokv-row-name">${escapeHtml(t.name)}</span>
-            <span class="chip ${statusClass} tokv-row-status">${escapeHtml(statusLabel)}</span>
-          </div>
-          <span class="tokv-row-prefix muted small"><code>${escapeHtml(t.token_prefix || "")}</code></span>
-        </div>
-        <div class="tokv-scopes tok-scopes">${scopesCard}</div>
-        <div class="tokv-row-meta muted small">
-          <span>expires ${t.expires_at ? fmtTs(t.expires_at) : "never"}</span>
-          <span>used ${escapeHtml(last)}</span>
-        </div>
-        <div class="tok-actions"></div>`;
-      tokenActionButtons(t, card.querySelector(".tok-actions"));
-      cardList.appendChild(card);
-    }
-  });
+  tokCache = data.tokens || [];
+  renderTokenStats(tokCache);
+  renderTokenList();
 }
 
 async function onCreateToken(e) {
   e.preventDefault();
   const status = $("#tok-form-status");
   const name = ($("#tok-name").value || "").trim();
-  const preset = $("#tok-preset").value;
   const expVal = $("#tok-expiry").value;
   const ips = parseIpList($("#tok-ips").value);
   if (!name) {
@@ -1117,10 +1185,27 @@ async function onCreateToken(e) {
     status.className = "mem-status status-err";
     return;
   }
-  const body = { name, preset, allowed_ips: ips };
+  const body = { name, allowed_ips: ips };
+  const custom = $("#tok-custom-toggle");
+  if (custom && custom.checked) {
+    const scopes = currentTokenScopes();
+    if (!scopes.length) {
+      status.textContent = "Select at least one scope.";
+      status.className = "mem-status status-err";
+      return;
+    }
+    body.scopes = scopes;
+  } else {
+    body.preset = tokSelectedPreset;
+  }
   const access = $("#tok-access") ? $("#tok-access").value : "own";
   if (access) body.memory_access = access;
-  if (expVal !== "never") body.expires_in_days = parseInt(expVal, 10);
+  if (expVal === "custom") {
+    const d = parseInt(($("#tok-expiry-days") || {}).value || "30", 10);
+    if (d > 0) body.expires_in_days = d;
+  } else if (expVal !== "never") {
+    body.expires_in_days = parseInt(expVal, 10);
+  }
   status.textContent = "Creating…";
   status.className = "mem-status muted";
   const { ok, data, error } = await api("/api/tokens", { method: "POST", body });
@@ -1136,7 +1221,16 @@ async function onCreateToken(e) {
   $("#tok-ips").value = "";
   cacheTokenSecret(data.token.id, data.token.token);
   showTokenSecret(data.token.token, data.token.id);
+  tokPage = 1;
   loadTokens();
+}
+
+function tokenSnippets(token) {
+  const base = (window.location.origin || `http://${window.location.host}`).replace(/\/$/, "");
+  const mcp =
+    `{\n  "memory": {\n    "url": "${base}",\n    "headers": { "Authorization": "Bearer ${token}" }\n  }\n}`;
+  const curl = `curl -H "Authorization: Bearer ${token}" \\\n  "${base}/api/memories?limit=5"`;
+  return { mcp, curl };
 }
 
 function showTokenSecret(plaintext, tokenId) {
@@ -1146,6 +1240,11 @@ function showTokenSecret(plaintext, tokenId) {
   if (!modal || !val) return;
   const text = plaintext || (tokenId ? getCachedTokenSecret(tokenId) : "");
   val.textContent = text || "";
+  const { mcp, curl } = tokenSnippets(text || "mem_tok_…");
+  const mcpEl = $("#tok-snippet-mcp");
+  if (mcpEl) mcpEl.textContent = mcp;
+  const curlEl = $("#tok-snippet-curl");
+  if (curlEl) curlEl.textContent = curl;
   if (tokenId) modal.dataset.tokenId = tokenId;
   else delete modal.dataset.tokenId;
   if (st) st.textContent = "";
@@ -1194,15 +1293,10 @@ async function onCopyCachedTokenSecret(id, name) {
   showToast(ok ? `Copied ${name}` : "Copy failed", ok ? "ok" : "err");
 }
 
-async function onCopyToken(t) {
-  const cached = getCachedTokenSecret(t.id);
-  if (cached) {
-    await onCopyCachedTokenSecret(t.id, t.name);
-    return;
-  }
+async function onRotateToken(t) {
   if (
     !confirm(
-      `No secret stored for “${t.name}”. Rotate to generate a new bearer token? The previous secret will stop working immediately.`
+      `Rotate “${t.name}”? A new secret is generated and the previous one stops working immediately.`
     )
   ) {
     return;
@@ -1217,9 +1311,74 @@ async function onCopyToken(t) {
   }
   const plaintext = data.token?.token || "";
   cacheTokenSecret(t.id, plaintext);
-  const copied = await copyText(plaintext);
   showTokenSecret(plaintext, t.id);
-  showToast(copied ? `Copied new secret for ${t.name}` : "New secret ready — copy from modal", "ok");
+  showToast("New secret ready — copy from the dialog", "ok");
+  loadTokens();
+}
+
+async function onCopyToken(t) {
+  const cached = getCachedTokenSecret(t.id);
+  if (cached) {
+    await onCopyCachedTokenSecret(t.id, t.name);
+    return;
+  }
+  if (
+    !confirm(
+      `No secret stored for “${t.name}”. Rotate to generate a new bearer token? The previous secret will stop working immediately.`
+    )
+  ) {
+    return;
+  }
+  await onRotateToken(t);
+}
+
+// ── Edit token ──────────────────────────────────────────────────────────
+let tokEditId = null;
+
+function openEditToken(t) {
+  tokEditId = t.id;
+  const set = (sel, v) => { const el = $(sel); if (el) el.value = v; };
+  set("#tok-edit-name", t.name || "");
+  set("#tok-edit-access", t.memory_access === "all" ? "all" : "own");
+  set("#tok-edit-expiry", "keep");
+  set("#tok-edit-ips", (t.allowed_ips || []).join("\n"));
+  const scopes = new Set((t.scopes || []).filter((s) => s !== "admin"));
+  $$(".tok-edit-scope").forEach((c) => { c.checked = scopes.has(c.value); });
+  const st = $("#tok-edit-status");
+  if (st) st.textContent = "";
+  $("#tok-edit-modal")?.classList.remove("hidden");
+}
+
+async function onEditToken(t) {
+  openEditToken(t);
+}
+
+async function onSaveEditToken() {
+  if (!tokEditId) return;
+  const st = $("#tok-edit-status");
+  const name = ($("#tok-edit-name").value || "").trim();
+  const access = ($("#tok-edit-access") || {}).value;
+  const expSel = ($("#tok-edit-expiry") || {}).value || "keep";
+  const ips = parseIpList($("#tok-edit-ips").value);
+  const scopes = $$(".tok-edit-scope").filter((c) => c.checked).map((c) => c.value);
+  const body = { name, memory_access: access, allowed_ips: ips };
+  if (scopes.length) body.scopes = scopes;
+  if (expSel === "never") body.clear_expiry = true;
+  else if (expSel !== "keep") {
+    body.expires_at = Math.floor(Date.now() / 1000) + parseInt(expSel, 10) * 86400;
+  }
+  if (st) { st.textContent = "Saving…"; st.className = "mem-status muted"; }
+  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(tokEditId)}`, {
+    method: "PATCH",
+    body,
+  });
+  if (!ok) {
+    if (st) { st.textContent = `✗ ${error}`; st.className = "mem-status status-err"; }
+    showToast(error || "Update failed", "err");
+    return;
+  }
+  showToast("Token updated", "ok");
+  $("#tok-edit-modal")?.classList.add("hidden");
   loadTokens();
 }
 
@@ -3132,14 +3291,37 @@ async function boot() {
   if ($("#store-content")) {
     $("#store-content").addEventListener("input", debounce(updateStorePreview, 120));
   }
-  if ($("#tok-preset")) {
-    $("#tok-preset").addEventListener("change", () => {
-      const p = $("#tok-preset").value;
-      const name = $("#tok-name");
-      if (!name || name.value.trim()) return;
-      if (["claude", "cursor", "codex", "copilot"].includes(p)) name.value = p;
-      if (p === "agent_full") name.value = "agent";
-    });
+  // Token create form: preset cards, custom scopes, live preview + summary.
+  if ($("#tok-presets")) {
+    renderTokenPresets();
+    renderTokenScopePreview();
+    renderTokenSummary();
+    const custom = $("#tok-custom-toggle");
+    if (custom) {
+      custom.addEventListener("change", () => {
+        const cbox = $("#tok-custom");
+        if (cbox) cbox.classList.toggle("hidden", !custom.checked);
+        renderTokenScopePreview();
+        renderTokenSummary();
+      });
+    }
+    $$(".tok-scope-check").forEach((c) =>
+      c.addEventListener("change", () => {
+        renderTokenScopePreview();
+        renderTokenSummary();
+      })
+    );
+    if ($("#tok-access")) $("#tok-access").addEventListener("change", renderTokenSummary);
+    if ($("#tok-expiry")) {
+      $("#tok-expiry").addEventListener("change", (e) => {
+        const cf = $("#tok-expiry-custom-field");
+        if (cf) cf.classList.toggle("hidden", e.target.value !== "custom");
+        renderTokenSummary();
+      });
+    }
+    if ($("#tok-expiry-days")) {
+      $("#tok-expiry-days").addEventListener("input", renderTokenSummary);
+    }
   }
 
   // Dashboard quick actions.
@@ -3179,10 +3361,58 @@ async function boot() {
   // API tokens.
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
+  if ($("#tok-filter")) {
+    $("#tok-filter").addEventListener(
+      "input",
+      debounce((e) => {
+        tokFilter = e.target.value || "";
+        tokPage = 1;
+        renderTokenList();
+      }, 120)
+    );
+  }
+  if ($("#tok-page-prev")) {
+    $("#tok-page-prev").addEventListener("click", () => {
+      tokPage = Math.max(1, tokPage - 1);
+      renderTokenList();
+    });
+  }
+  if ($("#tok-page-next")) {
+    $("#tok-page-next").addEventListener("click", () => {
+      tokPage += 1;
+      renderTokenList();
+    });
+  }
+  if ($("#tok-copy-curl")) {
+    $("#tok-copy-curl").addEventListener("click", async () => {
+      const pre = $("#tok-usage-example");
+      if (!pre) return;
+      const ok = await copyText(pre.textContent.trim());
+      showToast(ok ? "curl copied" : "Copy failed", ok ? "ok" : "err");
+    });
+  }
   $("#tok-copy-secret").addEventListener("click", onCopyTokenSecret);
   $("#tok-copy-secret-again").addEventListener("click", onCopyTokenSecretAgain);
+  if ($("#tok-copy-mcp")) {
+    $("#tok-copy-mcp").addEventListener("click", async () => {
+      const el = $("#tok-snippet-mcp");
+      const ok = el && (await copyText(el.textContent.trim()));
+      showToast(ok ? "MCP config copied" : "Copy failed", ok ? "ok" : "err");
+    });
+  }
+  if ($("#tok-copy-curl-snippet")) {
+    $("#tok-copy-curl-snippet").addEventListener("click", async () => {
+      const el = $("#tok-snippet-curl");
+      const ok = el && (await copyText(el.textContent.trim()));
+      showToast(ok ? "curl copied" : "Copy failed", ok ? "ok" : "err");
+    });
+  }
   $$("[data-close-tok-secret]").forEach((el) =>
     el.addEventListener("click", closeTokenSecret)
+  );
+  if ($("#tok-edit-save")) $("#tok-edit-save").addEventListener("click", onSaveEditToken);
+  $$("[data-close-tok-edit]").forEach((el) =>
+    el.addEventListener("click", () => $("#tok-edit-modal")?.classList.add("hidden"))
   );
 
   // Audit log.

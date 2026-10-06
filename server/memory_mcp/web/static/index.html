@@ -352,88 +352,105 @@
           <h2 class="tokv-title">API tokens</h2>
           <p class="tokv-sub muted small">Bearer tokens for LLMs and scripts · secret shown once at create</p>
         </div>
-        <button type="button" class="btn btn--ghost btn--xs" id="tok-refresh">Refresh</button>
+        <div class="tokv-stats" id="tok-stats" aria-label="Token summary">
+          <button type="button" class="btn btn--ghost btn--xs" id="tok-refresh">Refresh</button>
+        </div>
       </header>
 
       <div class="tokv-grid">
-        <section class="tokv-card" aria-labelledby="tokv-create-title">
+        <section class="tokv-card tokv-card--create" aria-labelledby="tokv-create-title">
           <h3 class="tokv-card-title" id="tokv-create-title">Create token</h3>
           <form class="tokv-form" id="tok-form">
             <label class="tokv-field">
               <span class="tokv-label">Name</span>
-              <input type="text" class="tokv-input input" id="tok-name" placeholder="e.g. claude-code" required />
+              <input type="text" class="tokv-input input" id="tok-name" placeholder="e.g. cursor-agent" required />
             </label>
+
+            <div class="tokv-field">
+              <span class="tokv-label">Preset</span>
+              <div class="tokv-presets" id="tok-presets" role="radiogroup" aria-label="Token preset"></div>
+              <label class="tokv-check">
+                <input type="checkbox" id="tok-custom-toggle" /> Custom scopes
+              </label>
+              <div class="tokv-custom hidden" id="tok-custom">
+                <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:read" checked /> memory:read</label>
+                <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:write" checked /> memory:write</label>
+                <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:delete" /> memory:delete</label>
+              </div>
+              <div class="tokv-scope-preview" id="tok-scope-preview">
+                <span class="tokv-preview-label">Grants</span>
+              </div>
+            </div>
+
             <div class="tokv-field-row">
               <label class="tokv-field">
-                <span class="tokv-label">Preset</span>
-                <select class="tokv-input tokv-select select" id="tok-preset">
-                  <option value="read">Read only</option>
-                  <option value="write">Write only</option>
-                  <option value="read_write" selected>Read + write</option>
-                  <option value="full_memory">Full memory (read/write/delete)</option>
-                  <optgroup label="Agents">
-                    <option value="claude">Claude (read+write)</option>
-                    <option value="cursor">Cursor (read+write)</option>
-                    <option value="codex">Codex (read+write)</option>
-                    <option value="copilot">Copilot (read+write)</option>
-                    <option value="agent_full">Any agent (full)</option>
-                  </optgroup>
+                <span class="tokv-label">Memory access</span>
+                <select class="tokv-input tokv-select select" id="tok-access">
+                  <option value="own" selected>Own memories only</option>
+                  <option value="all">All memories</option>
                 </select>
+                <span class="tokv-help muted small">Own = only memories this token creates.</span>
               </label>
               <label class="tokv-field">
                 <span class="tokv-label">Expires</span>
                 <select class="tokv-input tokv-select select" id="tok-expiry">
-                  <option value="30" selected>30 days</option>
                   <option value="7">7 days</option>
+                  <option value="30" selected>30 days</option>
                   <option value="90">90 days</option>
+                  <option value="custom">Custom…</option>
                   <option value="never">Never (not recommended)</option>
                 </select>
               </label>
             </div>
-            <label class="tokv-field">
-              <span class="tokv-label">Memory access</span>
-              <select class="tokv-input tokv-select select" id="tok-access">
-                <option value="own" selected>Own memories only (default)</option>
-                <option value="all">All memories</option>
-              </select>
+
+            <label class="tokv-field hidden" id="tok-expiry-custom-field">
+              <span class="tokv-label">Custom lifetime (days)</span>
+              <input type="number" min="1" max="3650" value="30" class="tokv-input input" id="tok-expiry-days" />
             </label>
+
             <label class="tokv-field">
-              <span class="tokv-label">Allowed IPs <span class="muted">(optional)</span></span>
-              <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One per line or CIDR — empty = any IP"></textarea>
+              <span class="tokv-label">IP allowlist <span class="muted">(optional)</span></span>
+              <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One IP or CIDR per line — empty = any IP"></textarea>
+              <span class="tokv-help muted small">Leave blank to allow any IP.</span>
             </label>
+
+            <div class="tokv-summary" id="tok-summary" aria-live="polite">
+              <span class="tokv-summary-label">This token</span>
+              <span class="tokv-chip" id="tok-sum-scopes">read + write</span>
+              <span class="tokv-chip" id="tok-sum-access">own memories</span>
+              <span class="tokv-chip" id="tok-sum-expiry">expires in 30 days</span>
+            </div>
+
             <button type="submit" class="btn btn--accent">Create token</button>
             <p id="tok-form-status" class="mem-status muted small" aria-live="polite"></p>
           </form>
         </section>
 
         <section class="tokv-card tokv-card--list" aria-labelledby="tokv-list-title">
-          <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
-          <div id="tok-list" class="tokv-list card-list tok-card-list">
-            <p class="muted small empty-inline">Loading…</p>
+          <div class="tokv-list-head">
+            <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
+            <input type="search" class="tokv-input input tokv-search" id="tok-filter" placeholder="Filter…" aria-label="Filter tokens" />
           </div>
-          <div class="mem-table-wrap tok-table-wrap hidden">
-            <table class="mem-table tok-table" id="tok-table">
-              <thead>
-                <tr>
-                  <th>name</th>
-                  <th>prefix</th>
-                  <th>scopes</th>
-                  <th>expires</th>
-                  <th>last used</th>
-                  <th>status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="tok-tbody">
-                <tr><td colspan="7" class="muted">Loading…</td></tr>
-              </tbody>
-            </table>
+          <div class="tokv-list-scroll">
+            <div id="tok-list" class="tokv-list">
+              <p class="muted small empty-inline">Loading…</p>
+            </div>
+          </div>
+          <div class="tokv-list-foot muted small">
+            <span id="tok-list-count">—</span>
+            <div class="tokv-pager">
+              <button type="button" class="btn btn--ghost btn--xs" id="tok-page-prev" disabled>‹ Prev</button>
+              <button type="button" class="btn btn--ghost btn--xs" id="tok-page-next" disabled>Next ›</button>
+            </div>
           </div>
         </section>
       </div>
 
       <section class="tokv-usage">
-        <h3 class="tokv-card-title">LLM usage</h3>
+        <div class="tokv-usage-head">
+          <h3 class="tokv-card-title">LLM usage</h3>
+          <button type="button" class="btn btn--ghost btn--xs" id="tok-copy-curl">Copy curl</button>
+        </div>
         <pre class="tokv-code mem-detail" id="tok-usage-example">curl -H "Authorization: Bearer mem_…" \
   "http://HOST:8080/api/memories?q=search"</pre>
         <p class="muted small">Tokens access memory APIs only — not Configure, Audit, or admin routes.</p>
@@ -734,17 +751,82 @@
     <div class="modal-backdrop" data-close-tok-secret></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h2 id="tok-secret-title">Copy your API token</h2>
+        <h2 id="tok-secret-title">Token created</h2>
         <button type="button" class="btn btn--ghost btn--xs" data-close-tok-secret>✕</button>
       </div>
-      <p class="muted">Copy this secret now. You can use <strong>Copy again</strong> during this browser session; it is not stored on the server.</p>
-      <pre class="mem-detail tok-secret-value" id="tok-secret-value"></pre>
+      <p class="muted">Copy it now — it won’t be shown again (cached in this browser for the session only).</p>
+
+      <div class="tokv-snippet">
+        <span class="tokv-snippet-label">Token</span>
+        <code class="tokv-snippet-code" id="tok-secret-value"></code>
+        <button type="button" class="btn btn--ghost btn--xs" id="tok-copy-secret">Copy</button>
+      </div>
+      <div class="tokv-snippet">
+        <span class="tokv-snippet-label">MCP server (mcpServers)</span>
+        <code class="tokv-snippet-code" id="tok-snippet-mcp"></code>
+        <button type="button" class="btn btn--ghost btn--xs" id="tok-copy-mcp">Copy</button>
+      </div>
+      <div class="tokv-snippet">
+        <span class="tokv-snippet-label">curl</span>
+        <code class="tokv-snippet-code" id="tok-snippet-curl"></code>
+        <button type="button" class="btn btn--ghost btn--xs" id="tok-copy-curl-snippet">Copy</button>
+      </div>
+
       <div class="actions" style="margin-top: 12px;">
-        <button type="button" class="btn btn--accent" id="tok-copy-secret">Copy token</button>
-        <button type="button" class="btn btn--ghost" id="tok-copy-secret-again">Copy again</button>
-        <button type="button" class="btn btn--ghost" data-close-tok-secret>Done</button>
+        <button type="button" class="btn btn--ghost" id="tok-copy-secret-again">Copy token again</button>
+        <button type="button" class="btn btn--accent" data-close-tok-secret>Done</button>
       </div>
       <p id="tok-secret-status" class="mem-status muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Edit API token -->
+  <div class="modal hidden" id="tok-edit-modal" role="dialog" aria-modal="true" aria-labelledby="tok-edit-title">
+    <div class="modal-backdrop" data-close-tok-edit></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="tok-edit-title">Edit token</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-tok-edit>✕</button>
+      </div>
+      <label class="tokv-field"><span class="tokv-label">Name</span>
+        <input type="text" class="tokv-input input" id="tok-edit-name" />
+      </label>
+      <div class="tokv-field-row">
+        <label class="tokv-field">
+          <span class="tokv-label">Memory access</span>
+          <select class="tokv-input tokv-select select" id="tok-edit-access">
+            <option value="own">Own memories only</option>
+            <option value="all">All memories</option>
+          </select>
+        </label>
+        <label class="tokv-field">
+          <span class="tokv-label">Expires</span>
+          <select class="tokv-input tokv-select select" id="tok-edit-expiry">
+            <option value="keep">Keep current</option>
+            <option value="7">7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+            <option value="never">Never</option>
+          </select>
+        </label>
+      </div>
+      <label class="tokv-field">
+        <span class="tokv-label">Scopes</span>
+        <div class="tokv-custom">
+          <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:read" /> memory:read</label>
+          <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:write" /> memory:write</label>
+          <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:delete" /> memory:delete</label>
+        </div>
+      </label>
+      <label class="tokv-field">
+        <span class="tokv-label">IP allowlist</span>
+        <textarea class="tokv-input tokv-textarea input" id="tok-edit-ips" rows="2" placeholder="empty = any IP"></textarea>
+      </label>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-tok-edit>Cancel</button>
+        <button type="button" class="btn btn--accent" id="tok-edit-save">Save changes</button>
+      </div>
+      <p id="tok-edit-status" class="mem-status muted" aria-live="polite"></p>
     </div>
   </div>
 
