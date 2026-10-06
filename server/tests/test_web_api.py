@@ -774,4 +774,57 @@ def test_own_token_only_sees_own_memories(authed_web_with_store) -> None:
     assert st["total"] == 1
 
 
+def test_own_token_purge_only_affects_own(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    rec, pt = TokenStore().create(
+        name="agent-a",
+        scopes=["memory:read", "memory:write", "memory:delete"],
+        memory_access="own",
+    )
+    mine = s.store(content="mine", owner=rec.id)
+    theirs = s.store(content="theirs", owner="tok_other")
+    s.archive(mine["id"])
+    s.archive(theirs["id"])
+    h = {"Authorization": f"Bearer {pt}"}
+
+    r = client.post("/api/memories/purge-archived", headers=h)
+    assert r.json()["purged"] == 1
+    # The other owner's archived memory must survive.
+    assert s.count(status="archived", owner="tok_other") == 1
+
+
+def test_token_can_read_schema(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, _ = authed_web_with_store
+    _rec, pt = TokenStore().create(name="ro", scopes=["memory:read"], memory_access="all")
+    r = client.get("/api/schema", headers={"Authorization": f"Bearer {pt}"})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert r.json()["types"]
+
+
+def test_own_token_forbidden_on_other_memory(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="agent-a",
+        scopes=["memory:read", "memory:write", "memory:delete"],
+        memory_access="own",
+    )
+    theirs = s.store(content="theirs", owner="tok_other")
+    h = {"Authorization": f"Bearer {pt}"}
+    mid = theirs["id"]
+    assert client.get(f"/api/memories/{mid}", headers=h).status_code == 403
+    assert client.get(f"/api/memories/{mid}/download", headers=h).status_code == 403
+    assert (
+        client.patch(f"/api/memories/{mid}", headers=h, json={"title": "x"}).status_code
+        == 403
+    )
+    assert client.delete(f"/api/memories/{mid}", headers=h).status_code == 403
+
+
 

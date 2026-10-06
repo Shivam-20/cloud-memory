@@ -868,6 +868,11 @@ def _owns(identity: Any, doc: Dict[str, Any]) -> bool:
     return (doc.get("owner") or None) == owner
 
 
+def _forbidden(message: str = "Forbidden: not your memory") -> JSONResponse:
+    """403 for an ownership violation (matches the auth layer's status codes)."""
+    return JSONResponse(status_code=403, content=_err(message))
+
+
 def _actor_owner(request: Request) -> Optional[str]:
     """The owner string to stamp on a newly created memory."""
     identity = getattr(request.state, "auth", None)
@@ -1086,7 +1091,7 @@ def update_memory(
         store = _store()
         existing = store.get(memory_id, include_content=False)
         if not _owns(getattr(request.state, "auth", None), existing):
-            return _err("Forbidden: not your memory")
+            return _forbidden()
         doc = store.update(
             memory_id,
             content=body.content,
@@ -1210,7 +1215,7 @@ def purge_archived(
     if days is not None and int(days) > 0:
         before = datetime.now(timezone.utc) - timedelta(days=int(days))
     try:
-        count = _store().purge_archived(before=before)
+        count = _store().purge_archived(before=before, owner=_owner_filter(request))
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1244,7 +1249,7 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
         store = _store()
         existing = store.get(memory_id, include_content=False)
         if not _owns(getattr(request.state, "auth", None), existing):
-            return _err("Forbidden: not your memory")
+            return _forbidden()
         doc = store.archive(memory_id) if archived else store.unarchive(memory_id)
     except NotFound as exc:
         return _err(f"Not found: {exc}")
@@ -1315,7 +1320,7 @@ def get_memory(memory_id: str, request: Request) -> Dict[str, Any]:
         store = _store()
         doc = store.get(memory_id, include_content=True)
         if not _owns(getattr(request.state, "auth", None), doc):
-            return _err("Forbidden: not your memory")
+            return _forbidden()
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -1342,7 +1347,7 @@ def download_memory(
         store = _store()
         doc = store.get(memory_id, include_content=False)
         if not _owns(getattr(request.state, "auth", None), doc):
-            return _err("Forbidden: not your memory")
+            return _forbidden()
         result = store.download(memory_id, url=url)
     except NotFound as exc:
         return _err(f"Not found: {exc}")
@@ -1362,7 +1367,7 @@ def delete_memory(memory_id: str, request: Request) -> Dict[str, Any]:
         store = _store()
         existing = store.get(memory_id, include_content=False)
         if not _owns(getattr(request.state, "auth", None), existing):
-            return _err("Forbidden: not your memory")
+            return _forbidden()
         result = store.delete(memory_id)
     except NotFound as exc:
         return _err(f"Not found: {exc}")

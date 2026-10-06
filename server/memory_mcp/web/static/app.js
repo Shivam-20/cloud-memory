@@ -81,6 +81,11 @@ function routeFromHash() {
     activateTab("dashboard");
     return;
   }
+  if (ADMIN_ONLY_TABS.includes(tab) && AUTH.kind === "token") {
+    // Token sessions must not reach cookie-only admin panels via #/configure etc.
+    activateTab("dashboard");
+    return;
+  }
   if (tab === "memories") applyMemParams(params);
   isRouting = true;
   activateTab(tab);
@@ -575,7 +580,9 @@ async function checkAuth() {
   const stored = localStorage.getItem(API_TOKEN_STORAGE_KEY);
   if (stored) {
     const probe = await api("/api/memories?limit=1");
-    if (probe.status !== 401) {
+    // Fail closed: only 200 (valid+scoped) or 403 (valid token, missing scope)
+    // count. A network error (status 0) or 401 clears the token.
+    if (probe.status === 200 || probe.status === 403) {
       AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
       hideLogin();
       return true;
@@ -620,7 +627,7 @@ async function onLoginSubmit(e) {
     localStorage.setItem(API_TOKEN_STORAGE_KEY, token);
     const probe = await api("/api/memories?limit=1");
     submit.disabled = false;
-    if (probe.status === 401) {
+    if (probe.status !== 200 && probe.status !== 403) {
       localStorage.removeItem(API_TOKEN_STORAGE_KEY);
       err.textContent = "Invalid or revoked token.";
       err.classList.remove("hidden");
@@ -653,6 +660,9 @@ async function onLoginSubmit(e) {
   AUTH.authenticated = true;
   AUTH.kind = "admin";
   AUTH.username = data && data.username;
+  // A cookie session must not be shadowed by a leftover bearer token (the
+  // server prefers Bearer over the cookie, which would flip us back to token).
+  localStorage.removeItem(API_TOKEN_STORAGE_KEY);
   $("#login-password").value = "";
   hideLogin();
   showToast("Signed in", "ok");
@@ -1900,10 +1910,11 @@ async function loadConfigTab() {
 
 // ── Dashboard ────────────────────────────────────────────────────────────
 async function loadDashboard() {
+  const isAdmin = AUTH.kind !== "token";
   const [statsRes, memRes, cfgRes, statusRes] = await Promise.all([
     api("/api/stats"),
     api("/api/memories?limit=5"),
-    api("/api/config"),
+    isAdmin ? api("/api/config") : Promise.resolve({ ok: false, data: null, status: 403 }),
     api("/api/status"),
   ]);
 
@@ -1913,10 +1924,14 @@ async function loadDashboard() {
     renderDashConfigChips(cfgData);
     renderDashHeroSub(cfgData, statsData);
     updateCompleteness(cfgData);
-  } else {
+  } else if (isAdmin) {
     renderDashConfigChips(null);
     const sub = $("#dash-sub");
     if (sub) sub.textContent = "Could not load configuration.";
+  } else {
+    // Token session: /api/config is admin-only; show the (owner-scoped) count.
+    renderDashConfigChips(null);
+    renderDashHeroSub(null, statsData);
   }
 
   const health = $("#dash-health");

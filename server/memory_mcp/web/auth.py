@@ -22,7 +22,7 @@ PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me"}
 OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
 ADMIN_COOKIE_ONLY_PREFIXES = (
     "/api/config", "/api/test", "/api/tokens", "/api/audit",
-    "/api/derive-endpoint", "/api/schema",
+    "/api/derive-endpoint",
 )
 
 _login_lock = threading.Lock()
@@ -159,6 +159,10 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if path == prefix or path.startswith(prefix + "/"):
             return "__admin_cookie__"
     m = (method or "GET").upper()
+    if path == "/api/schema":
+        # Static form metadata (types/scopes/field labels) — non-secret, needed
+        # by the UI for token sessions.
+        return "memory:read"
     if path == "/api/status":
         return "memory:read"
     if path == "/api/stats" or path.startswith("/api/memories"):

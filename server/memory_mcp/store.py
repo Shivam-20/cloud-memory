@@ -632,15 +632,25 @@ class MemoryStore:
             raise NotFound(memory_id)
         return schema.public_view(updated)
 
-    def purge_archived(self, *, before: Optional[datetime] = None) -> int:
+    def purge_archived(
+        self,
+        *,
+        before: Optional[datetime] = None,
+        owner: Optional[str] = None,
+    ) -> int:
         """Hard-delete archived memories (optionally archived before ``before``).
+
+        Pass ``owner`` to restrict the purge to a single owner (own-only tokens
+        must not delete other owners' archived memories).
 
         Returns the number purged. R2 objects are removed best-effort.
         """
         self.ensure_indexes()
         filt: Dict[str, Any] = {"archived_at": {"$ne": None}}
+        if owner is not None:
+            filt["owner"] = owner
         if before is not None:
-            filt["archived_at"] = {"$lt": before}
+            filt["archived_at"] = {"$ne": None, "$lt": before}
         removed = 0
         for doc in self._coll.find(filt, {"r2_key": 1}):
             mid = str(doc["_id"])

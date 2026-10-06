@@ -90,6 +90,18 @@ def test_purge_archived_removes_only_archived(store):
     assert a["id"] in [r["id"] for r in s.list()]
 
 
+def test_purge_archived_scoped_by_owner(store):
+    s, _ = store
+    a = s.store(content="mine", owner="tok_1")
+    b = s.store(content="theirs", owner="tok_2")
+    s.archive(a["id"])
+    s.archive(b["id"])
+    # An own-only token must only purge its own archived memories.
+    assert s.purge_archived(owner="tok_1") == 1
+    assert s.count(status="all", owner="tok_1") == 0
+    assert s.count(status="archived", owner="tok_2") == 1
+
+
 def test_owner_filter(store):
     s, _ = store
     a = s.store(content="mine", owner="tok_1")

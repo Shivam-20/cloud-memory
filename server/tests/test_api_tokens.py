@@ -100,6 +100,7 @@ def test_required_scope_map() -> None:
     assert auth_mod.required_scope("GET", "/api/config") == "__admin_cookie__"
     assert auth_mod.required_scope("GET", "/api/tokens") == "__admin_cookie__"
     assert auth_mod.required_scope("POST", "/api/test") == "__admin_cookie__"
+    assert auth_mod.required_scope("GET", "/api/schema") == "memory:read"
     assert auth_mod.required_scope("GET", "/api/health") is None
 
 
