@@ -456,15 +456,16 @@
                 <p class="tokv-sub muted small">Bearer tokens for LLMs and scripts · secret shown once at create</p>
               </div>
               <div class="tokv-stats" aria-label="Token summary">
-                <span class="tokv-stat tokv-stat--ok"><strong>2</strong> active</span>
-                <span class="tokv-stat tokv-stat--warn"><strong>1</strong> expiring</span>
+                <span class="tokv-stat tokv-stat--ok"><strong>5</strong> active</span>
+                <span class="tokv-stat tokv-stat--warn"><strong>2</strong> expiring</span>
+                <span class="tokv-stat tokv-stat--muted"><strong>1</strong> paused</span>
                 <span class="tokv-stat tokv-stat--muted"><strong>1</strong> expired</span>
                 <button type="button" class="btn btn--ghost btn--xs" id="tokv-refresh">Refresh</button>
               </div>
             </header>
 
             <div class="tokv-grid">
-              <section class="tokv-card" aria-labelledby="tokv-create-title">
+              <section class="tokv-card tokv-card--create" aria-labelledby="tokv-create-title">
                 <h3 class="tokv-card-title" id="tokv-create-title">Create token</h3>
                 <form class="tokv-form" id="tokv-form">
                   <label class="tokv-field">
@@ -570,8 +571,12 @@
               </section>
 
               <section class="tokv-card tokv-card--list" aria-labelledby="tokv-list-title">
-                <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
-                <ul class="tokv-list" id="tokv-list">
+                <div class="tokv-list-head">
+                  <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
+                  <input type="search" class="tokv-input tokv-search" placeholder="Filter…" aria-label="Filter tokens" />
+                </div>
+                <div class="tokv-list-scroll">
+                  <ul class="tokv-list" id="tokv-list">
                   <li class="tokv-row tokv-row--soon">
                     <div class="tokv-row-main">
                       <span class="tokv-row-name">cursor-agent <span class="tokv-badge tokv-badge--ok">active</span></span>
@@ -636,7 +641,103 @@
                       <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>
                     </div>
                   </li>
-                </ul>
+                  <li class="tokv-row">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">vscode <span class="tokv-badge tokv-badge--ok">active</span></span>
+                      <span class="tokv-row-prefix muted small">mem_tok_3a9f…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-scope">memory:write</span>
+                      <span class="tokv-access-badge" title="Memory visibility">own memories</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span class="tokv-expiry">expires Jan 12</span>
+                      <span>used 4h ago</span>
+                    </div>
+                    <div class="tokv-actions">
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="copy">Copy</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="rotate">Rotate</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="edit">Edit</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="pause">Pause</button>
+                      <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>
+                    </div>
+                  </li>
+                  <li class="tokv-row">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">zed <span class="tokv-badge tokv-badge--ok">active</span></span>
+                      <span class="tokv-row-prefix muted small">mem_tok_5b1c…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-scope">memory:write</span>
+                      <span class="tokv-scope">memory:delete</span>
+                      <span class="tokv-access-badge tokv-access-badge--all" title="Memory visibility">all memories</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span class="tokv-expiry">expires Nov 3</span>
+                      <span>used 6h ago</span>
+                    </div>
+                    <div class="tokv-actions">
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="copy">Copy</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="rotate">Rotate</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="edit">Edit</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="pause">Pause</button>
+                      <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>
+                    </div>
+                  </li>
+                  <li class="tokv-row tokv-row--paused">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">grok <span class="tokv-badge tokv-badge--idle">paused</span></span>
+                      <span class="tokv-row-prefix muted small">mem_tok_8e44…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-access-badge" title="Memory visibility">own memories</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span class="tokv-expiry">expires Feb 8</span>
+                      <span>used 3d ago</span>
+                    </div>
+                    <div class="tokv-actions">
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="copy">Copy</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="rotate">Rotate</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="edit">Edit</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="resume">Resume</button>
+                      <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>
+                    </div>
+                  </li>
+                  <li class="tokv-row tokv-row--soon">
+                    <div class="tokv-row-main">
+                      <span class="tokv-row-name">iwell-cursor <span class="tokv-badge tokv-badge--ok">active</span></span>
+                      <span class="tokv-row-prefix muted small">mem_tok_c07a…</span>
+                    </div>
+                    <div class="tokv-scopes">
+                      <span class="tokv-scope">memory:read</span>
+                      <span class="tokv-scope">memory:write</span>
+                      <span class="tokv-access-badge" title="Memory visibility">own memories</span>
+                    </div>
+                    <div class="tokv-row-meta muted small">
+                      <span class="tokv-expiry tokv-expiry--soon">expires in 2d</span>
+                      <span>used 20m ago</span>
+                    </div>
+                    <div class="tokv-actions">
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="copy">Copy</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="rotate">Rotate</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="edit">Edit</button>
+                      <button type="button" class="btn btn--ghost btn--xs" data-act="pause">Pause</button>
+                      <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>
+                    </div>
+                  </li>
+                  </ul>
+                </div>
+                <div class="tokv-list-foot muted small">
+                  <span id="tokv-list-count">1–7 of 7</span>
+                  <div class="tokv-pager">
+                    <button type="button" class="btn btn--ghost btn--xs" disabled>‹ Prev</button>
+                    <button type="button" class="btn btn--ghost btn--xs" disabled>Next ›</button>
+                  </div>
+                </div>
               </section>
             </div>
 

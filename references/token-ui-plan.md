@@ -57,6 +57,19 @@ is a front-end job.
   aria-labels on action buttons; `aria-live` on the form status; clean mobile
   collapse.
 
+## Long-list layout
+
+The two-column grid breaks when the token list grows — the right column towers
+over the short create form. Fix: bound the list and pin the form.
+
+- **Sticky create card** (`position: sticky; top: 16px`) on wide screens so it
+  stays reachable while the list scrolls.
+- **Bounded list** — `max-height: min(58vh, 540px)` with internal scroll, so
+  growth never stretches the page or unbalances the two columns.
+- **Search + pagination footer** ("1–7 of N" with Prev/Next) so large token sets
+  stay usable; on mobile the list falls back to natural flow
+  (`max-height: none; overflow: visible`).
+
 ## Backend
 
 No changes required. Everything maps to existing endpoints:

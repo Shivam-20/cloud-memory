@@ -1904,3 +1904,37 @@
 }
 .tokv-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
+/* Keep the columns balanced as the token list grows: pin the create form and
+   let the list scroll inside a bounded card instead of stretching the page. */
+.tokv-card--create { align-self: start; }
+@media (min-width: 900px) {
+  .tokv-card--create { position: sticky; top: 16px; }
+}
+.tokv-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.tokv-list-head .tokv-card-title { margin: 0; }
+.tokv-search { max-width: 170px; }
+.tokv-list-scroll {
+  max-height: min(58vh, 540px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.tokv-list-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+.tokv-pager { display: flex; gap: 6px; }
+.tokv-row--paused { border-color: color-mix(in srgb, var(--muted) 35%, var(--border)); }
+@media (max-width: 768px) {
+  .tokv-list-scroll { max-height: none; overflow: visible; }
+}
+
+
