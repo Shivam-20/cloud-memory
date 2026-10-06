@@ -2719,6 +2719,7 @@ async function loadMemories(opts = {}) {
   const days = ($("#mem-days") || {}).value || "";
   const agent = (($("#mem-agent") || {}).value || "").trim();
   const statusFilter = (($("#mem-status-filter") || {}).value || "active");
+  const mode = (($("#mem-mode") || {}).value) || "hybrid";
   const sizeEl = $("#mem-page-size");
   memPageSize = parseInt((sizeEl && sizeEl.value) || "20", 10) || 20;
   if (memPage < 1) memPage = 1;
@@ -2740,6 +2741,7 @@ async function loadMemories(opts = {}) {
   if (days) params.set("days", days);
   if (agent) params.set("agent", agent);
   if (statusFilter) params.set("status", statusFilter);
+  params.set("mode", mode);
   params.set("limit", String(memPageSize));
   params.set("page", String(memPage));
 
@@ -3791,6 +3793,7 @@ async function boot() {
   if ($("#mem-days")) $("#mem-days").addEventListener("change", resetAndLoad);
   if ($("#mem-agent")) $("#mem-agent").addEventListener("change", resetAndLoad);
   if ($("#mem-status-filter")) $("#mem-status-filter").addEventListener("change", resetAndLoad);
+  if ($("#mem-mode")) $("#mem-mode").addEventListener("change", resetAndLoad);
   if ($("#mem-page-size")) {
     $("#mem-page-size").addEventListener("change", () => {
       memPage = 1;

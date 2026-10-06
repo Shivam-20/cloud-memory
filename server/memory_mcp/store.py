@@ -37,6 +37,7 @@ from pymongo.errors import (
 
 from . import schema
 from .config import Config
+from .embeddings import cosine, get_embedder
 from .r2 import R2Client, R2Error
 
 log = logging.getLogger(__name__)
@@ -201,6 +202,7 @@ class MemoryStore:
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
         self._history = self._db[f"{cfg.memory_collection}_history"]
+        self._embedder = get_embedder(cfg)
         self._indexes_ready = False
 
     # ── Indexes ──────────────────────────────────────────────────────
@@ -242,6 +244,19 @@ class MemoryStore:
         if self._coll.find_one({"_id": memory_id}):
             raise StoreError(f"memory already exists: {memory_id}")
         return memory_id
+
+    def _embed(self, title: Optional[str], content: Optional[str]) -> Optional[List[float]]:
+        """Embed title+content via the configured provider (best-effort)."""
+        if self._embedder is None:
+            return None
+        text = f"{title or ''}\n{content or ''}".strip()
+        if not text:
+            return None
+        try:
+            return self._embedder.embed_one(text)
+        except Exception:  # noqa: BLE001 — embedding must never break a write
+            log.warning("embedding failed", exc_info=True)
+            return None
 
     # ── Store ────────────────────────────────────────────────────────
     def store(
@@ -325,6 +340,10 @@ class MemoryStore:
             expires_at=expires_at,
             owner=owner,
         )
+        vec = self._embed(title, content)
+        if vec is not None:
+            doc["embedding"] = vec
+            doc["embedding_model"] = self._cfg.embedding_model
         try:
             self._coll.insert_one(doc)
         except Exception:
@@ -338,6 +357,99 @@ class MemoryStore:
         return schema.public_view(doc)
 
     # ── Search ───────────────────────────────────────────────────────
+    def _preview(self, doc: Dict[str, Any], *, with_score: bool = False) -> Dict[str, Any]:
+        view = schema.public_view(doc)  # drops `embedding`
+        view.pop("content", None)
+        view["snippet"] = schema.snippet(doc.get("content", ""), length=160)
+        if with_score:
+            view["score"] = doc.get("score")
+        return view
+
+    def _keyword_search(
+        self, q: str, base_filt: Dict[str, Any], limit_n: int, skip_n: int
+    ) -> List[Dict[str, Any]]:
+        filt = dict(base_filt)
+        filt["$text"] = {"$search": q}
+        results: List[Dict[str, Any]] = []
+        projection: Dict[str, Any] = {"embedding": 0, "score": {"$meta": "textScore"}}
+        try:
+            cursor = self._coll.find(filt, projection).sort(
+                [("score", {"$meta": "textScore"})]
+            )
+            if skip_n:
+                cursor = cursor.skip(skip_n)
+            for doc in cursor.limit(limit_n):
+                results.append(self._preview(doc, with_score=True))
+        except (OperationFailure, TypeError):
+            # mongomock / no $text index → escaped regex scan.
+            results.clear()
+            regex = _safe_regex(q)
+            fb = dict(base_filt)
+            if regex:
+                fb["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
+            cursor = self._coll.find(fb, {"embedding": 0})
+            if skip_n:
+                cursor = cursor.skip(skip_n)
+            for doc in cursor.limit(limit_n):
+                results.append(self._preview(doc, with_score=True))
+        return results
+
+    def _filtered_previews(
+        self, base_filt: Dict[str, Any], limit_n: int, skip_n: int
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        cursor = self._coll.find(base_filt, {"embedding": 0}).sort(
+            [("created_at", -1), ("_id", -1)]
+        )
+        if skip_n:
+            cursor = cursor.skip(skip_n)
+        for doc in cursor.limit(limit_n):
+            out.append(self._preview(doc))
+        return out
+
+    def _semantic_search(
+        self, q: str, base_filt: Dict[str, Any], limit_n: int
+    ) -> List[Dict[str, Any]]:
+        if self._embedder is None:
+            return []
+        qv = self._embedder.embed_one(q)
+        filt = dict(base_filt)
+        filt["embedding"] = {"$ne": None}
+        ranked: List[tuple] = []
+        for doc in self._coll.find(filt):
+            emb = doc.get("embedding")
+            if not emb:
+                continue
+            ranked.append((cosine(qv, emb), doc))
+        ranked.sort(key=lambda t: -t[0])
+        out: List[Dict[str, Any]] = []
+        for score, doc in ranked[:limit_n]:
+            row = self._preview(doc)
+            row["score"] = round(float(score), 4)
+            out.append(row)
+        return out
+
+    @staticmethod
+    def _rrf(
+        keyword: List[Dict[str, Any]], vector: List[Dict[str, Any]], limit_n: int, k: int = 60
+    ) -> List[Dict[str, Any]]:
+        """Reciprocal Rank Fusion of keyword + vector rankings."""
+        scores: Dict[str, float] = {}
+        items: Dict[str, Dict[str, Any]] = {}
+        for lst in (keyword, vector):
+            for i, row in enumerate(lst):
+                rid = row.get("id")
+                if not rid:
+                    continue
+                scores[rid] = scores.get(rid, 0.0) + 1.0 / (k + i + 1)
+                items.setdefault(rid, row)
+        out: List[Dict[str, Any]] = []
+        for rid in sorted(scores, key=lambda r: -scores[r])[:limit_n]:
+            row = dict(items[rid])
+            row["score"] = round(scores[rid], 5)
+            out.append(row)
+        return out
+
     def search(
         self,
         query: str,
@@ -352,64 +464,61 @@ class MemoryStore:
         skip: int = 0,
         owner: Optional[str] = None,
         status: str = "active",
+        mode: str = "hybrid",
     ) -> List[Dict[str, Any]]:
-        """Full-text search. Returns preview dicts (no full content fetch).
+        """Search memories — ``mode`` = keyword | semantic | hybrid (default).
 
-        v1 uses Mongo $text. v2 will add vector hybrid ranking.
-        ``skip`` enables offset pagination (page * page_size).
+        Hybrid fuses keyword ($text/regex) and vector cosine via RRF. Falls back
+        to keyword when semantic search isn't configured or the query embed fails.
+        ``skip`` applies to the keyword path (offset pagination).
         """
         self.ensure_indexes()
         q = (query or "").strip()
-        filt = _build_filter(
+        limit_n = max(1, min(int(limit), 200))
+        skip_n = max(0, int(skip))
+        base_filt = _build_filter(
             tags=tags, scope=scope, project=project, type=type, agent=agent,
             since=since, owner=owner, status=status,
         )
-        if q:
-            filt["$text"] = {"$search": q}
-
-        # Keep `content` so we can build a snippet, then drop it from the view.
-        # Sort by text relevance when there's a query. Some backends (e.g.
-        # mongomock used in tests) don't implement $text or {"$meta": "textScore"};
-        # in that case fall back to a regex scan so search still returns results.
-        limit_n = max(1, min(int(limit), 200))
-        skip_n = max(0, int(skip))
-        results: List[Dict[str, Any]] = []
-
-        def _collect(cursor) -> None:
-            for doc in cursor:
-                view = schema.public_view(doc)  # already drops `embedding`
-                view.pop("content", None)  # drop full content; keep snippet
-                view["snippet"] = schema.snippet(doc.get("content", ""), length=160)
-                if q:
-                    view["score"] = doc.get("score")
-                results.append(view)
-
-        # Project the text score so it appears in returned docs (MongoDB
-        # requires explicit $meta projection, not just $sort).
-        projection: Dict[str, Any] = {"embedding": 0}
-        if q:
-            projection["score"] = {"$meta": "textScore"}
+        if not q:
+            return self._filtered_previews(base_filt, limit_n, skip_n)
+        keyword = self._keyword_search(q, base_filt, limit_n, skip_n)
+        if mode == "keyword" or self._embedder is None:
+            return keyword
         try:
-            cursor = self._coll.find(filt, projection)
-            if q:
-                cursor = cursor.sort([("score", {"$meta": "textScore"})])
-            if skip_n:
-                cursor = cursor.skip(skip_n)
-            _collect(cursor.limit(limit_n))
-        except (OperationFailure, TypeError):
-            # Backend doesn't support $text / textScore (e.g. mongomock).
-            # Fall back to a case-insensitive, escaped regex scan.
-            results.clear()
-            regex = _safe_regex(q)
-            fb_filt: Dict[str, Any] = {k: v for k, v in filt.items() if k != "$text"}
-            if regex:
-                fb_filt["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
-            cursor = self._coll.find(fb_filt, {"embedding": 0})
-            if skip_n:
-                cursor = cursor.skip(skip_n)
-            _collect(cursor.limit(limit_n))
+            vector = self._semantic_search(q, base_filt, limit_n)
+        except Exception:  # noqa: BLE001 — never fail a search on embeddings
+            log.warning("semantic search failed", exc_info=True)
+            return keyword
+        if mode == "semantic":
+            return vector[:limit_n]
+        return self._rrf(keyword, vector, limit_n)
 
-        return results
+    # ── Embeddings (semantic search) ─────────────────────────────────
+    def embed_backfill(self, *, limit: Optional[int] = None) -> Dict[str, int]:
+        """Embed memories that lack an embedding (or use another model)."""
+        if self._embedder is None:
+            return {"embedded": 0, "total": 0, "skipped": 0, "configured": 0}
+        model = self._cfg.embedding_model
+        self.ensure_indexes()
+        cursor = self._coll.find({}, {"content": 1, "title": 1, "embedding": 1, "embedding_model": 1})
+        if limit:
+            cursor = cursor.limit(int(limit))
+        total = 0
+        embedded = 0
+        for doc in cursor:
+            total += 1
+            if doc.get("embedding") and doc.get("embedding_model") == model:
+                continue
+            vec = self._embed(doc.get("title"), doc.get("content"))
+            if not vec:
+                continue
+            self._coll.update_one(
+                {"_id": doc["_id"]},
+                {"$set": {"embedding": vec, "embedding_model": model}},
+            )
+            embedded += 1
+        return {"embedded": embedded, "total": total, "skipped": total - embedded, "configured": 1}
 
     def count(
         self,
@@ -572,6 +681,11 @@ class MemoryStore:
             update_set["expires_at"] = expires_at
         if metadata is not None:
             update_set["metadata"] = dict(metadata)
+
+        vec = self._embed(new_title, new_content)
+        if vec is not None:
+            update_set["embedding"] = vec
+            update_set["embedding_model"] = self._cfg.embedding_model
 
         try:
             updated = self._coll.find_one_and_update(

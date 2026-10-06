@@ -1105,6 +1105,7 @@ def list_memories(
     days: Optional[int] = Query(None, description="Only memories from last N days"),
     since: Optional[str] = Query(None, description="ISO datetime lower bound"),
     status: str = Query("active", description="Lifecycle: active | archived | all"),
+    mode: str = Query("hybrid", description="Search mode: keyword | semantic | hybrid"),
     limit: int = Query(20, description="Page size 1–200"),
     page: int = Query(1, description="1-based page (offset mode)"),
     skip: Optional[int] = Query(None, description="Absolute offset"),
@@ -1129,6 +1130,9 @@ def list_memories(
     status_v = (status or "active").strip().lower()
     if status_v not in ("active", "archived", "all"):
         status_v = "active"
+    mode_v = (mode or "hybrid").strip().lower()
+    if mode_v not in ("keyword", "semantic", "hybrid"):
+        mode_v = "hybrid"
     owner = _owner_filter(request)
     since_dt = _parse_since(days, since)
     query = (q or "").strip()
@@ -1154,6 +1158,7 @@ def list_memories(
                 skip=skip_n,
                 owner=owner,
                 status=status_v,
+                mode=mode_v,
             )
             next_cursor = None
         else:

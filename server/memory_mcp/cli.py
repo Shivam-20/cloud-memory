@@ -566,6 +566,22 @@ def token_usage_cmd(days: int = typer.Option(30, "--days", help="Window in days.
     console.print(t)
 
 
+# ── embeddings ──────────────────────────────────────────────────────────
+@app.command("embed-backfill")
+def embed_backfill_cmd(
+    limit: Optional[int] = typer.Option(None, "--limit", help="Max memories to process."),
+) -> None:
+    """Embed memories missing an embedding (needs embedding_provider=cloudflare)."""
+    res = _run(_store().embed_backfill, limit=limit)
+    if not res.get("configured"):
+        console.print(
+            '[yellow]Embeddings off — set embedding_provider = "cloudflare" '
+            "and a Cloudflare API token in Configure.[/yellow]"
+        )
+        return
+    console.print(f"[green]Embedded {res['embedded']} of {res['total']}[/green]")
+
+
 # ── export / import (backup) ────────────────────────────────────────────
 @app.command("export")
 def export_cmd(

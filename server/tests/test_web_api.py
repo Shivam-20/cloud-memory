@@ -740,6 +740,7 @@ def test_archive_unknown_id_errors(web_with_store) -> None:
 def test_ui_has_archive_and_token_login_controls(client) -> None:
     html = client.get("/").text
     assert 'id="mem-status-filter"' in html
+    assert 'id="mem-mode"' in html
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
@@ -944,6 +945,14 @@ def test_embedding_config_roundtrip(tmp_path, monkeypatch) -> None:
     assert cfg2.embedding_provider == "cloudflare"
     assert cfg2.cf_api_token == "cf-token"
     assert cfg2.is_embedding_configured() is True
+
+
+def test_search_mode_param(web_with_store) -> None:
+    client, s = web_with_store
+    s.store(content="hello world", title="hi")
+    for mode in ("keyword", "semantic", "hybrid"):
+        r = client.get(f"/api/memories?q=hello&mode={mode}")
+        assert r.json()["ok"] is True
 
 
 
