@@ -50,6 +50,20 @@ def test_index_serves_html(client) -> None:
     assert "memory" in r.text
 
 
+def test_index_assets_use_serve_time_version(client) -> None:
+    """`/` injects a computed ?v= so UI deploys never go stale."""
+    from memory_mcp.web import app as app_mod
+
+    v = app_mod._asset_version()
+    assert len(v) == 10
+    text = client.get("/").text
+    for asset in ("styles.css", "redesign.css", "app.js"):
+        assert f"{asset}?v={v}" in text
+    # stable across requests
+    assert f"app.js?v={v}" in client.get("/").text
+
+
+
 def test_schema_lists_all_fields(client) -> None:
     r = client.get("/api/schema")
     assert r.status_code == 200

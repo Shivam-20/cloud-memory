@@ -43,6 +43,7 @@ Build order and locked design decisions live in
 - Detailed plans: `references/archive-unarchive-plan.md`,
   `references/token-memory-scoping-plan.md`, `references/token-ui-plan.md`,
   `references/semantic-search-plan.md`, `references/roadmap.md`.
-- When shipping static assets, **bump the `?v=` cache-buster** in `index.html`
-  (until auto cache-busting lands) or clients keep the old JS.
+- Static assets are cache-busted **at serve time**: `/` injects a computed
+  `?v=` (from asset size+mtime) into `index.html`, so UI deploys take effect
+  without a manual bump. (`_asset_version()` in `web/app.py`.)
 

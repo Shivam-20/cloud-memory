@@ -20,16 +20,18 @@ import io
 import json
 import logging
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
 import zipfile
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -1454,12 +1456,28 @@ def derive(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ── SPA root ──────────────────────────────────────────────────────────────
+# Assets whose change should invalidate the browser cache of index.html's
+# <link>/<script> URLs. The version is computed from their size+mtime so UI
+# deploys take effect without a manual `?v=` bump.
+_ASSET_FILES = ("styles.css", "redesign.css", "app.js")
+
+
+def _asset_version() -> str:
+    h = hashlib.sha1()
+    for name in _ASSET_FILES:
+        try:
+            st = (STATIC_DIR / name).stat()
+            h.update(f"{name}:{st.st_size}:{int(st.st_mtime)}".encode())
+        except OSError:
+            h.update(f"{name}:missing".encode())
+    return h.hexdigest()[:10]
+
+
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(
-        str(STATIC_DIR / "index.html"),
-        headers={"Cache-Control": "no-cache, must-revalidate"},
-    )
+def index() -> HTMLResponse:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = re.sub(r"\?v=[A-Za-z0-9._-]+", f"?v={_asset_version()}", html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 @app.get("/sample")
