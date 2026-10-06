@@ -743,6 +743,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="mem-mode"' in html
     assert 'id="mem-dupes-btn"' in html
     assert 'id="dupes-modal"' in html
+    assert 'id="chip-embedding"' in html
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
@@ -955,6 +956,14 @@ def test_search_mode_param(web_with_store) -> None:
     for mode in ("keyword", "semantic", "hybrid"):
         r = client.get(f"/api/memories?q=hello&mode={mode}")
         assert r.json()["ok"] is True
+
+
+def test_config_test_embedding_target(client) -> None:
+    d = client.post("/api/test", json={"target": "embedding"}).json()
+    assert d["ok"] is True
+    res = d["results"]
+    assert len(res) == 1 and res[0]["target"] == "embedding"
+    assert "disabled" in res[0]["message"].lower()
 
 
 def test_duplicates_and_merge_api(web_with_store) -> None:

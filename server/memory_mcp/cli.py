@@ -582,6 +582,31 @@ def embed_backfill_cmd(
     console.print(f"[green]Embedded {res['embedded']} of {res['total']}[/green]")
 
 
+@app.command("embed-test")
+def embed_test_cmd() -> None:
+    """Verify the embedding provider + keys by embedding a probe string."""
+    from .config import Config
+    from .embeddings import CloudflareEmbedder
+
+    cfg = Config.load(allow_partial=True)
+    provider = (cfg.embedding_provider or "none").strip().lower()
+    if provider == "none":
+        console.print("[yellow]Embeddings disabled (embedding_provider = none).[/yellow]")
+        return
+    if not cfg.is_embedding_configured():
+        console.print("[red]Missing cf_api_token and/or r2_account_id.[/red]")
+        raise typer.Exit(code=1)
+    try:
+        vec = CloudflareEmbedder(cfg).embed_one("memory embedding test")
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]✗ Embedding error: {exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]✓ {cfg.embedding_model} → {len(vec)} dims "
+        f"(configured {cfg.embedding_dims})[/green]"
+    )
+
+
 @app.command("duplicates")
 def duplicates_cmd(
     threshold: float = typer.Option(0.9, "--threshold", "-t", help="Cosine threshold 0–1."),

@@ -55,6 +55,7 @@ from ..config import (
     creds_path,
     mask_secrets,
 )
+from ..embeddings import CloudflareEmbedder
 from ..r2 import R2Client, R2Error
 from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
@@ -972,6 +973,38 @@ def _run_one_test(cfg: Config, target: str) -> Dict[str, Any]:
             return {"target": "r2", "ok": False, "message": f"✗ R2 error: {exc}"}
         except Exception as exc:  # noqa: BLE001
             return {"target": "r2", "ok": False, "message": f"✗ R2 error: {exc}"}
+    if target == "embedding":
+        provider = (cfg.embedding_provider or "none").strip().lower()
+        if provider == "none":
+            return {
+                "target": "embedding",
+                "ok": True,
+                "message": "Embeddings are disabled (provider = none).",
+            }
+        if not cfg.cf_api_token:
+            return {
+                "target": "embedding",
+                "ok": False,
+                "message": "Cloudflare API token is not set.",
+            }
+        if not cfg.r2_account_id:
+            return {
+                "target": "embedding",
+                "ok": False,
+                "message": "Cloudflare account ID (R2 account) is not set — Workers AI needs it.",
+            }
+        try:
+            vec = CloudflareEmbedder(cfg).embed_one("memory embedding test")
+            return {
+                "target": "embedding",
+                "ok": True,
+                "message": (
+                    f"✓ {cfg.embedding_model} returned a {len(vec)}-dim vector "
+                    f"(configured dims: {cfg.embedding_dims})."
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"target": "embedding", "ok": False, "message": f"✗ Embedding error: {exc}"}
     return {"target": target, "ok": False, "message": f"Unknown test target: {target}"}
 
 
@@ -984,9 +1017,11 @@ def test_connections(body: TestBody) -> Dict[str, Any]:
         return _err(f"Could not read config: {exc}")
 
     target = (body.target or "all").strip().lower()
-    targets = ["mongo", "r2"] if target == "all" else [target]
-    if target not in ("mongo", "r2", "all"):
+    if target not in ("mongo", "r2", "embedding", "all"):
         return _err(f"Unknown test target: {target}")
+    targets = ["mongo", "r2"] if target == "all" else [target]
+    if target == "all" and (cfg.embedding_provider or "none").strip().lower() != "none":
+        targets.append("embedding")
 
     # Validate required fields up front for a friendlier message.
     missing: List[str] = []

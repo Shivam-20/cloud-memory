@@ -2165,7 +2165,7 @@ async function onOpenConfig() {
 function setChip(target, state) {
   const chip = $(`#chip-${target}`);
   if (!chip) return;
-  const label = target === "mongo" ? "MongoDB" : "R2";
+  const label = { mongo: "MongoDB", r2: "R2", embedding: "Embeddings" }[target] || target;
   const text = {
     idle: `${label} idle`,
     testing: `${label} testing…`,
@@ -2198,6 +2198,7 @@ async function runTest(target, opts = {}) {
 
   setChip("mongo", target === "mongo" || target === "all" ? "testing" : "idle");
   setChip("r2", target === "r2" || target === "all" ? "testing" : "idle");
+  setChip("embedding", target === "embedding" || target === "all" ? "testing" : "idle");
   $("#test-progress").classList.remove("hidden");
   setTestButtonsEnabled(false);
   setStatus(`Testing ${target === "all" ? "all backends" : target}…`, "info");
@@ -2210,6 +2211,7 @@ async function runTest(target, opts = {}) {
     if (data && data.missing) markRequired(data.missing);
     setChip("mongo", "idle");
     setChip("r2", "idle");
+    setChip("embedding", "idle");
     setStatus(`✗ ${error}`, "err");
     return;
   }
@@ -2219,6 +2221,10 @@ async function runTest(target, opts = {}) {
     setChip(r.target, r.ok ? "ok" : "fail");
     setStatus(r.message, r.ok ? "ok" : "err", true);
     if (!r.ok) allOk = false;
+  });
+  const tested = new Set(data.results.map((r) => r.target));
+  ["mongo", "r2", "embedding"].forEach((t) => {
+    if (!tested.has(t)) setChip(t, "idle");
   });
   setStatus(
     allOk ? "All tested backends passed." : "Fix the failing backend(s) above, then re-test.",
