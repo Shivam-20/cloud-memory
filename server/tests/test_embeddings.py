@@ -141,6 +141,27 @@ def test_diagnose_401_valid_token_points_at_permissions(monkeypatch):
     assert res["ok"] is False and "workers ai" in res["message"].lower()
 
 
+def test_diagnose_401_account_mismatch(monkeypatch):
+    from memory_mcp import embeddings
+    from memory_mcp.config import Config
+
+    cfg = Config(embedding_provider="cloudflare", r2_account_id="wanted", cf_api_token="good")
+
+    def fake_request(url, token, *, payload=None):
+        if "tokens/verify" in url:
+            return {"success": True}
+        if url.endswith("/accounts?per_page=50"):
+            return {"success": True, "result": [{"id": "other-account"}]}
+        raise embeddings.EmbeddingError(
+            "HTTP 401 Unauthorized — Authentication error (code 10000)"
+        )
+
+    monkeypatch.setattr(embeddings, "_request", fake_request)
+    res = embeddings.diagnose(cfg)
+    assert res["ok"] is False
+    assert "other-account" in res["message"] and "wanted" in res["message"]
+
+
 def test_diagnose_success(monkeypatch):
     from memory_mcp import embeddings
     from memory_mcp.config import Config
