@@ -50,13 +50,16 @@ shows status + recent deliveries and can send a test.
 
 Details: `references/semantic-search-plan.md`.
 
-## Phase 3 — Memory lifecycle & quality  *(medium–large)*
+## Phase 3 — Memory lifecycle & quality  *(in progress)*
 
-- **Versioning / history** — R2 versions or a history collection; per-memory diff + restore.
-- **Dedup / merge** — detect near-duplicates (cosine) and merge.
-- **Explicit links + graph** — `related_ids` (auto-suggested) and a graph view.
+- ✅ **Versioning / history** — `update()` snapshots the prior state into
+  `<collection>_history`; `GET /api/memories/{id}/history[/{v}]`,
+  `POST .../restore`; CLI `memory history|restore`; UI History modal (View +
+  Restore).
+- ⬜ **Dedup / merge** — detect near-duplicates (cosine) and merge. *(needs Phase 2 embeddings)*
+- ⬜ **Explicit links + graph** — `related_ids` (auto-suggested) and a graph view.
 
-Deps: benefits from Phase 2 embeddings.
+Deps: dedup benefits from Phase 2 embeddings; versioning is independent.
 
 ## Phase 4 — Identity & collaboration  *(large)*
 
