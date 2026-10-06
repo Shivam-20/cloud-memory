@@ -58,7 +58,10 @@ Details: `references/semantic-search-plan.md`.
   `<collection>_history`; `GET /api/memories/{id}/history[/{v}]`,
   `POST .../restore`; CLI `memory history|restore`; UI History modal (View +
   Restore).
-- ⬜ **Dedup / merge** — detect near-duplicates (cosine) and merge. *(needs Phase 2 embeddings)*
+- ✅ **Dedup / merge** — `store.duplicates()` (cosine clustering of active
+  memory embeddings) + `store.merge()` (union tags/links into the kept memory,
+  archive the rest); `GET /api/memories/duplicates`, `POST /api/memories/merge`;
+  CLI `memory duplicates|merge`. Needs Phase 2 embeddings.
 - ✅ **Explicit links + graph** — `related_ids` (frontmatter + index); `link`/
   `unlink`/`related` + `GET /api/graph`; CLI `memory link|unlink|related|graph`;
   UI Links section + a Graph modal (SVG).
@@ -86,5 +89,10 @@ Touches auth, tokens, UI; treat as a project.
 
 ## Suggested immediate next step
 
-Phases 0 and 1 are fully shipped. Next: **Phase 2** (semantic search) once the
-Cloudflare Workers AI token is available, else **Phase 3** (lifecycle/quality).
+Phases 0–4 are largely shipped (Phase 2 semantic search + Phase 3 dedup/merge
+landed). Next up: **scoped tokens** (project/tag-restricted) or **Phase 4 SSO**,
+then **Phase 5** (rate limiting, `/metrics`, PWA, capture integrations).
+
+To activate semantic search + dedup on prod: set `embedding_provider =
+"cloudflare"` + a Workers AI token in **Configure → Semantic search**, then run
+`memory embed-backfill` on the host.

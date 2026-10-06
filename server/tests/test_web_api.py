@@ -955,4 +955,18 @@ def test_search_mode_param(web_with_store) -> None:
         assert r.json()["ok"] is True
 
 
+def test_duplicates_and_merge_api(web_with_store) -> None:
+    client, s = web_with_store
+    r = client.get("/api/memories/duplicates")
+    assert r.json()["ok"] is True and r.json()["groups"] == []
+
+    a = s.store(content="same body", title="a", tags=["x"])
+    b = s.store(content="same body", title="b", tags=["y"])
+    m = client.post(
+        "/api/memories/merge", json={"keep_id": a["id"], "merge_ids": [b["id"]]}
+    )
+    assert m.json()["ok"] is True and m.json()["count"] == 1
+    assert s.get(b["id"], include_content=False).get("archived_at")
+
+
 

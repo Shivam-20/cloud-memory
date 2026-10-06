@@ -520,6 +520,79 @@ class MemoryStore:
             embedded += 1
         return {"embedded": embedded, "total": total, "skipped": total - embedded, "configured": 1}
 
+    # ── Dedup / merge ────────────────────────────────────────────────
+    def duplicates(
+        self, *, threshold: float = 0.9, limit: int = 50, owner: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Groups of near-duplicate active memories (cosine >= threshold)."""
+        self.ensure_indexes()
+        q: Dict[str, Any] = {"archived_at": None, "embedding": {"$ne": None}}
+        if owner is not None:
+            q["owner"] = owner
+        docs = list(self._coll.find(q, {"title": 1, "type": 1, "embedding": 1}))
+        n = len(docs)
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                if cosine(docs[i]["embedding"], docs[j]["embedding"]) >= threshold:
+                    parent[find(i)] = find(j)
+
+        groups: Dict[int, List[Dict[str, Any]]] = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(docs[i])
+        out: List[Dict[str, Any]] = []
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            out.append(
+                {
+                    "ids": [str(m["_id"]) for m in members],
+                    "titles": [m.get("title") for m in members],
+                }
+            )
+        out.sort(key=lambda g: -len(g["ids"]))
+        return out[: max(1, int(limit))]
+
+    def merge(
+        self, keep_id: str, merge_ids: List[str], *, owner: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Merge duplicates into keep_id: union tags + links, archive the rest."""
+        keep = self._require(keep_id)
+        if owner is not None and (keep.get("owner") or None) != owner:
+            raise StoreError("forbidden")
+        tags = list(dict.fromkeys(keep.get("tags") or []))
+        links = list(keep.get("related_ids") or [])
+        merged: List[str] = []
+        for mid in merge_ids:
+            if not mid or mid == keep_id:
+                continue
+            d = self._coll.find_one({"_id": mid})
+            if not d:
+                continue
+            if owner is not None and (d.get("owner") or None) != owner:
+                continue
+            for t in d.get("tags") or []:
+                if t not in tags:
+                    tags.append(t)
+            for r in d.get("related_ids") or []:
+                if r not in links and r != keep_id:
+                    links.append(r)
+            self.archive(mid)
+            merged.append(mid)
+        self._rewrite_frontmatter(keep, tags=tags, related_ids=links)
+        self._coll.update_one(
+            {"_id": keep_id},
+            {"$set": {"tags": tags, "related_ids": links, "updated_at": _now()}},
+        )
+        return {"kept": keep_id, "merged": merged, "count": len(merged)}
+
     def count(
         self,
         *,

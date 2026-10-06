@@ -582,6 +582,30 @@ def embed_backfill_cmd(
     console.print(f"[green]Embedded {res['embedded']} of {res['total']}[/green]")
 
 
+@app.command("duplicates")
+def duplicates_cmd(
+    threshold: float = typer.Option(0.9, "--threshold", "-t", help="Cosine threshold 0–1."),
+    limit: int = typer.Option(50, "--limit", help="Max groups."),
+) -> None:
+    """Find near-duplicate memories (needs semantic search configured)."""
+    groups = _run(_store().duplicates, threshold=threshold, limit=limit)
+    if not groups:
+        console.print("No duplicate groups found.")
+        return
+    for i, g in enumerate(groups, 1):
+        console.print(f"[bold]#{i}[/bold] " + ", ".join(str(x) for x in g["ids"]))
+
+
+@app.command("merge")
+def merge_cmd(
+    keep_id: str = typer.Argument(..., help="Memory id to keep."),
+    merge_ids: List[str] = typer.Argument(..., help="Duplicate ids to merge in."),
+) -> None:
+    """Merge duplicates into keep_id (union tags/links; archive the rest)."""
+    res = _run(_store().merge, keep_id, list(merge_ids))
+    console.print(f"[green]Kept {res['kept']}; merged {res['count']}[/green]")
+
+
 # ── export / import (backup) ────────────────────────────────────────────
 @app.command("export")
 def export_cmd(

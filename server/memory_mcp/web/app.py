@@ -1742,6 +1742,51 @@ def system_status() -> Dict[str, Any]:
     return _ok(status=out)
 
 
+@app.get("/api/memories/duplicates", tags=["memories"])
+def find_duplicates(
+    request: Request,
+    threshold: float = Query(0.9, description="Cosine similarity threshold 0–1"),
+    limit: int = Query(50, description="Max groups returned"),
+) -> Dict[str, Any]:
+    """Groups of near-duplicate active memories (needs an embedding provider)."""
+    try:
+        store = _store()
+        groups = store.duplicates(
+            threshold=float(threshold), limit=int(limit), owner=_owner_filter(request)
+        )
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+    return _ok(groups=groups, count=len(groups))
+
+
+class MergeBody(BaseModel):
+    keep_id: str
+    merge_ids: List[str] = []
+
+
+@app.post("/api/memories/merge", tags=["memories"])
+def merge_memories(body: MergeBody, request: Request) -> Dict[str, Any]:
+    """Merge duplicates into keep_id: union tags + links, archive the rest."""
+    try:
+        store = _store()
+        res = store.merge(
+            body.keep_id, body.merge_ids or [], owner=_owner_filter(request)
+        )
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except StoreError as exc:
+        if "forbidden" in str(exc).lower():
+            return _forbidden()
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+    return _ok(**res)
+
+
 @app.get("/api/memories/{memory_id}", tags=["memories"])
 def get_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     """Fetch a single memory (metadata + R2 content)."""
