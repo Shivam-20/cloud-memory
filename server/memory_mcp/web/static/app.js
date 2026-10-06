@@ -2848,6 +2848,33 @@ function refreshDetailActions() {
   });
   const del = $("#mem-delete");
   if (del) del.disabled = !has;
+  const arch = $("#mem-archive");
+  if (arch) {
+    arch.disabled = !has;
+    arch.textContent = has && selectedMemoryDoc.archived_at ? "Restore" : "Archive";
+  }
+}
+
+async function onToggleArchiveMemory() {
+  if (!selectedMemoryId) return;
+  const id = selectedMemoryId;
+  const archived = !!(selectedMemoryDoc && selectedMemoryDoc.archived_at);
+  const action = archived ? "unarchive" : "archive";
+  setMemStatus(archived ? "Restoring…" : "Archiving…", "dim");
+  const { ok, error } = await api(
+    `/api/memories/${encodeURIComponent(id)}/${action}`,
+    { method: "POST" }
+  );
+  if (!ok) {
+    setMemStatus(error, "err");
+    showToast(error || "Action failed", "err");
+    return;
+  }
+  setMemStatus(archived ? `Restored ${id}.` : `Archived ${id}.`, "ok");
+  showToast(archived ? "Restored" : "Archived", "ok");
+  await selectMemory(id); // refresh detail so the button flips Archive ⇄ Restore
+  loadMemories();
+  loadDashboard();
 }
 
 async function onDownloadMemory() {
@@ -3017,6 +3044,7 @@ async function boot() {
     $("#mem-page-last").addEventListener("click", () => goMemPage(memTotalPages));
   }
   $("#mem-delete").addEventListener("click", onDeleteMemory);
+  if ($("#mem-archive")) $("#mem-archive").addEventListener("click", onToggleArchiveMemory);
   $("#mem-copy-id").addEventListener("click", onCopyMemId);
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);
