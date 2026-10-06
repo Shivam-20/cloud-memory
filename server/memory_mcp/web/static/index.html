@@ -474,6 +474,25 @@
         <p class="muted small" id="wh-status">Loading…</p>
         <div id="wh-log" class="wh-log"></div>
       </section>
+
+      <section class="tokv-usage" id="users-panel">
+        <div class="tokv-usage-head">
+          <h3 class="tokv-card-title">Users</h3>
+        </div>
+        <p class="muted small">Web-UI accounts. Roles: <strong>viewer</strong> (read), <strong>editor</strong> (read/write/delete), <strong>admin</strong> (all + admin routes). The environment admin (<code>MEMORY_ADMIN_*</code>) is not listed here.</p>
+        <div id="users-list" class="tags-manage-list"><p class="muted small">Loading…</p></div>
+        <div class="user-add-row">
+          <input class="input" id="user-new-name" placeholder="username" aria-label="New username" />
+          <input class="input" id="user-new-pw" type="password" placeholder="password" aria-label="New password" autocomplete="new-password" />
+          <select class="select select--sm" id="user-new-role" aria-label="Role">
+            <option value="viewer">viewer</option>
+            <option value="editor">editor</option>
+            <option value="admin">admin</option>
+          </select>
+          <button type="button" class="btn btn--accent btn--xs" id="user-add">Add user</button>
+        </div>
+        <p id="users-status" class="mem-status muted" aria-live="polite"></p>
+      </section>
     </div>
   </div>
 

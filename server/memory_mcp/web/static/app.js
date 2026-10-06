@@ -733,6 +733,7 @@ function activateTab(name) {
   if (name === "tokens") {
     loadTokens();
     loadWebhooks();
+    loadUsers();
   }
   if (name === "audit") loadAudit();
   if (name === "skill") loadSkillTab();
@@ -1223,6 +1224,123 @@ async function onTestWebhook() {
     d.ok ? "ok" : "warn"
   );
   loadWebhooks();
+}
+
+// ── Users ────────────────────────────────────────────────────────────────
+function setUsersStatus(text, kind = "muted") {
+  const el = $("#users-status");
+  if (el) {
+    el.textContent = text;
+    el.className = `mem-status ${kind}`;
+  }
+}
+
+async function loadUsers() {
+  const host = $("#users-list");
+  if (!host) return;
+  host.innerHTML = `<p class="muted small">Loading…</p>`;
+  const { ok, data, error } = await api("/api/users");
+  if (!ok) {
+    host.innerHTML = `<p class="status-err small">✗ ${escapeHtml(error || "Failed")}</p>`;
+    return;
+  }
+  const users = data.users || [];
+  if (!users.length) {
+    host.innerHTML = `<p class="muted small">No extra users yet — only the environment admin can sign in.</p>`;
+    return;
+  }
+  host.innerHTML = "";
+  users.forEach((u) => {
+    const row = document.createElement("div");
+    row.className = "tags-manage-row";
+    row.innerHTML = `<span><strong>${escapeHtml(u.username)}</strong> <span class="muted small">${u.disabled ? "disabled" : ""}</span></span><span class="tags-manage-actions"></span>`;
+    const actions = row.querySelector(".tags-manage-actions");
+    const sel = document.createElement("select");
+    sel.className = "select select--sm";
+    ["viewer", "editor", "admin"].forEach((r) => {
+      const o = document.createElement("option");
+      o.value = r;
+      o.textContent = r;
+      if (r === u.role) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener("change", () => onUpdateUserRole(u.username, sel.value));
+    const dis = document.createElement("button");
+    dis.type = "button";
+    dis.className = "btn btn--ghost btn--xs";
+    dis.textContent = u.disabled ? "Enable" : "Disable";
+    dis.addEventListener("click", () => onSetUserDisabled(u.username, !u.disabled));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn btn--danger btn--xs";
+    del.textContent = "Delete";
+    del.addEventListener("click", () => onDeleteUser(u.username));
+    actions.appendChild(sel);
+    actions.appendChild(dis);
+    actions.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+async function onAddUser() {
+  const name = ($("#user-new-name") ? $("#user-new-name").value : "").trim();
+  const pw = $("#user-new-pw") ? $("#user-new-pw").value : "";
+  const role = ($("#user-new-role") || {}).value || "viewer";
+  if (!name || !pw) {
+    setUsersStatus("Username and password are required.", "status-err");
+    return;
+  }
+  setUsersStatus("Creating…", "muted");
+  const { ok, error } = await api("/api/users", {
+    method: "POST",
+    body: { username: name, password: pw, role },
+  });
+  if (!ok) {
+    setUsersStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setUsersStatus(`✓ Created ${name}.`, "status-ok");
+  if ($("#user-new-name")) $("#user-new-name").value = "";
+  if ($("#user-new-pw")) $("#user-new-pw").value = "";
+  loadUsers();
+}
+
+async function onUpdateUserRole(username, role) {
+  const { ok, error } = await api(`/api/users/${encodeURIComponent(username)}`, {
+    method: "PATCH",
+    body: { role },
+  });
+  if (!ok) {
+    setUsersStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setUsersStatus(`✓ ${username} → ${role}.`, "status-ok");
+}
+
+async function onSetUserDisabled(username, disabled) {
+  const { ok, error } = await api(`/api/users/${encodeURIComponent(username)}`, {
+    method: "PATCH",
+    body: { disabled },
+  });
+  if (!ok) {
+    setUsersStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setUsersStatus(`✓ Updated ${username}.`, "status-ok");
+  loadUsers();
+}
+
+async function onDeleteUser(username) {
+  if (!confirm(`Delete user “${username}”?`)) return;
+  const { ok, error } = await api(`/api/users/${encodeURIComponent(username)}`, {
+    method: "DELETE",
+  });
+  if (!ok) {
+    setUsersStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  setUsersStatus(`✓ Deleted ${username}.`, "status-ok");
+  loadUsers();
 }
 
 async function onCreateToken(e) {
@@ -3805,6 +3923,7 @@ async function boot() {
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
   if ($("#wh-test")) $("#wh-test").addEventListener("click", onTestWebhook);
+  if ($("#user-add")) $("#user-add").addEventListener("click", onAddUser);
   if ($("#tok-filter")) {
     $("#tok-filter").addEventListener(
       "input",

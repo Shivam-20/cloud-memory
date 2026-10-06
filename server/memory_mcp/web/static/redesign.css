@@ -2396,6 +2396,11 @@
 .mg-node text { font-size: 9px; fill: var(--muted); }
 .mg-node--cur text { fill: var(--fg); font-weight: 600; }
 
+/* Users */
+.user-add-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.user-add-row .input { max-width: 170px; padding: 5px 8px; font-size: 12px; }
+
+
 
 
 

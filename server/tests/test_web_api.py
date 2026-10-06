@@ -753,6 +753,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="tok-edit-modal"' in html
     assert 'id="tok-filter"' in html
     assert 'id="webhooks-panel"' in html
+    assert 'id="users-panel"' in html
     assert 'id="login-use-token"' in html
 
     js = client.get("/static/app.js").text
@@ -764,6 +765,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert "onRotateToken" in js and "onSaveEditToken" in js
     assert "loadTagsList" in js and "onApplyBulkEdit" in js
     assert "loadWebhooks" in js
+    assert "loadUsers" in js and "onAddUser" in js
     assert "memory_access" in js
     assert "API_TOKEN_STORAGE_KEY" in js
 

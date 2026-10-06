@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
+from .users import ROLE_SCOPES, UserStore
 
 COOKIE_NAME = "memory_session"
 SESSION_TTL = 60 * 60 * 24 * 2
@@ -77,11 +78,24 @@ def _const_eq(left: str, right: str) -> bool:
 
 
 def verify(attempt_user: str, attempt_password: str) -> bool:
+    """True if the credentials match the env admin OR a stored user account."""
     if not is_enabled():
         return False
-    return _const_eq(attempt_user or "", username()) and _const_eq(
+    if _const_eq(attempt_user or "", username()) and _const_eq(
         attempt_password or "", _password()
-    )
+    ):
+        return True
+    return UserStore().verify(attempt_user or "", attempt_password or "") is not None
+
+
+def user_role(attempt_user: str) -> Optional[str]:
+    """Role for a session user: admin for the env admin, else the stored role."""
+    if _const_eq(attempt_user or "", username()):
+        return "admin"
+    u = UserStore().get(attempt_user or "")
+    if u and not u.disabled:
+        return u.role
+    return None
 
 
 def login_rate_limited(ip: str) -> bool:
@@ -231,7 +245,17 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
     if cookie:
         user = verify_token(cookie)
         if user:
-            return AuthIdentity(kind="admin", name=user, scopes=list()), None
+            role = user_role(user)
+            if role:
+                scopes = list(ROLE_SCOPES.get(role, ["memory:read"]))
+                return (
+                    AuthIdentity(
+                        kind="admin" if role == "admin" else "user",
+                        name=user,
+                        scopes=scopes,
+                    ),
+                    None,
+                )
     return None, "unauthorized"
 
 

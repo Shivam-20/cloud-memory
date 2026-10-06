@@ -279,6 +279,18 @@ class LinkBody(BaseModel):
     related_id: str = ""
 
 
+class CreateUserBody(BaseModel):
+    username: str = ""
+    password: str = ""
+    role: str = "viewer"
+
+
+class UpdateUserBody(BaseModel):
+    role: Optional[str] = None
+    password: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
@@ -439,7 +451,8 @@ def me(request: Request) -> Dict[str, Any]:
         return _ok(auth_enabled=False, authenticated=True, username=None)
     token = request.cookies.get(auth.COOKIE_NAME)
     user = auth.verify_token(token) if token else None
-    return _ok(auth_enabled=True, authenticated=bool(user), username=user)
+    role = auth.user_role(user) if user else None
+    return _ok(auth_enabled=True, authenticated=bool(user), username=user, role=role)
 
 
 # ── Schema ────────────────────────────────────────────────────────────────
@@ -752,6 +765,72 @@ def delete_token(token_id: str, request: Request) -> Dict[str, Any]:
         details={"name": rec.name if rec else None},
     )
     return _ok(deleted=True, id=token_id)
+
+
+# ── Users (admin cookie only) ─────────────────────────────────────────────
+@app.get("/api/users", tags=["users"], summary="List user accounts")
+def list_users() -> Dict[str, Any]:
+    """List user accounts (metadata only) + the available roles."""
+    from .users import ROLES, UserStore
+
+    return _ok(users=[u.to_public_dict() for u in UserStore().list()], roles=list(ROLES))
+
+
+@app.post("/api/users", tags=["users"], summary="Create a user account")
+def create_user(body: CreateUserBody, request: Request) -> Dict[str, Any]:
+    """Create a user with a role (viewer/editor/admin)."""
+    from .users import UserStore
+
+    if (body.username or "").strip() == auth.username():
+        return _err("cannot create a user with the environment admin's name")
+    try:
+        u = UserStore().create(
+            username=body.username, password=body.password, role=body.role
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    _record_audit(
+        request,
+        action="user.create",
+        resource_type="user",
+        resource_id=u.username,
+        details={"role": u.role},
+    )
+    return _ok(user=u.to_public_dict())
+
+
+@app.patch("/api/users/{username}", tags=["users"], summary="Update a user account")
+def update_user(username: str, body: UpdateUserBody, request: Request) -> Dict[str, Any]:
+    """Update a user's role, password, or enabled state."""
+    from .users import UserStore
+
+    try:
+        u = UserStore().update(
+            username, role=body.role, password=body.password, disabled=body.disabled
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    if not u:
+        return _err("User not found")
+    _record_audit(
+        request,
+        action="user.update",
+        resource_type="user",
+        resource_id=username,
+        details={"role": u.role, "disabled": u.disabled},
+    )
+    return _ok(user=u.to_public_dict())
+
+
+@app.delete("/api/users/{username}", tags=["users"], summary="Delete a user account")
+def delete_user(username: str, request: Request) -> Dict[str, Any]:
+    """Delete a user account (the environment admin is never stored here)."""
+    from .users import UserStore
+
+    if not UserStore().delete(username):
+        return _err("User not found")
+    _record_audit(request, action="user.delete", resource_type="user", resource_id=username)
+    return _ok(deleted=True, username=username)
 
 
 # ── Audit log (admin cookie only) ─────────────────────────────────────────

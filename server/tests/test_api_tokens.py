@@ -419,3 +419,39 @@ def test_webhooks_api(authed_client, monkeypatch) -> None:
     t = authed_client.post("/api/webhooks/test").json()
     assert t["ok"] is True and t["delivery"]["skipped"] is True
 
+
+def test_users_api(authed_client) -> None:
+    r = authed_client.get("/api/users").json()
+    assert r["ok"] is True and r["users"] == []
+    assert set(r["roles"]) == {"admin", "editor", "viewer"}
+
+    c = authed_client.post(
+        "/api/users", json={"username": "eve", "password": "pw", "role": "viewer"}
+    )
+    assert c.json()["ok"] is True and c.json()["user"]["role"] == "viewer"
+
+    dup = authed_client.post("/api/users", json={"username": "eve", "password": "pw"})
+    assert dup.json()["ok"] is False
+
+    u = authed_client.patch("/api/users/eve", json={"role": "editor"}).json()
+    assert u["user"]["role"] == "editor"
+
+    assert authed_client.delete("/api/users/eve").json()["ok"] is True
+
+
+def test_viewer_role_enforced(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from memory_mcp.web import app as app_mod
+    from memory_mcp.web.users import UserStore
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "admin-pw")
+    UserStore().create(username="vic", password="vpw", role="viewer")
+    client = TestClient(app_mod.app)
+    login = client.post("/api/login", json={"username": "vic", "password": "vpw"})
+    assert login.json()["ok"] is True
+    assert client.get("/api/memories").status_code == 200  # read allowed
+    assert client.post("/api/memories", json={"content": "x"}).status_code == 403  # write denied
+    assert client.get("/api/config").status_code == 403  # admin-only
+
