@@ -937,26 +937,33 @@ def _parse_since(days: Optional[int], since: Optional[str]) -> Optional[datetime
 
 
 def _fire_webhook(event: str, payload: Dict[str, Any]) -> None:
-    """Best-effort POST to MEMORY_WEBHOOK_URL (optional)."""
-    url = (os.environ.get("MEMORY_WEBHOOK_URL") or "").strip()
-    if not url:
+    """Best-effort async POST to MEMORY_WEBHOOK_URL; recorded in the webhook log.
+
+    No-op (and nothing logged) when the URL is unset, to avoid log spam.
+    """
+    from .. import webhooks
+
+    if not webhooks.webhook_url():
         return
+    threading.Thread(target=webhooks.fire, args=(event, payload), daemon=True).start()
 
-    def _run() -> None:
-        body = json.dumps({"event": event, "payload": payload}).encode()
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", "User-Agent": "memory-ui/1"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                resp.read()
-        except Exception:  # noqa: BLE001
-            pass
 
-    threading.Thread(target=_run, daemon=True).start()
+@app.get("/api/webhooks", tags=["meta"], summary="Webhook status + recent deliveries")
+def webhooks_status() -> Dict[str, Any]:
+    """Whether a webhook is configured, and the recent delivery log."""
+    from .. import webhooks
+
+    return _ok(configured=bool(webhooks.webhook_url()), recent=webhooks.recent(20))
+
+
+@app.post("/api/webhooks/test", tags=["meta"], summary="Send a test webhook")
+def webhooks_test(request: Request) -> Dict[str, Any]:
+    """Fire a test event now and return the delivery result."""
+    from .. import webhooks
+
+    result = webhooks.fire("test", {"message": "memory webhook test"})
+    _record_audit(request, action="webhook.test", resource_type="webhook", details={"ok": result.get("ok")})
+    return _ok(delivery=result)
 
 
 @app.get(

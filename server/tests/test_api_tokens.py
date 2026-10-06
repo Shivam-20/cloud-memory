@@ -396,3 +396,20 @@ def test_tokens_usage_api(authed_client) -> None:
     # list_tokens also surfaces usage
     assert authed_client.get("/api/tokens").json()["usage"].get(tid, 0) >= 2
 
+
+def test_webhook_fire_without_url(monkeypatch) -> None:
+    from memory_mcp import webhooks
+
+    monkeypatch.delenv("MEMORY_WEBHOOK_URL", raising=False)
+    entry = webhooks.fire("unit-test", {"x": 1})
+    assert entry["skipped"] is True and entry["ok"] is False
+    assert any(e["event"] == "unit-test" for e in webhooks.recent(20))
+
+
+def test_webhooks_api(authed_client, monkeypatch) -> None:
+    monkeypatch.delenv("MEMORY_WEBHOOK_URL", raising=False)
+    r = authed_client.get("/api/webhooks").json()
+    assert r["ok"] is True and r["configured"] is False
+    t = authed_client.post("/api/webhooks/test").json()
+    assert t["ok"] is True and t["delivery"]["skipped"] is True
+

@@ -2373,4 +2373,11 @@
 }
 .tags-manage-actions { display: flex; gap: 6px; }
 
+/* Webhook delivery log */
+.wh-log { display: flex; flex-direction: column; gap: 4px; }
+.wh-row { font-size: 12px; display: flex; gap: 8px; align-items: baseline; }
+.wh-ok { color: var(--success); }
+.wh-fail { color: var(--danger); }
+
+
 

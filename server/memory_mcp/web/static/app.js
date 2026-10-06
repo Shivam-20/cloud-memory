@@ -730,7 +730,10 @@ function activateTab(name) {
   if (name === "dashboard") loadDashboard();
   if (name === "configure") loadConfigTab();
   if (name === "memories") loadMemories();
-  if (name === "tokens") loadTokens();
+  if (name === "tokens") {
+    loadTokens();
+    loadWebhooks();
+  }
   if (name === "audit") loadAudit();
   if (name === "skill") loadSkillTab();
   if (name === "help") {
@@ -1175,6 +1178,51 @@ async function loadTokens() {
   tokUsage = data.usage || {};
   renderTokenStats(tokCache);
   renderTokenList();
+}
+
+// ── Webhooks ─────────────────────────────────────────────────────────────
+async function loadWebhooks() {
+  const st = $("#wh-status");
+  const log = $("#wh-log");
+  if (!st) return;
+  const { ok, data, error } = await api("/api/webhooks");
+  if (!ok) {
+    st.textContent = `✗ ${error || "Failed"}`;
+    if (log) log.innerHTML = "";
+    return;
+  }
+  st.textContent = data.configured
+    ? "Configured via MEMORY_WEBHOOK_URL."
+    : "Not configured — set MEMORY_WEBHOOK_URL on the host to enable deliveries.";
+  const rows = data.recent || [];
+  if (log) {
+    log.innerHTML = rows.length
+      ? rows
+          .map(
+            (e) =>
+              `<div class="wh-row"><code>${escapeHtml(e.event)}</code> ` +
+              `<span class="${e.ok ? "wh-ok" : "wh-fail"}">${e.ok ? "✓ delivered" : e.skipped ? "skipped" : "✗ failed"}</span> ` +
+              `<span class="muted small">${escapeHtml(fmtTs(e.ts))}</span></div>`
+          )
+          .join("")
+      : `<p class="muted small">No deliveries yet.</p>`;
+  }
+}
+
+async function onTestWebhook() {
+  const st = $("#wh-status");
+  if (st) st.textContent = "Sending…";
+  const { ok, data, error } = await api("/api/webhooks/test", { method: "POST" });
+  if (!ok) {
+    if (st) st.textContent = `✗ ${error || "Failed"}`;
+    return;
+  }
+  const d = data.delivery || {};
+  showToast(
+    d.ok ? "Webhook delivered" : d.skipped ? "No webhook URL configured" : "Webhook failed",
+    d.ok ? "ok" : "warn"
+  );
+  loadWebhooks();
 }
 
 async function onCreateToken(e) {
@@ -3522,6 +3570,7 @@ async function boot() {
   // API tokens.
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
+  if ($("#wh-test")) $("#wh-test").addEventListener("click", onTestWebhook);
   if ($("#tok-filter")) {
     $("#tok-filter").addEventListener(
       "input",
