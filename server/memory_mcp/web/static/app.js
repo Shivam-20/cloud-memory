@@ -1118,7 +1118,7 @@ async function onCreateToken(e) {
     return;
   }
   const body = { name, preset, allowed_ips: ips };
-  const access = $("#tok-access") ? $("#tok-access").value : "all";
+  const access = $("#tok-access") ? $("#tok-access").value : "own";
   if (access) body.memory_access = access;
   if (expVal !== "never") body.expires_in_days = parseInt(expVal, 10);
   status.textContent = "Creating…";

@@ -88,7 +88,7 @@ def normalize_scopes(scopes: Sequence[str]) -> List[str]:
 
 
 MEMORY_ACCESS_VALUES = ("all", "own")
-DEFAULT_MEMORY_ACCESS = "all"
+DEFAULT_MEMORY_ACCESS = "own"
 
 
 def normalize_memory_access(value: Optional[str]) -> str:
@@ -261,7 +261,7 @@ class TokenStore:
               last_used_ip TEXT,
               allowed_ips TEXT,
               created_by TEXT NOT NULL,
-              memory_access TEXT NOT NULL DEFAULT 'all'
+              memory_access TEXT NOT NULL DEFAULT 'own'
             )
             """
         )

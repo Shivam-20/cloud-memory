@@ -568,7 +568,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             expires_at=body.expires_at,
             allowed_ips=body.allowed_ips,
             created_by=created_by,
-            memory_access=body.memory_access or "all",
+            memory_access=body.memory_access or "own",
         )
     except ValueError as exc:
         return _err(str(exc))

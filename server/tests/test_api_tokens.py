@@ -267,8 +267,8 @@ def test_memory_access_normalize() -> None:
         normalize_memory_access,
     )
 
-    assert DEFAULT_MEMORY_ACCESS == "all"
-    assert normalize_memory_access(None) == "all"
+    assert DEFAULT_MEMORY_ACCESS == "own"
+    assert normalize_memory_access(None) == "own"
     assert normalize_memory_access("own") == "own"
     assert normalize_memory_access("ALL") == "all"
     with pytest.raises(ValueError):
@@ -334,4 +334,15 @@ def test_create_token_api_memory_access(authed_client) -> None:
 
     bad = authed_client.patch(f"/api/tokens/{tid}", json={"memory_access": "bogus"})
     assert bad.json()["ok"] is False
+
+
+def test_create_token_defaults_to_own(authed_client) -> None:
+    """New tokens default to own-memory scoping unless 'all' is requested."""
+    r = authed_client.post("/api/tokens", json={"name": "d", "preset": "read_write"})
+    assert r.json()["token"]["memory_access"] == "own"
+
+    r2 = authed_client.post(
+        "/api/tokens", json={"name": "d2", "preset": "read_write", "memory_access": "all"}
+    )
+    assert r2.json()["token"]["memory_access"] == "all"
 

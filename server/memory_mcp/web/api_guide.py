@@ -57,12 +57,14 @@ SCOPES_DOC = [
 # Token "memory access" visibility (independent of read/write/delete scopes).
 MEMORY_ACCESS_DOC = [
     {
-        "value": "all",
-        "meaning": "Token can see every memory (subject to its read/write/delete scopes).",
+        "value": "own",
+        "default": True,
+        "meaning": "Token is restricted to memories it created (owner == token id). Default.",
     },
     {
-        "value": "own",
-        "meaning": "Token is restricted to memories it created (owner == token id).",
+        "value": "all",
+        "default": False,
+        "meaning": "Token can see every memory (subject to its read/write/delete scopes).",
     },
 ]
 
