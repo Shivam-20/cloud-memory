@@ -41,10 +41,12 @@ Note: usage is counted at the token layer (`touch` on every authenticated
 request). The webhook URL stays `MEMORY_WEBHOOK_URL` (env, host-only); the UI
 shows status + recent deliveries and can send a test.
 
-## Phase 2 — Semantic search  *(locked plan)*
+## Phase 2 — Semantic search  *(✅ shipped)*
 
-- Embeddings client (CF Workers AI) → store on write/update → `memory
-  embed-backfill` → hybrid `mode=semantic|keyword|hybrid` on API/MCP/CLI.
+- ✅ Cloudflare Workers AI embeddings (`@cf/baai/bge-base-en-v1.5`, 768-dim) via
+  `memory_mcp/embeddings.py`; embed on store/update; `memory embed-backfill`;
+  hybrid `mode=keyword|semantic|hybrid` on `GET /api/memories` + a UI selector.
+  Configure in the **Semantic search** section (provider/model/dims + CF token).
 - Prereq: Cloudflare API token with **Workers AI:Read**.
 - Scaling path: Cloudflare Vectorize or Atlas Vector Search at ~50k+ memories.
 
