@@ -702,10 +702,15 @@ class MemoryStore:
             out.append(view)
         return out
 
-    def stats(self) -> Dict[str, Any]:
-        """Aggregate counts by type / scope / project (active memories only)."""
+    def stats(self, *, owner: Optional[str] = None) -> Dict[str, Any]:
+        """Aggregate counts by type / scope / project (active memories only).
+
+        Pass ``owner`` to scope the counts to a single owner (own-only tokens).
+        """
         self.ensure_indexes()
-        match = {"archived_at": None}
+        match: Dict[str, Any] = {"archived_at": None}
+        if owner is not None:
+            match["owner"] = owner
         total = self._coll.count_documents(match)
         by_type = _group_counts(self._coll, "$type", match)
         by_scope = _group_counts(self._coll, "$scope", match)

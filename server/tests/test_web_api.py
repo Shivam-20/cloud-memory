@@ -737,3 +737,41 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert "API_TOKEN_STORAGE_KEY" in js
 
 
+@pytest.fixture
+def authed_web_with_store(store, tmp_path, monkeypatch):
+    """Like web_with_store but with admin auth enabled (for token-scoping tests)."""
+    s, _fake_r2 = store
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "test-admin-pw")
+    monkeypatch.setenv("MEMORY_ADMIN_USERNAME", "admin")
+    s._cfg.save()
+    monkeypatch.setattr(app_mod, "_store", lambda: s)
+    import mongomock  # type: ignore[import-not-found]
+    from memory_mcp.web.audit import AuditStore
+
+    a_store = AuditStore(s._cfg, mongo_client=mongomock.MongoClient())
+    monkeypatch.setattr(app_mod, "_audit", lambda: a_store)
+    return TestClient(app_mod.app), s
+
+
+def test_own_token_only_sees_own_memories(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    rec, pt = TokenStore().create(
+        name="agent-a", scopes=["memory:read", "memory:write"], memory_access="own"
+    )
+    s.store(content="admin memo", owner="admin")
+    s.store(content="other agent memo", owner="tok_other")
+    s.store(content="my memo", owner=rec.id)
+    h = {"Authorization": f"Bearer {pt}"}
+
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert [r["owner"] for r in rows] == [rec.id]
+
+    # Dashboard stats must be scoped too — no leaking of other memories' counts.
+    st = client.get("/api/stats", headers=h).json()["stats"]
+    assert st["total"] == 1
+
+
+

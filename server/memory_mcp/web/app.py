@@ -1261,10 +1261,10 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
 
 
 @app.get("/api/stats", tags=["memories"])
-def stats() -> Dict[str, Any]:
+def stats(request: Request) -> Dict[str, Any]:
     """Aggregate counts by type / scope / project for the dashboard."""
     try:
-        result = _store().stats()
+        result = _store().stats(owner=_owner_filter(request))
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:

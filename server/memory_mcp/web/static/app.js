@@ -454,7 +454,22 @@ function toggleTheme() {
 // ── Auth ─────────────────────────────────────────────────────────────────
 // Fail-closed shell: assume auth is on and the user is signed out until
 // /api/me proves otherwise. A network error keeps the lock screen up.
-let AUTH = { auth_enabled: true, authenticated: false, username: null };
+let AUTH = { auth_enabled: true, authenticated: false, username: null, kind: "admin" };
+
+// Tabs that require the admin cookie session (Tokens/Configure/Audit are
+// cookie-only server-side, so hide them for token-based sign-ins).
+const ADMIN_ONLY_TABS = ["configure", "tokens", "audit"];
+
+function applyAuthRestrictions() {
+  const tokenSession =
+    AUTH.auth_enabled && AUTH.authenticated && AUTH.kind === "token";
+  ADMIN_ONLY_TABS.forEach((t) => {
+    $$(`[data-tab="${t}"]`).forEach((el) => el.classList.toggle("hidden", tokenSession));
+  });
+  if (tokenSession && ADMIN_ONLY_TABS.includes(currentTab)) {
+    activateTab("dashboard");
+  }
+}
 
 function renderDashHeroSub(cfg, stats) {
   const el = $("#dash-sub");
@@ -542,6 +557,7 @@ function updateAuthUI() {
   }
   if (logout) logout.classList.toggle("hidden", !show);
   updateDocLinkHints();
+  applyAuthRestrictions();
 }
 
 function updateDocLinkHints() {
@@ -560,7 +576,7 @@ async function checkAuth() {
   if (stored) {
     const probe = await api("/api/memories?limit=1");
     if (probe.status !== 401) {
-      AUTH = { auth_enabled: true, authenticated: true, username: "token" };
+      AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
       hideLogin();
       return true;
     }
@@ -572,6 +588,7 @@ async function checkAuth() {
       auth_enabled: !!data.auth_enabled,
       authenticated: !!data.authenticated,
       username: data.username,
+      kind: "admin",
     };
     if (AUTH.auth_enabled && !AUTH.authenticated) {
       showLogin();
@@ -580,7 +597,7 @@ async function checkAuth() {
     }
   } else {
     // /api/me failed (network / server error): fail closed, stay on login.
-    AUTH = { auth_enabled: true, authenticated: false, username: null };
+    AUTH = { auth_enabled: true, authenticated: false, username: null, kind: "admin" };
     showLogin();
   }
   return AUTH.authenticated;
@@ -610,7 +627,7 @@ async function onLoginSubmit(e) {
       showToast("Invalid token", "err");
       return;
     }
-    AUTH = { auth_enabled: true, authenticated: true, username: "token" };
+    AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
     $("#login-token").value = "";
     hideLogin();
     showToast("Signed in with token", "ok");
@@ -634,6 +651,7 @@ async function onLoginSubmit(e) {
   }
   AUTH.auth_enabled = true;
   AUTH.authenticated = true;
+  AUTH.kind = "admin";
   AUTH.username = data && data.username;
   $("#login-password").value = "";
   hideLogin();
