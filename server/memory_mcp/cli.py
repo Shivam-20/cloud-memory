@@ -566,6 +566,50 @@ def token_usage_cmd(days: int = typer.Option(30, "--days", help="Window in days.
     console.print(t)
 
 
+# ── export / import (backup) ────────────────────────────────────────────
+@app.command("export")
+def export_cmd(
+    out: Optional[str] = typer.Option(None, "--out", "-o", help="Output zip path."),
+) -> None:
+    """Export all memories to a zip (index.json + memories/<id>.md)."""
+    from datetime import datetime
+
+    from .backup import export_bytes
+
+    try:
+        data = export_bytes(Config.load())
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    if not out:
+        out = f"memory-export-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+    path = Path(out)
+    path.write_bytes(data)
+    console.print(f"[green]Exported {len(data):,} bytes → {path}[/green]")
+
+
+@app.command("import")
+def import_cmd(path: str = typer.Argument(..., help="Export zip to import.")) -> None:
+    """Import memories from a zip (skips ids that already exist)."""
+    from .backup import import_bytes
+
+    p = Path(path)
+    if not p.exists():
+        console.print(f"[red]File not found: {p}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        res = import_bytes(Config.load(), p.read_bytes())
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]Imported {res['count']}[/green] · "
+        f"skipped {len(res['skipped'])} · errors {len(res['errors'])}"
+    )
+    if res["errors"]:
+        _print_json(res["errors"][:20])
+
+
 # ── output helpers ──────────────────────────────────────────────────────
 def _print_json(obj) -> None:
     console.print_json(data=obj, default=str)

@@ -1577,6 +1577,48 @@ def derive(body: Dict[str, Any]) -> Dict[str, Any]:
     return _ok(endpoint=derive_endpoint(account_id, endpoint))
 
 
+# ── Export / import (backup) ──────────────────────────────────────────────
+@app.get("/api/export", tags=["meta"], summary="Export all memories (zip backup)")
+def export_all() -> Response:
+    """Download a zip backup: index.json + manifest.json + memories/<id>.md."""
+    from .. import backup
+
+    try:
+        data = backup.export_bytes(Config.load())
+    except ConfigError as exc:
+        return JSONResponse(status_code=400, content=_err(f"Not configured: {exc}"))
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(status_code=500, content=_err(f"{_type(exc).__name__}: {exc}"))
+    filename = f"memory-export-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.zip"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/import", tags=["meta"], summary="Import memories from a zip (admin)")
+async def import_all(request: Request) -> Dict[str, Any]:
+    """Restore memories from an export zip (send the raw zip bytes as the body)."""
+    from .. import backup
+
+    data = await request.body()
+    if not data:
+        return _err("empty body — send the zip bytes")
+    try:
+        res = backup.import_bytes(Config.load(), data)
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    if res["count"]:
+        _record_audit(
+            request, action="memory.import", resource_type="memory", details={"count": res["count"]}
+        )
+        _fire_webhook("memory.imported", {"count": res["count"]})
+    return _ok(**res)
+
+
 # ── SPA root ──────────────────────────────────────────────────────────────
 # Assets whose change should invalidate the browser cache of index.html's
 # <link>/<script> URLs. The version is computed from their size+mtime so UI
