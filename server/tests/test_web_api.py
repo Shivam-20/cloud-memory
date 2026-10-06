@@ -741,6 +741,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     html = client.get("/").text
     assert 'id="mem-status-filter"' in html
     assert 'id="mem-mode"' in html
+    assert 'id="mem-dupes-btn"' in html
+    assert 'id="dupes-modal"' in html
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html

@@ -251,6 +251,7 @@
         </div>
         <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
         <button type="button" class="btn btn--ghost" id="mem-tags-btn">Tags</button>
+        <button type="button" class="btn btn--ghost" id="mem-dupes-btn" title="Find near-duplicate memories (needs embeddings)">Dupes</button>
         <button type="button" class="btn btn--accent" id="mem-store-btn">Store</button>
       </header>
 
@@ -888,6 +889,23 @@
       <p id="tags-status" class="mem-status muted" aria-live="polite"></p>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-tags>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Duplicates / merge -->
+  <div class="modal hidden" id="dupes-modal" role="dialog" aria-modal="true" aria-labelledby="dupes-modal-title">
+    <div class="modal-backdrop" data-close-dupes></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="dupes-modal-title">Duplicate memories</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-dupes>✕</button>
+      </div>
+      <p class="muted small">Near-duplicates by embedding similarity. Merging unions tags + links into the first memory and archives the rest.</p>
+      <div id="dupes-list" class="tags-manage-list"><p class="muted small">Scanning…</p></div>
+      <p id="dupes-status" class="mem-status muted" aria-live="polite"></p>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-dupes>Close</button>
       </div>
     </div>
   </div>

@@ -3402,6 +3402,76 @@ async function onDeleteTag(tag) {
   loadMemories();
 }
 
+// ── Duplicates / merge ───────────────────────────────────────────────────
+async function openDuplicatesModal() {
+  $("#dupes-modal")?.classList.remove("hidden");
+  const list = $("#dupes-list");
+  const status = $("#dupes-status");
+  if (list) list.innerHTML = '<p class="muted small">Scanning…</p>';
+  if (status) status.textContent = "";
+  const { ok, data, error } = await api("/api/memories/duplicates");
+  if (!ok) {
+    if (list) list.innerHTML = `<p class="muted small">${error || "Scan failed"}</p>`;
+    return;
+  }
+  const groups = data.groups || [];
+  if (!list) return;
+  if (!groups.length) {
+    list.innerHTML =
+      '<p class="muted small">No duplicates found. Semantic search must be configured and memories embedded (Configure → Semantic search, then backfill).</p>';
+    return;
+  }
+  list.innerHTML = groups
+    .map((g, i) => {
+      const keep = g.ids[0];
+      const rest = g.ids.slice(1);
+      const rows = g.ids
+        .map(
+          (id, j) =>
+            `<li>${g.titles[j] || "(untitled)"} <span class="muted small">${id}</span>${j === 0 ? ' <span class="muted small">(keep)</span>' : ""}</li>`
+        )
+        .join("");
+      return `<div class="dupe-group" style="margin-bottom:12px;">
+        <div class="muted small">Group ${i + 1} · ${g.ids.length} memories</div>
+        <ul style="margin:6px 0;">${rows}</ul>
+        <button type="button" class="btn btn--sm" data-keep="${keep}" data-merge="${rest.join(",")}">Merge ${rest.length} into first</button>
+      </div>`;
+    })
+    .join("");
+  list.querySelectorAll("[data-keep]").forEach((btn) =>
+    btn.addEventListener("click", () => onMergeDuplicates(btn))
+  );
+}
+
+async function onMergeDuplicates(btn) {
+  const keep = btn.dataset.keep;
+  const merge = (btn.dataset.merge || "").split(",").filter(Boolean);
+  if (!keep || !merge.length) return;
+  if (!confirm(`Archive ${merge.length} duplicate(s) and merge their tags/links into ${keep}?`)) return;
+  btn.disabled = true;
+  const { ok, data, error } = await api("/api/memories/merge", {
+    method: "POST",
+    body: { keep_id: keep, merge_ids: merge },
+  });
+  if (!ok) {
+    showToast(error || "Merge failed", "err");
+    btn.disabled = false;
+    return;
+  }
+  showToast(`Merged ${data.count} into ${keep}`, "ok");
+  btn.closest(".dupe-group")?.remove();
+  setDupesStatus(`Merged ${data.count} into ${keep}.`, "status-ok");
+  loadMemories();
+  loadDashboard();
+}
+
+function setDupesStatus(text, cls = "muted") {
+  const el = $("#dupes-status");
+  if (!el) return;
+  el.className = `mem-status ${cls}`;
+  el.textContent = text || "";
+}
+
 // ── Bulk edit ────────────────────────────────────────────────────────────
 function openBulkEditModal() {
   const n = selectedMemIds.size;
@@ -3844,6 +3914,10 @@ async function boot() {
   if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
   if ($("#mem-bulk-edit")) $("#mem-bulk-edit").addEventListener("click", openBulkEditModal);
   if ($("#mem-tags-btn")) $("#mem-tags-btn").addEventListener("click", openTagsModal);
+  if ($("#mem-dupes-btn")) $("#mem-dupes-btn").addEventListener("click", openDuplicatesModal);
+  $$("[data-close-dupes]").forEach((el) =>
+    el.addEventListener("click", () => $("#dupes-modal")?.classList.add("hidden"))
+  );
   if ($("#bulk-edit-apply")) $("#bulk-edit-apply").addEventListener("click", onApplyBulkEdit);
   $$("[data-close-tags]").forEach((el) =>
     el.addEventListener("click", () => $("#tags-modal")?.classList.add("hidden"))
