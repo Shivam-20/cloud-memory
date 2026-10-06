@@ -1,5 +1,9 @@
 # Archive / Unarchive / Delete — Feature Plan
 
+**Status: shipped.** Archive/unarchive are Mongo-only `$set`s on
+`archived_at`; R2 is never rewritten. CLI: `memory archive|unarchive|purge`.
+API: `POST /api/memories/{id}/archive`, `/unarchive`, bulk + purge.
+
 ## Goal
 
 Give every memory one of three lifecycle states:

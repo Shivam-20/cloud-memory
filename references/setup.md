@@ -15,8 +15,10 @@ this once per machine.
 5. Note the database name you'll use (e.g. `llm_memory`). It doesn't need to
    exist yet — the first write creates it.
 
-> **v2 note:** Atlas Vector Search (`$vectorSearch`) requires M10+ for
-> production, but works on M0 for evaluation. v1 doesn't use it.
+> Semantic search (planned) uses Cloudflare Workers AI embeddings in the
+> existing `embedding` field — M0 Atlas is enough. Atlas Vector Search is a
+> later scaling option (~50k+ memories), not a v1 requirement. See
+> [`semantic-search-plan.md`](semantic-search-plan.md).
 
 ## 2. Cloudflare R2 (the content store)
 

@@ -1,5 +1,15 @@
 # Token Memory Scoping + Token-based UI Login — Feature Plan
 
+**Status: shipped.** The sections below are the original plan. As-built
+corrections (these win over the draft defaults):
+
+- `memory_access` defaults to **`own`**
+  (`DEFAULT_MEMORY_ACCESS` in `server/memory_mcp/web/api_tokens.py`).
+- Pre-ownership memories keep **`owner = null`**. Visible to admin and `all`
+  tokens; invisible to own-only tokens. Existing docs were left unstamped.
+- Token-based UI login (Bearer in `localStorage`) and the Tokens-tab
+  `memory_access` selector are in production.
+
 ## Goal
 
 When generating an API token, let the admin choose how much memory that token
@@ -14,7 +24,7 @@ Three capabilities:
    the UI shows only what that token is allowed to see. Admin (cookie session)
    always sees everything and controls token scopes.
 
-## Current state (baseline)
+## Baseline (pre-implementation)
 
 - Tokens: `api_tokens.py` / SQLite `tokens.db`. Scopes are
   `memory:read`, `memory:write`, `memory:delete`, `admin`.
@@ -36,23 +46,25 @@ Ownership rules:
 
 - Token-created memories: `owner = token_id`.
 - Admin-created memories: `owner = "admin"` (or the actor `name`).
-- Existing memories (migration): default `owner = "admin"` — visible to all
-  tokens with "all" access, invisible to "own-only" tokens unless re-assigned.
+- Existing memories: **as shipped they keep `owner = null`** (no backfill to
+  `"admin"`). Visible to admin/`all` tokens; invisible to own-only tokens
+  unless re-assigned.
 
 ## Part B — Token visibility scope
 
 Add a single new field on the token: `memory_access: "all" | "own"`.
 
 - `"all"` — token can read/write/delete every memory (subject to existing
-  read/write/delete scopes). This is the default and preserves current behavior.
+  read/write/delete scopes).
 - `"own"` — token is restricted to memories where `owner == token_id`.
+  **Shipped default.** The draft below said `"all"`; code uses `"own"`.
 
 This is orthogonal to the existing scopes (read/write/delete). A token can be
 `own + read_write`, `all + full_memory`, etc.
 
 Storage/migration:
 
-- Add `memory_access` column to `api_tokens` with default `"all"` (SQLite
+- Add `memory_access` column to `api_tokens` with default `"own"` (SQLite
   `ALTER TABLE ... ADD COLUMN` guarded by a schema check, or a fresh default in
   `CREATE TABLE` plus a lightweight migration).
 - `TokenRecord` and `to_public_dict()` expose `memory_access`.
@@ -99,7 +111,7 @@ Allow a bearer token to authenticate the web UI (not just admin cookie):
 
 ## API / UI changes summary
 
-- `POST /api/tokens` body: add `memory_access: "all" | "own"` (default `"all"`).
+- `POST /api/tokens` body: add `memory_access: "all" | "own"` (default `"own"`).
 - `PATCH /api/tokens/{id}`: allow updating `memory_access`.
 - `GET /api/tokens`: include `memory_access` in each token's public dict.
 - Token creation UI: add the all/own selector.

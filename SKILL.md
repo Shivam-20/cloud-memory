@@ -148,7 +148,7 @@ Via MCP (inside an agent), the same operations are tool calls:
 - **One memory = one `.md` file.** Every memory is portable and downloadable.
 - **R2 bucket is private** by default; downloads use presigned URLs (default
   TTL 1h). Set `R2_PUBLIC_BASE` only if you want shareable public links.
-- **`embedding` field is reserved** for v2 vector search — always null in v1.
+- **`embedding` field is reserved** for Phase 2 semantic search (Cloudflare Workers AI, 768-dim) — always null until that ships.
 - **Scope default is `global`.** Use `project`/`agent`/`user` to constrain.
 - **Project auto-detected from cwd** if not specified; override with `--project`.
 - Never log or echo raw secrets; `config show` masks them.
@@ -174,13 +174,18 @@ skills dir; `restore.sh` also registers the MCP server.
 - `references/r2.md` — bucket, API token, endpoint, presigned/public URLs
 - `references/tools.md` — full MCP tool catalog with all args + examples
 - `references/cli.md` — CLI command reference
-- `references/schema.md` — v1 schema, indexes, and the v2 vector roadmap
+- `references/schema.md` — v1 schema, indexes, and the reserved embedding field
+- `references/roadmap.md` — phased feature roadmap (canonical)
+- `references/semantic-search-plan.md` — locked semantic-search design
 - `references/mcp-registration.md` — register the server in each LLM tool
 - `references/security.md` — config.toml perms, secrets, bucket ACL, scope rules
 - `references/deploy-oci.md` — deploy hosted web UI to OCI (`./scripts/deploy-oci.sh`)
 
 ## Roadmap
 
-- **v2:** add embeddings (hosted API) on store + Atlas `$vectorSearch`; upgrade
-  `memory_search` to hybrid (vector + text + filters). The `embedding` field is
-  already reserved, so no migration is required.
+Phased build order: [`references/roadmap.md`](references/roadmap.md).
+
+- **Semantic search (Phase 2, locked, not built):** Cloudflare Workers AI
+  `@cf/baai/bge-base-en-v1.5`, **768-dim**, stored in the existing `embedding`
+  field; in-app cosine hybrid with `$text`. M0 Atlas stays the search index.
+  Plan: [`references/semantic-search-plan.md`](references/semantic-search-plan.md).

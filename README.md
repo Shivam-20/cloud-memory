@@ -36,7 +36,7 @@ Agent context is ephemeral. Decisions made in Claude disappear when you open Cod
 - **One-time setup** — `memory setup` wizard tests Atlas + R2 and writes a secure config
 - **Private by default** — R2 bucket stays private; downloads use presigned URLs
 - **Installer** — `./restore.sh` installs skill files and registers MCP across detected tools
-- **v2-ready** — `embedding` field reserved for hybrid vector + text search (no migration)
+- **v2-ready** — `embedding` field reserved for 768-dim Workers AI vectors + in-app cosine hybrid with `$text` (same schema; Vectorize/Atlas only at large scale)
 
 ---
 
@@ -243,7 +243,7 @@ created_at: 2026-08-04T12:00:00Z
 Decided on JWT (RS256). Access 15m, refresh 30d. ...
 ```
 
-**Mongo index doc** (searchable): `content`, `title`, `type`, `tags`, `scope`, `project`, `agent`, `r2_key`, timestamps, reserved `embedding` for v2.
+**Mongo index doc** (searchable): `content`, `title`, `type`, `tags`, `scope`, `project`, `agent`, `owner`, `r2_key`, timestamps, index-only `archived_at`, reserved `embedding` (768-dim, Phase 2).
 
 Schema details: [`references/schema.md`](references/schema.md)
 
@@ -329,7 +329,9 @@ More: [`references/security.md`](references/security.md)
 | [`references/r2.md`](references/r2.md) | Bucket, tokens, endpoints, presigned URLs |
 | [`references/tools.md`](references/tools.md) | Full MCP tool catalog |
 | [`references/cli.md`](references/cli.md) | CLI reference |
-| [`references/schema.md`](references/schema.md) | v1 schema + v2 vector roadmap |
+| [`references/schema.md`](references/schema.md) | v1 schema + Phase 2 embedding field |
+| [`references/roadmap.md`](references/roadmap.md) | Phased feature roadmap (canonical) |
+| [`references/semantic-search-plan.md`](references/semantic-search-plan.md) | Locked semantic-search design |
 | [`references/mcp-registration.md`](references/mcp-registration.md) | Per-tool MCP wiring |
 | [`references/security.md`](references/security.md) | Secrets, ACLs, scope rules |
 | [`references/deploy-oci.md`](references/deploy-oci.md) | OCI production deploy (agents + git flow) |
@@ -339,10 +341,12 @@ More: [`references/security.md`](references/security.md)
 
 ## Roadmap
 
+Canonical order and locked decisions: [`references/roadmap.md`](references/roadmap.md).
+
 | Version | Status | Scope |
 |---|---|---|
-| **v1** (current) | ✅ | R2 content + Mongo full-text/tag/scope search; CLI + MCP; setup wizard; multi-tool install |
-| **v2** (planned) | 🔲 | Embeddings on store; Atlas `$vectorSearch`; hybrid search. `embedding` already reserved — no schema migration |
+| **v1** (current) | ✅ | R2 content + Mongo full-text/tag/scope search; CLI + MCP; setup wizard; multi-tool install; archive lifecycle; token `own`/`all` scoping |
+| **Phase 2 semantic search** | 🔲 | Cloudflare Workers AI `@cf/baai/bge-base-en-v1.5` (**768-dim**) in the existing `embedding` field; in-app cosine hybrid with `$text`. M0 Atlas stays the search index. |
 
 ---
 

@@ -102,7 +102,7 @@ Or use the installer: `./../restore.sh --global-only`.
 
 - Every memory = one `.md` (portable, downloadable).
 - R2 bucket is **private**; downloads use presigned URLs (default 1h).
-- `embedding` field reserved for v2 vector search (always null in v1).
+- `embedding` field reserved for Phase 2 semantic search (CF Workers AI, 768-dim; always null until then).
 - Never echo raw secrets — `memory config show` masks them.
 
 See [`../references/security.md`](../references/security.md).

@@ -17,10 +17,12 @@ Collection: `memories` (configurable via `MEMORY_COLLECTION`) in database
   "project": str | None,
   "agent": str | None,      # which tool wrote it
   "source": str | None,     # url / file / conversation ref
+  "owner": str | None,      # token id that created it; null on pre-ownership docs
   "metadata": dict,         # freeform extras
   "r2_etag": str | None,    # R2 object ETag (change detection)
   "bytes": int | None,      # .md object size
-  "embedding": list | None, # RESERVED for v2 (always None in v1)
+  "archived_at": datetime | None,  # index-only; null = active. Never written to R2
+  "embedding": list | None, # RESERVED: 768-dim Workers AI vector (always None until Phase 2)
   "created_at": datetime,
   "updated_at": datetime,
   "expires_at": datetime | None,
@@ -55,6 +57,7 @@ scope: project
 project: myapp
 agent: claude
 source: https://...
+owner: tok_…
 created_at: 2026-08-04T12:00:00+00:00
 updated_at: 2026-08-04T12:05:00+00:00
 expires_at: null
@@ -73,30 +76,27 @@ YAML — flat scalars + string lists only; no PyYAML dependency).
   `code`, `conversation`.
 - **scope**: `global`, `project`, `agent`, `user`.
 
-Invalid values normalise to `note` / `global` respectively.
+Invalid values raise `StoreError`.
 
-## v2 roadmap (designed-in, not yet built)
+`archived_at` is **index-only**: it lives on the Mongo doc and is omitted from
+`FRONTMATTER_KEYS`, so archive/unarchive never rewrite the R2 `.md`.
 
-The schema is forward-compatible with vector search; no migration needed.
+## Phase 2 embeddings (locked, not yet built)
 
-1. **Embeddings on store.** Add a hosted embedding call (OpenAI
-   `text-embedding-3-small`, Voyage, or Cohere) in `store.py`/`update.py`.
-   Populate the reserved `embedding` field (e.g. 1536-dim float vector).
-2. **Atlas Vector Search index.** Create a `vectorSearch` index on `embedding`:
-   ```jsonc
-   {
-     "fields": [{
-       "type": "vector",
-       "path": "embedding",
-       "numDimensions": 1536,
-       "similarity": "cosine"
-     }]
-   }
-   ```
-3. **Hybrid `memory_search`.** Run `$vectorSearch` for semantic recall and
-   `$text` for keyword recall, then merge/rerank. Filters (`tags`/`scope`/…)
-   apply to both pipelines.
-4. **Optional:** backfill embeddings for v1 memories via a one-shot script.
+The `embedding` field is already `None` on v1 docs, so filling it later needs
+no schema migration. Locked design (see
+[`semantic-search-plan.md`](semantic-search-plan.md) and
+[`roadmap.md`](roadmap.md)):
 
-The `embedding` field is already `None` in v1 docs, so adding the index later
-is non-breaking.
+1. **Embeddings on store/update.** Cloudflare Workers AI
+   `@cf/baai/bge-base-en-v1.5` (**768-dim**). Best-effort: a provider error
+   leaves `embedding=None` and the write still succeeds.
+2. **Vector store.** The existing Mongo `embedding` field. In-app cosine
+   ranking on M0 Atlas at current scale.
+3. **Hybrid `memory_search`.** Embed the query, merge with `$text` (weighted /
+   RRF). Regex stays last-resort. Filters (`tags`/`scope`/…) apply to both.
+4. **Backfill.** `memory embed-backfill` for docs stored before embeddings
+   were enabled.
+
+Scaling path at ~50k+ memories: Cloudflare Vectorize or Atlas Vector Search.
+Do not mix embedding models in one index.

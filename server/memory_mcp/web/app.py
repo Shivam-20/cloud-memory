@@ -264,7 +264,7 @@ class CreateTokenBody(BaseModel):
     expires_in_days: Optional[int] = None
     expires_at: Optional[int] = None
     allowed_ips: Optional[List[str]] = None
-    memory_access: Optional[str] = None  # "all" (default) | "own"
+    memory_access: Optional[str] = None  # "own" (default) | "all"
 
 
 class UpdateTokenBody(BaseModel):

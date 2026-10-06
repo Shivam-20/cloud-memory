@@ -56,7 +56,7 @@ global rules dir. Use `./../restore.sh --global-only` to automate.
 
 - Every memory = one `.md` (portable, downloadable).
 - R2 bucket **private**; downloads use presigned URLs (default 1h).
-- `embedding` reserved for v2 vector search.
+- `embedding` reserved for Phase 2 semantic search (CF Workers AI, 768-dim).
 - Never echo raw secrets — `memory config show` masks them.
 
 See `../references/security.md`.

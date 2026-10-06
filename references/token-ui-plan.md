@@ -1,10 +1,15 @@
 # Token page UI improvement plan
 
+**Status: shipped** in production `index.html` / `app.js` (presets, live
+preview, rotate/edit, pagination, secret MCP + curl snippets). The sections
+below are the original plan. Token expiry *reminders* (webhook/email) remain
+Phase 0 work in [`roadmap.md`](roadmap.md).
+
 Redesign the admin **Tokens** tab (`#tab-tokens`) for clarity, full lifecycle
 management, and better status signalling. Backend support already exists — this
 is a front-end job.
 
-## Current state
+## Baseline (pre-implementation)
 
 - Header + **Create token** form (Name, Preset, Expires, Memory access, Allowed
   IPs) + **Issued tokens** list + a static "LLM usage" curl example.
