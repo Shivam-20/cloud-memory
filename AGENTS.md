@@ -28,3 +28,21 @@
 
 - Two session kinds: **admin** (password cookie) and **token** (Bearer kept in `localStorage`, "Sign in with an API token instead"). The server prefers Bearer over the cookie, so password login clears any stored token.
 - Admin-cookie-only routes: `/api/config`, `/api/tokens`, `/api/audit`, `/api/test`, `/api/derive-endpoint`. The Configure/Tokens/Audit tabs are hidden and blocked for token sessions.
+
+## Roadmap & plans (locked decisions)
+
+Build order and locked design decisions live in
+[`references/roadmap.md`](references/roadmap.md). Highlights:
+
+- **Phases:** 0 hardening/quick wins → 1 observability & data safety → 2 semantic
+  search → 3 lifecycle & quality → 4 identity & collaboration → 5 integrations.
+- **Semantic search (locked):** Cloudflare Workers AI `@cf/baai/bge-base-en-v1.5`,
+  **768-dim**, in-app cosine in the existing `embedding` field, hybrid with
+  `$text`, no Atlas M10+ upgrade. Prereq: a Cloudflare API token with
+  **Workers AI:Read**. Plan: `references/semantic-search-plan.md`.
+- Detailed plans: `references/archive-unarchive-plan.md`,
+  `references/token-memory-scoping-plan.md`, `references/token-ui-plan.md`,
+  `references/semantic-search-plan.md`, `references/roadmap.md`.
+- When shipping static assets, **bump the `?v=` cache-buster** in `index.html`
+  (until auto cache-busting lands) or clients keep the old JS.
+
