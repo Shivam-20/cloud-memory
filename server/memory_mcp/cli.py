@@ -487,6 +487,65 @@ def stats() -> None:
     _print_json(_run(_store().stats))
 
 
+# ── token expiry reminders ──────────────────────────────────────────────
+@app.command("token-expiry")
+def token_expiry_cmd(
+    days: int = typer.Option(7, "--days", help="Window in days."),
+    notify: bool = typer.Option(
+        False, "--notify", help="POST the list to MEMORY_WEBHOOK_URL."
+    ),
+) -> None:
+    """List API tokens expiring within N days (optionally notify a webhook)."""
+    import os
+    from datetime import datetime, timezone
+
+    from .web.api_tokens import TokenStore
+
+    rows = TokenStore().expiring(days=days)
+    if not rows:
+        console.print(f"[green]No tokens expiring in the next {days} days.[/green]")
+        return
+
+    def _exp(ts: Optional[int]) -> str:
+        return (
+            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            if ts
+            else "never"
+        )
+
+    t = Table(show_lines=False, header_style="bold cyan")
+    t.add_column("name")
+    t.add_column("expires")
+    t.add_column("scopes")
+    for r in rows:
+        t.add_row(r.name, _exp(r.expires_at), " ".join(r.scopes))
+    console.print(t)
+
+    if notify:
+        url = (os.environ.get("MEMORY_WEBHOOK_URL") or "").strip()
+        if not url:
+            console.print("[yellow]MEMORY_WEBHOOK_URL not set — skipping notify.[/yellow]")
+            return
+        import json as _json
+        import urllib.request
+
+        payload = _json.dumps(
+            {
+                "event": "token.expiring",
+                "days": days,
+                "tokens": [r.to_public_dict() for r in rows],
+            }
+        ).encode()
+        req = urllib.request.Request(
+            url, data=payload, headers={"Content-Type": "application/json"}
+        )
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            console.print("[green]Webhook sent.[/green]")
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Webhook failed: {exc}[/red]")
+
+
 # ── output helpers ──────────────────────────────────────────────────────
 def _print_json(obj) -> None:
     console.print_json(data=obj, default=str)

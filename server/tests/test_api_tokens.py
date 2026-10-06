@@ -350,3 +350,27 @@ def test_create_token_defaults_to_own(authed_client) -> None:
     )
     assert r2.json()["token"]["memory_access"] == "all"
 
+
+def test_token_expiring(store) -> None:
+    now = int(time.time())
+    store.create(name="soon", scopes=["memory:read"], expires_at=now + 3 * 86400)
+    store.create(name="later", scopes=["memory:read"], expires_at=now + 60 * 86400)
+    store.create(name="never", scopes=["memory:read"])
+    store.create(name="past", scopes=["memory:read"], expires_at=now - 86400)
+
+    names = [r.name for r in store.expiring(days=7)]
+    assert names == ["soon"]
+    assert [r.name for r in store.expiring(days=7, include_expired=True)] == ["past", "soon"]
+
+
+def test_tokens_expiring_api(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens", json={"name": "expiring-soon", "preset": "read", "expires_in_days": 3}
+    )
+    assert r.json()["ok"] is True
+    ex = authed_client.get("/api/tokens/expiring?days=7").json()
+    assert ex["ok"] is True
+    assert any(t["name"] == "expiring-soon" for t in ex["tokens"])
+    # A 1-day window should exclude it.
+    assert authed_client.get("/api/tokens/expiring?days=1").json()["tokens"] == []
+

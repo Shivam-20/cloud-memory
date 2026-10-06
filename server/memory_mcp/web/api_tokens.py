@@ -379,6 +379,23 @@ class TokenStore:
             ).fetchall()
         return [self._row_to_record(r) for r in rows]
 
+    def expiring(
+        self, *, days: int = 7, include_expired: bool = False
+    ) -> List[TokenRecord]:
+        """Active tokens expiring within ``days`` (soonest first) — for reminders."""
+        now = _now()
+        cutoff = now + max(0, int(days)) * 86400
+        out: List[TokenRecord] = []
+        for rec in self.list():
+            if rec.revoked_at or rec.expires_at is None:
+                continue
+            if rec.expires_at > cutoff:
+                continue
+            if not include_expired and rec.expires_at < now:
+                continue
+            out.append(rec)
+        return sorted(out, key=lambda r: r.expires_at or 0)
+
     def get(self, token_id: str) -> Optional[TokenRecord]:
         with closing(self._connect()) as conn:
             row = conn.execute(

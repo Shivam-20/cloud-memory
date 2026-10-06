@@ -561,6 +561,15 @@ def list_tokens() -> Dict[str, Any]:
     )
 
 
+@app.get("/api/tokens/expiring", tags=["tokens"], summary="Tokens expiring soon")
+def tokens_expiring(
+    days: int = Query(7, ge=1, le=365, description="Window in days (1–365)"),
+) -> Dict[str, Any]:
+    """Active tokens expiring within N days — for renewal reminders/banner."""
+    rows = [t.to_public_dict() for t in TokenStore().expiring(days=days)]
+    return _ok(tokens=rows, days=days)
+
+
 @app.post("/api/tokens")
 def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
     """Create a token. Plaintext secret is returned once."""
