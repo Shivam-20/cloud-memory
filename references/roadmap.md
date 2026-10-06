@@ -63,12 +63,15 @@ Details: `references/semantic-search-plan.md`.
 
 Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent.
 
-## Phase 4 — Identity & collaboration  *(large)*
+## Phase 4 — Identity & collaboration  *(in progress)*
 
-- **Multi-user accounts + roles** (viewer/editor/admin); enforce the `user` scope
-  and per-user ownership.
-- **SSO / OIDC** for the admin UI (replaces the shared password).
-- **Scoped tokens beyond own/all** — restrict a token to a project/tag/scope set.
+- ✅ **Multi-user accounts + roles** — SQLite `users.db` (PBKDF2); roles
+  `viewer`/`editor`/`admin` → scopes; cookie sessions resolve to a role;
+  `GET/POST /api/users`, `PATCH/DELETE /api/users/{username}` (admin); Users
+  panel on the Tokens tab. Env admin stays the bootstrap root. *(Per-user memory
+  ownership is a follow-up — roles gate actions, not visibility, for now.)*
+- ⬜ **SSO / OIDC** for the admin UI (replaces the shared password).
+- ⬜ **Scoped tokens beyond own/all** — restrict a token to a project/tag/scope set.
 
 Touches auth, tokens, UI; treat as a project.
 
