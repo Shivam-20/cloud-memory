@@ -91,3 +91,68 @@ def test_duplicates_empty_without_embeddings(store):
     s, _ = store
     s.store(content="one")
     assert s.duplicates() == []
+
+
+def test_cf_error_detail_parses_cloudflare_errors():
+    from memory_mcp.embeddings import _cf_detail
+
+    body = b'{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}'
+    detail = _cf_detail(body)
+    assert "Authentication error" in detail and "(code 10000)" in detail
+    assert _cf_detail(b"not json") == ""
+
+
+def test_diagnose_disabled_and_missing_token():
+    from memory_mcp.config import Config
+    from memory_mcp.embeddings import diagnose
+
+    assert diagnose(Config())["ok"] is True
+    miss = diagnose(Config(embedding_provider="cloudflare", r2_account_id="acct"))
+    assert miss["ok"] is False and "token" in miss["message"].lower()
+
+
+def test_diagnose_401_invalid_token(monkeypatch):
+    from memory_mcp import embeddings
+    from memory_mcp.config import Config
+
+    cfg = Config(embedding_provider="cloudflare", r2_account_id="acct", cf_api_token="bad")
+
+    def fake_request(url, token, *, payload=None):
+        raise embeddings.EmbeddingError("HTTP 401 Unauthorized — Invalid API Token")
+
+    monkeypatch.setattr(embeddings, "_request", fake_request)
+    res = embeddings.diagnose(cfg)
+    assert res["ok"] is False and "invalid" in res["message"].lower()
+
+
+def test_diagnose_401_valid_token_points_at_permissions(monkeypatch):
+    from memory_mcp import embeddings
+    from memory_mcp.config import Config
+
+    cfg = Config(embedding_provider="cloudflare", r2_account_id="acct", cf_api_token="good")
+
+    def fake_request(url, token, *, payload=None):
+        if "tokens/verify" in url:
+            return {"success": True}
+        raise embeddings.EmbeddingError("HTTP 403 Forbidden — not authorized")
+
+    monkeypatch.setattr(embeddings, "_request", fake_request)
+    res = embeddings.diagnose(cfg)
+    assert res["ok"] is False and "workers ai" in res["message"].lower()
+
+
+def test_diagnose_success(monkeypatch):
+    from memory_mcp import embeddings
+    from memory_mcp.config import Config
+
+    cfg = Config(
+        embedding_provider="cloudflare", r2_account_id="acct",
+        cf_api_token="ok", embedding_dims=3,
+    )
+
+    def fake_request(url, token, *, payload=None):
+        return {"success": True, "result": {"data": [[0.1, 0.2, 0.3]]}}
+
+    monkeypatch.setattr(embeddings, "_request", fake_request)
+    res = embeddings.diagnose(cfg)
+    assert res["ok"] is True and "3-dim" in res["message"]

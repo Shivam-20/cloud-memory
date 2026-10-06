@@ -55,7 +55,7 @@ from ..config import (
     creds_path,
     mask_secrets,
 )
-from ..embeddings import CloudflareEmbedder
+from ..embeddings import diagnose as diagnose_embedding
 from ..r2 import R2Client, R2Error
 from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
@@ -974,37 +974,7 @@ def _run_one_test(cfg: Config, target: str) -> Dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             return {"target": "r2", "ok": False, "message": f"✗ R2 error: {exc}"}
     if target == "embedding":
-        provider = (cfg.embedding_provider or "none").strip().lower()
-        if provider == "none":
-            return {
-                "target": "embedding",
-                "ok": True,
-                "message": "Embeddings are disabled (provider = none).",
-            }
-        if not cfg.cf_api_token:
-            return {
-                "target": "embedding",
-                "ok": False,
-                "message": "Cloudflare API token is not set.",
-            }
-        if not cfg.r2_account_id:
-            return {
-                "target": "embedding",
-                "ok": False,
-                "message": "Cloudflare account ID (R2 account) is not set — Workers AI needs it.",
-            }
-        try:
-            vec = CloudflareEmbedder(cfg).embed_one("memory embedding test")
-            return {
-                "target": "embedding",
-                "ok": True,
-                "message": (
-                    f"✓ {cfg.embedding_model} returned a {len(vec)}-dim vector "
-                    f"(configured dims: {cfg.embedding_dims})."
-                ),
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"target": "embedding", "ok": False, "message": f"✗ Embedding error: {exc}"}
+        return {"target": "embedding", **diagnose_embedding(cfg)}
     return {"target": target, "ok": False, "message": f"Unknown test target: {target}"}
 
 
