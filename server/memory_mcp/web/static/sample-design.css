@@ -1435,7 +1435,7 @@
   border-radius: 6px;
   background: var(--panel-2);
 }
-.tokv-row--expired { opacity: 0.65; }
+.tokv-row--expired { opacity: 0.82; }
 .tokv-row-main {
   display: flex;
   flex-direction: column;
@@ -1738,3 +1738,169 @@
 }
 .sklv-status { margin: 0; }
 .sklv-link { text-decoration: none; }
+
+/* ── Token page redesign (see references/token-ui-plan.md) ── */
+.tokv-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; }
+.tokv-stat { color: var(--muted); }
+.tokv-stat strong { color: var(--fg); }
+.tokv-stat--ok strong { color: var(--success); }
+.tokv-stat--warn { color: var(--warning, #9a6700); }
+.tokv-stat--warn strong { color: var(--warning, #9a6700); }
+
+.tokv-help { display: block; margin-top: 2px; }
+
+.tokv-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  gap: 8px;
+}
+.tokv-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tokv-preset:hover { border-color: var(--accent); }
+.tokv-preset--on {
+  position: relative;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+}
+.tokv-preset--on::after {
+  content: "✓";
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.tokv-preset-name { font-size: 12px; font-weight: 600; }
+.tokv-preset-desc { font-size: 10px; color: var(--muted); }
+.tokv-preset-icon { font-size: 12px; line-height: 1; }
+
+.tokv-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.tokv-custom { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; }
+
+.tokv-scope-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.tokv-preview-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.tokv-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px dashed var(--border);
+}
+.tokv-summary-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.tokv-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.tokv-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  margin-left: 4px;
+  border-radius: 999px;
+  vertical-align: 1px;
+}
+.tokv-badge--ok { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+.tokv-badge--idle { color: var(--muted); background: color-mix(in srgb, var(--muted) 14%, transparent); }
+
+.tokv-access-badge {
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 500;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+.tokv-access-badge--all { color: var(--muted); background: var(--panel); border-color: var(--border); }
+
+.tokv-expiry--soon { color: var(--warning, #9a6700); font-weight: 600; }
+.tokv-expiry--past { color: var(--muted); }
+.tokv-row--soon { border-color: color-mix(in srgb, var(--warning, #9a6700) 45%, var(--border)); }
+.tokv-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tokv-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.tokv-modal-card {
+  width: min(560px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tokv-modal-title { margin: 0; font-size: 1.05rem; font-weight: 600; }
+.tokv-snippet {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tokv-snippet-label {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.tokv-snippet-code {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.tokv-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
