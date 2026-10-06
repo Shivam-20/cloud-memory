@@ -546,6 +546,26 @@ def token_expiry_cmd(
             console.print(f"[red]Webhook failed: {exc}[/red]")
 
 
+# ── token usage ─────────────────────────────────────────────────────────
+@app.command("token-usage")
+def token_usage_cmd(days: int = typer.Option(30, "--days", help="Window in days.")) -> None:
+    """Show request counts per token over the last N days."""
+    from .web.api_tokens import TokenStore
+
+    store = TokenStore()
+    totals = store.usage_totals(days=days)
+    if not totals:
+        console.print(f"[yellow]No token usage recorded in the last {days} days.[/yellow]")
+        return
+    names = {t.id: t.name for t in store.list()}
+    t = Table(show_lines=False, header_style="bold cyan")
+    t.add_column("name")
+    t.add_column("requests", justify="right")
+    for tid, n in sorted(totals.items(), key=lambda kv: -kv[1]):
+        t.add_row(names.get(tid, tid), str(n))
+    console.print(t)
+
+
 # ── output helpers ──────────────────────────────────────────────────────
 def _print_json(obj) -> None:
     console.print_json(data=obj, default=str)

@@ -77,6 +77,10 @@ def _now() -> int:
     return int(time.time())
 
 
+def _utc_day(offset_days: int = 0) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + offset_days * 86400))
+
+
 def normalize_scopes(scopes: Sequence[str]) -> List[str]:
     cleaned = sorted({(s or "").strip() for s in scopes if (s or "").strip()})
     bad = [s for s in cleaned if s not in ALL_SCOPES]
@@ -273,6 +277,16 @@ class TokenStore:
             )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS token_usage (
+              token_id TEXT NOT NULL,
+              day TEXT NOT NULL,
+              requests INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (token_id, day)
+            )
+            """
         )
         return conn
 
@@ -528,8 +542,43 @@ class TokenStore:
                     "UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
                     (_now(), client_ip or None, token_id),
                 )
+                conn.execute(
+                    """
+                    INSERT INTO token_usage (token_id, day, requests) VALUES (?, ?, 1)
+                    ON CONFLICT(token_id, day) DO UPDATE SET requests = requests + 1
+                    """,
+                    (token_id, _utc_day()),
+                )
         except sqlite3.Error:
             pass  # best-effort
+
+    def usage_totals(self, *, days: int = 30) -> Dict[str, int]:
+        """Request counts per token over the last N days."""
+        since = _utc_day(-max(1, int(days)))
+        try:
+            with closing(self._connect()) as conn:
+                rows = conn.execute(
+                    "SELECT token_id, SUM(requests) AS n FROM token_usage "
+                    "WHERE day >= ? GROUP BY token_id",
+                    (since,),
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
+        return {r["token_id"]: int(r["n"] or 0) for r in rows}
+
+    def usage_series(self, token_id: str, *, days: int = 30) -> List[Dict[str, Any]]:
+        """Daily request counts for one token (oldest first)."""
+        since = _utc_day(-max(1, int(days)))
+        try:
+            with closing(self._connect()) as conn:
+                rows = conn.execute(
+                    "SELECT day, requests FROM token_usage "
+                    "WHERE token_id = ? AND day >= ? ORDER BY day",
+                    (token_id, since),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [{"day": r["day"], "requests": int(r["requests"])} for r in rows]
 
 
 def client_ip_from_request(request: Any) -> str:

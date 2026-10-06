@@ -960,6 +960,7 @@ let tokFilter = "";
 let tokPage = 1;
 const TOK_PAGE_SIZE = 10;
 let tokCache = [];
+let tokUsage = {};
 
 function currentTokenScopes() {
   const custom = $("#tok-custom-toggle");
@@ -1090,6 +1091,7 @@ function tokenRowEl(t) {
     <div class="tokv-row-meta muted small">
       <span class="${info.cls}">${escapeHtml(info.label)}</span>
       <span>used ${escapeHtml(tokenLastUsed(t))}</span>
+      <span>${(tokUsage[t.id] || 0).toLocaleString()} req/30d</span>
     </div>
     <div class="tok-actions tokv-actions"></div>`;
   tokenActionButtons(t, row.querySelector(".tokv-actions"));
@@ -1170,6 +1172,7 @@ async function loadTokens() {
     return;
   }
   tokCache = data.tokens || [];
+  tokUsage = data.usage || {};
   renderTokenStats(tokCache);
   renderTokenList();
 }

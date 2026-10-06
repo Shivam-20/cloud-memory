@@ -374,3 +374,25 @@ def test_tokens_expiring_api(authed_client) -> None:
     # A 1-day window should exclude it.
     assert authed_client.get("/api/tokens/expiring?days=1").json()["tokens"] == []
 
+
+def test_token_usage_counters(store) -> None:
+    rec, pt = store.create(name="u", scopes=["memory:read"])
+    for _ in range(3):
+        assert store.verify(pt, client_ip="1.2.3.4") is not None
+    assert store.usage_totals(days=30).get(rec.id) == 3
+    series = store.usage_series(rec.id, days=30)
+    assert sum(d["requests"] for d in series) == 3
+
+
+def test_tokens_usage_api(authed_client) -> None:
+    r = authed_client.post("/api/tokens", json={"name": "u", "preset": "read"})
+    tid = r.json()["token"]["id"]
+    pt = r.json()["token"]["token"]
+    for _ in range(2):
+        authed_client.get("/api/memories", headers={"Authorization": f"Bearer {pt}"})
+    data = authed_client.get("/api/tokens/usage?days=30").json()
+    assert data["ok"] is True
+    assert data["totals"].get(tid, 0) >= 2
+    # list_tokens also surfaces usage
+    assert authed_client.get("/api/tokens").json()["usage"].get(tid, 0) >= 2
+

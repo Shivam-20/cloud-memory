@@ -558,7 +558,21 @@ def list_tokens() -> Dict[str, Any]:
         tokens=rows,
         presets=SCOPE_PRESETS,
         agent_presets=AGENT_TOKEN_PRESETS,
+        usage=TokenStore().usage_totals(),
+        usage_days=30,
     )
+
+
+@app.get("/api/tokens/usage", tags=["tokens"], summary="Token request usage")
+def tokens_usage(
+    days: int = Query(30, ge=1, le=365, description="Window in days (1–365)"),
+) -> Dict[str, Any]:
+    """Per-token request counts over the last N days (+ per-token daily series)."""
+    store = TokenStore()
+    totals = store.usage_totals(days=days)
+    series = {tid: store.usage_series(tid, days=days) for tid in totals}
+    return _ok(totals=totals, series=series, days=days)
+
 
 
 @app.get("/api/tokens/expiring", tags=["tokens"], summary="Tokens expiring soon")
