@@ -180,6 +180,7 @@ def required_scope(method: str, path: str) -> Optional[str]:
             or p.endswith("bulk-archive")
             or p.endswith("bulk-unarchive")
             or p.endswith("bulk-edit")
+            or p.endswith("/restore")
         ):
             return "memory:write"
         if m == "PATCH":

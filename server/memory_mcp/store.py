@@ -200,6 +200,7 @@ class MemoryStore:
         )
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
+        self._history = self._db[f"{cfg.memory_collection}_history"]
         self._indexes_ready = False
 
     # ── Indexes ──────────────────────────────────────────────────────
@@ -536,6 +537,9 @@ class MemoryStore:
         }
         md = schema.render_markdown(meta, new_content)
 
+        # Snapshot the previous state so a past version can be restored.
+        self._snapshot(doc)
+
         # Snapshot the previous R2 body so we can restore if Mongo $set fails.
         prev_md: Optional[str] = None
         try:
@@ -794,6 +798,77 @@ class MemoryStore:
             self._coll.update_one({"_id": mid}, {"$set": set_fields})
             updated.append(mid)
         return {"updated": updated, "errors": errors, "count": len(updated)}
+
+    # ── History (versions) ───────────────────────────────────────────
+    def _snapshot(self, doc: Dict[str, Any]) -> None:
+        """Save the current state of a doc to the history collection (best-effort)."""
+        try:
+            mid = str(doc["_id"])
+            last = self._history.find_one(
+                {"memory_id": mid}, sort=[("version", -1)]
+            )
+            version = (int(last["version"]) + 1) if last else 1
+            self._history.insert_one(
+                {
+                    "memory_id": mid,
+                    "version": version,
+                    "title": doc.get("title"),
+                    "type": doc.get("type"),
+                    "tags": list(doc.get("tags") or []),
+                    "scope": doc.get("scope"),
+                    "project": doc.get("project"),
+                    "agent": doc.get("agent"),
+                    "source": doc.get("source"),
+                    "owner": doc.get("owner"),
+                    "content": doc.get("content", ""),
+                    "r2_etag": doc.get("r2_etag"),
+                    "saved_at": _now(),
+                }
+            )
+        except Exception:  # noqa: BLE001 — history must never break a write
+            log.warning("history: snapshot failed for %s", doc.get("_id"))
+
+    def history(self, memory_id: str, *, limit: int = 20) -> List[Dict[str, Any]]:
+        """Past versions of a memory (metadata only), newest first."""
+        cursor = (
+            self._history.find({"memory_id": memory_id}, {"content": 0})
+            .sort("version", -1)
+            .limit(max(1, min(int(limit), 200)))
+        )
+        return [
+            {
+                "version": int(d["version"]),
+                "title": d.get("title"),
+                "type": d.get("type"),
+                "tags": list(d.get("tags") or []),
+                "saved_at": d.get("saved_at"),
+            }
+            for d in cursor
+        ]
+
+    def get_version(self, memory_id: str, version: int) -> Dict[str, Any]:
+        """Full snapshot of a past version (including content)."""
+        d = self._history.find_one(
+            {"memory_id": memory_id, "version": int(version)}
+        )
+        if not d:
+            raise NotFound(f"{memory_id}@v{version}")
+        return {k: v for k, v in d.items() if k != "_id"}
+
+    def restore(self, memory_id: str, version: int) -> Dict[str, Any]:
+        """Restore a past version as the current one (snapshots the current first)."""
+        snap = self.get_version(memory_id, version)
+        return self.update(
+            memory_id,
+            content=snap.get("content"),
+            title=snap.get("title"),
+            type=snap.get("type"),
+            tags=snap.get("tags"),
+            scope=snap.get("scope"),
+            project=snap.get("project"),
+            agent=snap.get("agent"),
+            source=snap.get("source"),
+        )
 
     # ── List / stats ─────────────────────────────────────────────────
     def list(

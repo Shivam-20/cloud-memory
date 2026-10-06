@@ -271,6 +271,10 @@ class TagDeleteBody(BaseModel):
     tag: str = ""
 
 
+class RestoreBody(BaseModel):
+    version: int
+
+
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
@@ -1311,6 +1315,97 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
     action = "memory.archive" if archived else "memory.unarchive"
     _record_audit(request, action=action, resource_type="memory", resource_id=memory_id)
     _fire_webhook("memory.archived" if archived else "memory.unarchived", {"id": memory_id})
+    return _ok(memory=doc)
+
+
+# ── Version history ───────────────────────────────────────────────────────
+def _require_owner(memory_id: str, request: Request) -> Optional[Response]:
+    """Return a 403 response if the caller doesn't own the memory, else None."""
+    store = _store()
+    doc = store.get(memory_id, include_content=False)
+    if not _owns(getattr(request.state, "auth", None), doc):
+        return _forbidden()
+    return None
+
+
+@app.get(
+    "/api/memories/{memory_id}/history",
+    tags=["memories"],
+    summary="Memory version history",
+)
+def memory_history(
+    memory_id: str,
+    request: Request,
+    limit: int = Query(20, ge=1, le=200, description="Max versions"),
+) -> Dict[str, Any]:
+    """Past versions of a memory (metadata only), newest first."""
+    try:
+        denied = _require_owner(memory_id, request)
+        if denied is not None:
+            return denied
+        rows = _store().history(memory_id, limit=limit)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(versions=rows)
+
+
+@app.get(
+    "/api/memories/{memory_id}/history/{version}",
+    tags=["memories"],
+    summary="A past memory version",
+)
+def memory_version(memory_id: str, version: int, request: Request) -> Dict[str, Any]:
+    """Full snapshot of one past version (including content)."""
+    try:
+        denied = _require_owner(memory_id, request)
+        if denied is not None:
+            return denied
+        snap = _store().get_version(memory_id, version)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(version=snap)
+
+
+@app.post(
+    "/api/memories/{memory_id}/restore",
+    tags=["memories"],
+    summary="Restore a past version",
+)
+def memory_restore(memory_id: str, request: Request, body: RestoreBody) -> Dict[str, Any]:
+    """Restore a past version as the current one (the current state is snapshotted)."""
+    try:
+        denied = _require_owner(memory_id, request)
+        if denied is not None:
+            return denied
+        doc = _store().restore(memory_id, body.version)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.restore",
+        resource_type="memory",
+        resource_id=memory_id,
+        details={"version": body.version},
+    )
+    _fire_webhook("memory.restored", {"id": memory_id, "version": body.version})
     return _ok(memory=doc)
 
 

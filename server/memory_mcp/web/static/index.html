@@ -324,6 +324,7 @@
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-history" disabled>History</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-archive" disabled>Archive</button>
@@ -893,6 +894,23 @@
         <button type="button" class="btn btn--accent" id="bulk-edit-apply">Apply</button>
       </div>
       <p id="bulk-edit-status" class="mem-status muted" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <!-- Memory version history -->
+  <div class="modal hidden" id="mem-history-modal" role="dialog" aria-modal="true" aria-labelledby="mem-history-title">
+    <div class="modal-backdrop" data-close-mem-history></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="mem-history-title">Version history</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-mem-history>✕</button>
+      </div>
+      <p class="muted small">Each edit snapshots the previous state. Restore reverts the content (and snapshots the current state first).</p>
+      <div id="mem-history-list" class="tags-manage-list"><p class="muted small">Loading…</p></div>
+      <p id="mem-history-status" class="mem-status muted" aria-live="polite"></p>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-mem-history>Close</button>
+      </div>
     </div>
   </div>
 

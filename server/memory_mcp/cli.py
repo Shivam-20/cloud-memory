@@ -610,6 +610,37 @@ def import_cmd(path: str = typer.Argument(..., help="Export zip to import.")) ->
         _print_json(res["errors"][:20])
 
 
+# ── history / restore ───────────────────────────────────────────────────
+@app.command("history")
+def history_cmd(memory_id: str = typer.Argument(...)) -> None:
+    """List a memory's version history (newest first)."""
+    rows = _run(_store().history, memory_id)
+    if not rows:
+        console.print("[yellow]No history for this memory.[/yellow]")
+        return
+    t = Table(show_lines=False, header_style="bold cyan")
+    t.add_column("version", justify="right")
+    t.add_column("title")
+    t.add_column("saved_at")
+    for r in rows:
+        t.add_row(
+            str(r.get("version")), str(r.get("title") or ""), str(r.get("saved_at") or "")
+        )
+    console.print(t)
+
+
+@app.command("restore")
+def restore_cmd(
+    memory_id: str = typer.Argument(...),
+    version: int = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Restore a past version as the current memory."""
+    if not yes and not typer.confirm(f"Restore {memory_id} to version {version}?"):
+        raise typer.Exit(code=0)
+    _print_json(_run(_store().restore, memory_id, version))
+
+
 # ── output helpers ──────────────────────────────────────────────────────
 def _print_json(obj) -> None:
     console.print_json(data=obj, default=str)

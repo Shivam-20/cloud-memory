@@ -3126,6 +3126,8 @@ function refreshDetailActions() {
     arch.disabled = !has;
     arch.textContent = has && selectedMemoryDoc.archived_at ? "Restore" : "Archive";
   }
+  const hist = $("#mem-history");
+  if (hist) hist.disabled = !has;
 }
 
 async function onToggleArchiveMemory() {
@@ -3334,6 +3336,94 @@ async function onApplyBulkEdit() {
   loadMemories();
 }
 
+// ── Memory version history ───────────────────────────────────────────────
+function setMemHistoryStatus(text, kind = "muted") {
+  const el = $("#mem-history-status");
+  if (el) {
+    el.textContent = text;
+    el.className = `mem-status ${kind}`;
+  }
+}
+
+async function loadMemoryHistory() {
+  const id = selectedMemoryId;
+  const host = $("#mem-history-list");
+  if (!id || !host) return;
+  host.innerHTML = `<p class="muted small">Loading…</p>`;
+  setMemHistoryStatus("");
+  const { ok, data, error } = await api(
+    `/api/memories/${encodeURIComponent(id)}/history?limit=50`
+  );
+  if (!ok) {
+    host.innerHTML = `<p class="status-err small">✗ ${escapeHtml(error || "Failed")}</p>`;
+    return;
+  }
+  const versions = data.versions || [];
+  if (!versions.length) {
+    host.innerHTML = `<p class="muted small">No earlier versions yet.</p>`;
+    return;
+  }
+  host.innerHTML = "";
+  versions.forEach((v) => {
+    const row = document.createElement("div");
+    row.className = "tags-manage-row";
+    row.innerHTML =
+      `<span><strong>v${v.version}</strong> <span class="muted small">${escapeHtml(v.title || "(untitled)")} · ${escapeHtml(fmtTs(v.saved_at))}</span></span>` +
+      `<span class="tags-manage-actions"></span>`;
+    const actions = row.querySelector(".tags-manage-actions");
+    const view = document.createElement("button");
+    view.type = "button";
+    view.className = "btn btn--ghost btn--xs";
+    view.textContent = "View";
+    view.addEventListener("click", () => onViewVersion(v.version));
+    const r = document.createElement("button");
+    r.type = "button";
+    r.className = "btn btn--accent btn--xs";
+    r.textContent = "Restore";
+    r.addEventListener("click", () => onRestoreVersion(v.version));
+    actions.appendChild(view);
+    actions.appendChild(r);
+    host.appendChild(row);
+  });
+}
+
+function openMemoryHistory() {
+  if (!selectedMemoryId) return;
+  $("#mem-history-modal")?.classList.remove("hidden");
+  loadMemoryHistory();
+}
+
+async function onViewVersion(version) {
+  const id = selectedMemoryId;
+  const { ok, data, error } = await api(
+    `/api/memories/${encodeURIComponent(id)}/history/${version}`
+  );
+  if (!ok) {
+    setMemHistoryStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  const snap = data.version || {};
+  setMemHistoryStatus(`v${version}: ${(snap.content || "").slice(0, 140)}`, "muted");
+}
+
+async function onRestoreVersion(version) {
+  const id = selectedMemoryId;
+  if (!confirm(`Restore version ${version}? The current content is snapshotted first.`)) return;
+  setMemHistoryStatus("Restoring…", "muted");
+  const { ok, error } = await api(`/api/memories/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+    body: { version },
+  });
+  if (!ok) {
+    setMemHistoryStatus(`✗ ${error}`, "status-err");
+    return;
+  }
+  showToast(`Restored version ${version}`, "ok");
+  $("#mem-history-modal")?.classList.add("hidden");
+  await selectMemory(id);
+  loadMemories();
+}
+
 // ── Utils ────────────────────────────────────────────────────────────────
 function formatVal(v) {
   if (Array.isArray(v)) return v.join(", ");
@@ -3465,6 +3555,10 @@ async function boot() {
   }
   $("#mem-delete").addEventListener("click", onDeleteMemory);
   if ($("#mem-archive")) $("#mem-archive").addEventListener("click", onToggleArchiveMemory);
+  if ($("#mem-history")) $("#mem-history").addEventListener("click", openMemoryHistory);
+  $$("[data-close-mem-history]").forEach((el) =>
+    el.addEventListener("click", () => $("#mem-history-modal")?.classList.add("hidden"))
+  );
   $("#mem-copy-id").addEventListener("click", onCopyMemId);
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);

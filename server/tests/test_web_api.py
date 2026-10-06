@@ -741,6 +741,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     html = client.get("/").text
     assert 'id="mem-status-filter"' in html
     assert 'id="mem-archive"' in html
+    assert 'id="mem-history"' in html
+    assert 'id="mem-history-modal"' in html
     assert 'id="mem-tags-btn"' in html
     assert 'id="bulk-edit-modal"' in html
     assert 'id="tags-modal"' in html
@@ -754,6 +756,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     js = client.get("/static/app.js").text
     assert '"archive"' in js and '"unarchive"' in js
     assert "onToggleArchiveMemory" in js
+    assert "loadMemoryHistory" in js and "onRestoreVersion" in js
     assert "renderTokenPresets" in js
     assert "onRotateToken" in js and "onSaveEditToken" in js
     assert "loadTagsList" in js and "onApplyBulkEdit" in js
@@ -879,6 +882,22 @@ def test_bulk_edit_api(web_with_store) -> None:
     data = r.json()
     assert data["ok"] is True and data["count"] == 2
     assert "n" in s.get(a["id"], include_content=False)["tags"]
+
+
+def test_history_api(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="one", title="t")
+    client.patch(f"/api/memories/{a['id']}", json={"content": "two"})
+
+    h = client.get(f"/api/memories/{a['id']}/history").json()
+    assert h["ok"] is True and h["versions"]
+    v = h["versions"][0]["version"]
+    ver = client.get(f"/api/memories/{a['id']}/history/{v}").json()
+    assert "one" in ver["version"]["content"]
+
+    r = client.post(f"/api/memories/{a['id']}/restore", json={"version": v})
+    assert r.json()["ok"] is True
+    assert "one" in client.get(f"/api/memories/{a['id']}").json()["memory"]["content"]
 
 
 
