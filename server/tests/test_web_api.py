@@ -846,4 +846,33 @@ def test_own_token_forbidden_on_other_memory(authed_web_with_store) -> None:
     assert client.delete(f"/api/memories/{mid}", headers=h).status_code == 403
 
 
+def test_tags_api(web_with_store) -> None:
+    client, s = web_with_store
+    s.store(content="a", tags=["auth", "backend"])
+    s.store(content="b", tags=["auth"])
+    r = client.get("/api/tags")
+    assert r.json()["ok"] is True
+    assert {t["tag"]: t["count"] for t in r.json()["tags"]}["auth"] == 2
+
+    rr = client.post("/api/tags/rename", json={"from_tag": "auth", "to_tag": "identity"})
+    assert rr.json()["ok"] is True and rr.json()["count"] == 2
+    assert {t["tag"] for t in client.get("/api/tags").json()["tags"]} == {"identity", "backend"}
+
+    rd = client.post("/api/tags/delete", json={"tag": "backend"})
+    assert rd.json()["count"] == 1
+
+
+def test_bulk_edit_api(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="a", tags=["x"])
+    b = s.store(content="b")
+    r = client.post(
+        "/api/memories/bulk-edit",
+        json={"ids": [a["id"], b["id"]], "add_tags": ["n"], "scope": "project"},
+    )
+    data = r.json()
+    assert data["ok"] is True and data["count"] == 2
+    assert "n" in s.get(a["id"], include_content=False)["tags"]
+
+
 

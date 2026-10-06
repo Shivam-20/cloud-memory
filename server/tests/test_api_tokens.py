@@ -313,6 +313,10 @@ def test_required_scope_archive_routes() -> None:
     assert auth_mod.required_scope("POST", "/api/memories/bulk-archive") == "memory:write"
     assert auth_mod.required_scope("POST", "/api/memories/bulk-unarchive") == "memory:write"
     assert auth_mod.required_scope("POST", "/api/memories/purge-archived") == "memory:delete"
+    assert auth_mod.required_scope("POST", "/api/memories/bulk-edit") == "memory:write"
+    assert auth_mod.required_scope("GET", "/api/tags") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/tags/rename") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/tags/delete") == "memory:write"
 
 
 def test_create_token_api_memory_access(authed_client) -> None:

@@ -667,6 +667,134 @@ class MemoryStore:
             removed += 1
         return removed
 
+    # ── Tags ─────────────────────────────────────────────────────────
+    def list_tags(self, *, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Distinct tags with counts across active memories."""
+        self.ensure_indexes()
+        match: Dict[str, Any] = {"archived_at": None}
+        if owner is not None:
+            match["owner"] = owner
+        pipeline = [
+            {"$match": match},
+            {"$unwind": "$tags"},
+            {"$group": {"_id": "$tags", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1, "_id": 1}},
+        ]
+        try:
+            return [
+                {"tag": g["_id"], "count": g["count"]}
+                for g in self._coll.aggregate(pipeline)
+                if g.get("_id")
+            ]
+        except Exception:  # noqa: BLE001 — best-effort aggregation
+            return []
+
+    def rename_tag(self, old: str, new: str, *, owner: Optional[str] = None) -> int:
+        """Rename (merge) a tag across memories; rewrites Mongo + R2 frontmatter."""
+        if not (new or "").strip():
+            raise StoreError("new tag name is required")
+        return self._retag([old], (new or "").strip(), owner=owner)
+
+    def delete_tag(self, tag: str, *, owner: Optional[str] = None) -> int:
+        """Remove a tag from every memory."""
+        return self._retag([tag], None, owner=owner)
+
+    def _retag(
+        self, sources: List[str], dest: Optional[str], *, owner: Optional[str] = None
+    ) -> int:
+        sources = {(s or "").strip() for s in sources if (s or "").strip()}
+        if not sources:
+            raise StoreError("tag is required")
+        dest = (dest or "").strip() or None
+        filt: Dict[str, Any] = {"tags": {"$in": list(sources)}}
+        if owner is not None:
+            filt["owner"] = owner
+        changed = 0
+        for doc in self._coll.find(filt):
+            tags = list(doc.get("tags") or [])
+            new_tags: List[str] = []
+            for t in tags:
+                if t in sources:
+                    if dest and dest not in new_tags:
+                        new_tags.append(dest)
+                elif t not in new_tags:
+                    new_tags.append(t)
+            if new_tags == tags:
+                continue
+            self._rewrite_frontmatter(doc, tags=new_tags)
+            self._coll.update_one(
+                {"_id": doc["_id"]},
+                {"$set": {"tags": new_tags, "updated_at": _now()}},
+            )
+            changed += 1
+        return changed
+
+    def _rewrite_frontmatter(self, doc: Dict[str, Any], **overrides: Any) -> None:
+        """Re-render a doc's R2 .md frontmatter (best-effort; used by tag/bulk edit)."""
+        meta = {
+            "id": str(doc["_id"]),
+            "title": overrides.get("title", doc.get("title")),
+            "type": overrides.get("type", doc.get("type")),
+            "tags": list(overrides.get("tags", doc.get("tags") or [])),
+            "scope": overrides.get("scope", doc.get("scope")),
+            "project": overrides.get("project", doc.get("project")),
+            "agent": overrides.get("agent", doc.get("agent")),
+            "source": overrides.get("source", doc.get("source")),
+            "owner": overrides.get("owner", doc.get("owner")),
+            "created_at": doc.get("created_at"),
+            "updated_at": _now(),
+            "expires_at": overrides.get("expires_at", doc.get("expires_at")),
+        }
+        md = schema.render_markdown(meta, doc.get("content", ""))
+        try:
+            self._r2.put_md(doc["r2_key"], md)
+        except R2Error:
+            log.warning("frontmatter rewrite failed for %s", doc.get("r2_key"))
+
+    # ── Bulk edit ────────────────────────────────────────────────────
+    def bulk_edit(
+        self,
+        memory_ids: List[str],
+        *,
+        add_tags: Optional[List[str]] = None,
+        remove_tags: Optional[List[str]] = None,
+        scope: Optional[str] = None,
+        project: Optional[str] = None,
+        owner: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Add/remove tags and/or set scope/project across many memories."""
+        if scope is not None and not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope!r}")
+        add = [t.strip() for t in (add_tags or []) if (t or "").strip()]
+        remove = {(t or "").strip() for t in (remove_tags or []) if (t or "").strip()}
+        updated: List[str] = []
+        errors: List[Dict[str, str]] = []
+        for mid in memory_ids:
+            try:
+                doc = self._require(mid)
+            except NotFound:
+                errors.append({"id": mid, "error": "not found"})
+                continue
+            if owner is not None and (doc.get("owner") or None) != owner:
+                errors.append({"id": mid, "error": "forbidden"})
+                continue
+            tags = [t for t in (doc.get("tags") or []) if t not in remove]
+            for t in add:
+                if t not in tags:
+                    tags.append(t)
+            set_fields: Dict[str, Any] = {"tags": tags, "updated_at": _now()}
+            overrides: Dict[str, Any] = {"tags": tags}
+            if scope is not None:
+                set_fields["scope"] = scope
+                overrides["scope"] = scope
+            if project is not None:
+                set_fields["project"] = project
+                overrides["project"] = project
+            self._rewrite_frontmatter(doc, **overrides)
+            self._coll.update_one({"_id": mid}, {"$set": set_fields})
+            updated.append(mid)
+        return {"updated": updated, "errors": errors, "count": len(updated)}
+
     # ── List / stats ─────────────────────────────────────────────────
     def list(
         self,

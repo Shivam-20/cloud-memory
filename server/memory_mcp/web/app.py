@@ -254,6 +254,23 @@ class BulkDeleteBody(BaseModel):
     ids: List[str] = []
 
 
+class BulkEditBody(BaseModel):
+    ids: List[str] = []
+    add_tags: Optional[List[str]] = None
+    remove_tags: Optional[List[str]] = None
+    scope: Optional[str] = None
+    project: Optional[str] = None
+
+
+class TagRenameBody(BaseModel):
+    from_tag: str = ""
+    to_tag: str = ""
+
+
+class TagDeleteBody(BaseModel):
+    tag: str = ""
+
+
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
@@ -1265,6 +1282,88 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
     _record_audit(request, action=action, resource_type="memory", resource_id=memory_id)
     _fire_webhook("memory.archived" if archived else "memory.unarchived", {"id": memory_id})
     return _ok(memory=doc)
+
+
+# ── Tags ──────────────────────────────────────────────────────────────────
+@app.get("/api/tags", tags=["memories"], summary="List tags with counts")
+def list_tags(request: Request) -> Dict[str, Any]:
+    try:
+        tags = _store().list_tags(owner=_owner_filter(request))
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    return _ok(tags=tags)
+
+
+@app.post("/api/tags/rename", tags=["memories"], summary="Rename/merge a tag")
+def rename_tag(body: TagRenameBody, request: Request) -> Dict[str, Any]:
+    try:
+        count = _store().rename_tag(body.from_tag, body.to_tag, owner=_owner_filter(request))
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.tag_rename",
+        resource_type="memory",
+        details={"from": (body.from_tag or "").strip(), "to": (body.to_tag or "").strip(), "count": count},
+    )
+    _fire_webhook("memory.tag_renamed", {"from": body.from_tag, "to": body.to_tag, "count": count})
+    return _ok(count=count)
+
+
+@app.post("/api/tags/delete", tags=["memories"], summary="Delete a tag everywhere")
+def delete_tag(body: TagDeleteBody, request: Request) -> Dict[str, Any]:
+    try:
+        count = _store().delete_tag(body.tag, owner=_owner_filter(request))
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.tag_delete",
+        resource_type="memory",
+        details={"tag": (body.tag or "").strip(), "count": count},
+    )
+    _fire_webhook("memory.tag_deleted", {"tag": body.tag, "count": count})
+    return _ok(count=count)
+
+
+@app.post("/api/memories/bulk-edit", tags=["memories"], summary="Bulk edit memories")
+def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
+    ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
+    if not ids:
+        return _err("ids is required")
+    try:
+        result = _store().bulk_edit(
+            ids,
+            add_tags=body.add_tags,
+            remove_tags=body.remove_tags,
+            scope=(body.scope or "").strip() or None,
+            project=body.project,
+            owner=_owner_filter(request),
+        )
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    if result["count"]:
+        _record_audit(
+            request, action="memory.bulk_edit", resource_type="memory", details={"count": result["count"]}
+        )
+        _fire_webhook("memory.bulk_edited", {"ids": result["updated"]})
+    return _ok(updated=result["updated"], errors=result["errors"], count=result["count"])
 
 
 @app.get("/api/stats", tags=["memories"])

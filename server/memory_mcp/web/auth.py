@@ -179,6 +179,7 @@ def required_scope(method: str, path: str) -> Optional[str]:
             or p.endswith("/unarchive")
             or p.endswith("bulk-archive")
             or p.endswith("bulk-unarchive")
+            or p.endswith("bulk-edit")
         ):
             return "memory:write"
         if m == "PATCH":
@@ -186,6 +187,10 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if m == "DELETE":
             return "memory:delete"
         return "memory:read"
+    if path == "/api/tags" and m == "GET":
+        return "memory:read"
+    if path.startswith("/api/tags/") and m == "POST":
+        return "memory:write"
     if path.startswith("/api"):
         return "__admin_cookie__"
     return None

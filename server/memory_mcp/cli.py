@@ -407,6 +407,50 @@ def purge(
     _print_json({"purged": _run(_do)})
 
 
+# ── tags ────────────────────────────────────────────────────────────────
+@app.command("tags")
+def tags_cmd(json_out: bool = typer.Option(False, "--json")) -> None:
+    """List tags with counts."""
+    rows = _run(_store().list_tags)
+    if json_out:
+        _print_json(rows)
+        return
+    if not rows:
+        console.print("[yellow]No tags.[/yellow]")
+        return
+    t = Table(show_lines=False, header_style="bold cyan")
+    t.add_column("tag")
+    t.add_column("count", justify="right")
+    for r in rows:
+        t.add_row(str(r.get("tag")), str(r.get("count")))
+    console.print(t)
+
+
+@app.command("tag-rename")
+def tag_rename(
+    old: str = typer.Argument(...),
+    new: str = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Rename (or merge) a tag across all memories."""
+    if not yes and not typer.confirm(f"Rename tag {old!r} → {new!r} across all memories?"):
+        raise typer.Exit(code=0)
+    count = _run(_store().rename_tag, old, new)
+    console.print(f"[green]Updated {count} memor{'y' if count == 1 else 'ies'}.[/green]")
+
+
+@app.command("tag-delete")
+def tag_delete(
+    tag: str = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Remove a tag from all memories."""
+    if not yes and not typer.confirm(f"Remove tag {tag!r} from all memories?"):
+        raise typer.Exit(code=0)
+    count = _run(_store().delete_tag, tag)
+    console.print(f"[green]Updated {count} memor{'y' if count == 1 else 'ies'}.[/green]")
+
+
 # ── list ────────────────────────────────────────────────────────────────
 @app.command("list")
 def list_cmd(
