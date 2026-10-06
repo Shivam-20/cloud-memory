@@ -256,3 +256,81 @@ def test_unauthenticated_401(tmp_path, monkeypatch) -> None:
     client = TestClient(app_mod.app)
     r = client.get("/api/memories")
     assert r.status_code == 401
+
+
+# ── Memory access scoping ─────────────────────────────────────────────────
+def test_memory_access_normalize() -> None:
+    from memory_mcp.web.api_tokens import (
+        DEFAULT_MEMORY_ACCESS,
+        AuthIdentity,
+        normalize_memory_access,
+    )
+
+    assert DEFAULT_MEMORY_ACCESS == "all"
+    assert normalize_memory_access(None) == "all"
+    assert normalize_memory_access("own") == "own"
+    assert normalize_memory_access("ALL") == "all"
+    with pytest.raises(ValueError):
+        normalize_memory_access("bogus")
+
+
+def test_token_memory_access_roundtrip(store) -> None:
+    rec, _pt = store.create(
+        name="own", scopes=["memory:read", "memory:write"], memory_access="own"
+    )
+    assert rec.memory_access == "own"
+    assert rec.to_public_dict()["memory_access"] == "own"
+    assert store.get(rec.id).memory_access == "own"
+
+    upd = store.update(rec.id, memory_access="all")
+    assert upd is not None and upd.memory_access == "all"
+    assert store.get(rec.id).memory_access == "all"
+
+
+def test_identity_memory_owner() -> None:
+    from memory_mcp.web.api_tokens import AuthIdentity
+
+    admin = AuthIdentity(kind="admin", name="admin", scopes=[])
+    assert admin.memory_owner() is None
+
+    full = AuthIdentity(
+        kind="token", name="t", scopes=["memory:read"], token_id="tok_1",
+        memory_access="all",
+    )
+    assert full.memory_owner() is None
+
+    own = AuthIdentity(
+        kind="token", name="t", scopes=["memory:read"], token_id="tok_1",
+        memory_access="own",
+    )
+    assert own.memory_owner() == "tok_1"
+
+
+def test_required_scope_archive_routes() -> None:
+    assert auth_mod.required_scope("POST", "/api/memories/abc/archive") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/abc/unarchive") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/bulk-archive") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/bulk-unarchive") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/purge-archived") == "memory:delete"
+
+
+def test_create_token_api_memory_access(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens",
+        json={"name": "own", "preset": "read_write", "memory_access": "own"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["token"]["memory_access"] == "own"
+    tid = data["token"]["id"]
+
+    listed = authed_client.get("/api/tokens").json()
+    assert listed["tokens"][0]["memory_access"] == "own"
+
+    upd = authed_client.patch(f"/api/tokens/{tid}", json={"memory_access": "all"})
+    assert upd.json()["token"]["memory_access"] == "all"
+
+    bad = authed_client.patch(f"/api/tokens/{tid}", json={"memory_access": "bogus"})
+    assert bad.json()["ok"] is False
+

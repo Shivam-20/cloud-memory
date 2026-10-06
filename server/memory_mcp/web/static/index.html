@@ -271,6 +271,13 @@
         <label class="inline-field"><span class="muted">agent</span>
           <input id="mem-agent" class="input" type="text" placeholder="e.g. claude" />
         </label>
+        <label class="inline-field"><span class="muted">status</span>
+          <select id="mem-status-filter" class="select select--sm">
+            <option value="active" selected>active</option>
+            <option value="archived">archived</option>
+            <option value="all">all</option>
+          </select>
+        </label>
         <label class="inline-field"><span class="muted">per page</span>
           <select id="mem-page-size" class="select select--sm">
             <option value="10">10</option>
@@ -382,6 +389,13 @@
                 </select>
               </label>
             </div>
+            <label class="tokv-field">
+              <span class="tokv-label">Memory access</span>
+              <select class="tokv-input tokv-select select" id="tok-access">
+                <option value="all" selected>All memories</option>
+                <option value="own">Own memories only</option>
+              </select>
+            </label>
             <label class="tokv-field">
               <span class="tokv-label">Allowed IPs <span class="muted">(optional)</span></span>
               <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One per line or CIDR — empty = any IP"></textarea>
@@ -771,6 +785,13 @@
         <label class="login-field">
           <span>Password</span>
           <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <label class="login-field hidden" id="login-token-field">
+          <span>API token</span>
+          <input id="login-token" type="text" autocomplete="off" placeholder="mem_…" />
+        </label>
+        <label class="login-toggle muted small">
+          <input type="checkbox" id="login-use-token" /> Sign in with an API token instead
         </label>
         <div id="login-error" class="status-err hidden"></div>
         <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>

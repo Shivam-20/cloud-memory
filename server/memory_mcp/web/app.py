@@ -264,6 +264,7 @@ class CreateTokenBody(BaseModel):
     expires_in_days: Optional[int] = None
     expires_at: Optional[int] = None
     allowed_ips: Optional[List[str]] = None
+    memory_access: Optional[str] = None  # "all" (default) | "own"
 
 
 class UpdateTokenBody(BaseModel):
@@ -273,6 +274,7 @@ class UpdateTokenBody(BaseModel):
     clear_expiry: bool = False
     allowed_ips: Optional[List[str]] = None
     unrevoke: bool = False
+    memory_access: Optional[str] = None
 
 # ── Field metadata shared with the frontend ───────────────────────────────
 # (label, attr, secret?, help text, section). Kept in sync with setup_gui.FIELDS
@@ -566,6 +568,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             expires_at=body.expires_at,
             allowed_ips=body.allowed_ips,
             created_by=created_by,
+            memory_access=body.memory_access or "all",
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -578,7 +581,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
         action="token.create",
         resource_type="token",
         resource_id=rec.id,
-        details={"name": rec.name, "scopes": list(rec.scopes)},
+        details={"name": rec.name, "scopes": list(rec.scopes), "memory_access": rec.memory_access},
     )
     return _ok(
         token=data,
@@ -598,6 +601,7 @@ def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict
             clear_expiry=body.clear_expiry,
             allowed_ips=body.allowed_ips,
             unrevoke=body.unrevoke,
+            memory_access=body.memory_access,
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -608,7 +612,7 @@ def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict
         action="token.update",
         resource_type="token",
         resource_id=token_id,
-        details={"name": rec.name},
+        details={"name": rec.name, "memory_access": rec.memory_access},
     )
     return _ok(token=rec.to_public_dict())
 
@@ -841,6 +845,39 @@ def _store() -> MemoryStore:
     return MemoryStore(Config.load())
 
 
+def _owner_filter(request: Request) -> Optional[str]:
+    """Owner filter for the caller, or None when they may see all memories.
+
+    Admin sessions and "all" tokens return None; an "own" token returns its
+    token id so the store restricts results to memories it created.
+    """
+    identity = getattr(request.state, "auth", None)
+    if identity is None:
+        return None
+    try:
+        return identity.memory_owner()
+    except AttributeError:
+        return None
+
+
+def _owns(identity: Any, doc: Dict[str, Any]) -> bool:
+    """Whether ``identity`` may touch ``doc`` (write/delete)."""
+    owner = getattr(identity, "memory_owner", lambda: None)()
+    if owner is None:
+        return True
+    return (doc.get("owner") or None) == owner
+
+
+def _actor_owner(request: Request) -> Optional[str]:
+    """The owner string to stamp on a newly created memory."""
+    identity = getattr(request.state, "auth", None)
+    if identity is None:
+        return None
+    if getattr(identity, "kind", None) == "token":
+        return identity.token_id
+    return getattr(identity, "name", None) or "admin"
+
+
 def _parse_since(days: Optional[int], since: Optional[str]) -> Optional[datetime]:
     if since:
         try:
@@ -882,12 +919,14 @@ def _fire_webhook(event: str, payload: Dict[str, Any]) -> None:
     response_description="Paginated memory previews",
 )
 def list_memories(
+    request: Request,
     q: str = Query("", description="Full-text search; empty = recent list"),
     type: Optional[str] = Query(None, description="Filter by type"),
     scope: Optional[str] = Query(None, description="Filter by scope"),
     agent: Optional[str] = Query(None, description="Filter by agent name"),
     days: Optional[int] = Query(None, description="Only memories from last N days"),
     since: Optional[str] = Query(None, description="ISO datetime lower bound"),
+    status: str = Query("active", description="Lifecycle: active | archived | all"),
     limit: int = Query(20, description="Page size 1–200"),
     page: int = Query(1, description="1-based page (offset mode)"),
     skip: Optional[int] = Query(None, description="Absolute offset"),
@@ -909,6 +948,10 @@ def list_memories(
     type_v = None if type in (None, "", "all") else type
     scope_v = None if scope in (None, "", "all") else scope
     agent_v = None if agent in (None, "", "all") else agent
+    status_v = (status or "active").strip().lower()
+    if status_v not in ("active", "archived", "all"):
+        status_v = "active"
+    owner = _owner_filter(request)
     since_dt = _parse_since(days, since)
     query = (q or "").strip()
     try:
@@ -919,6 +962,8 @@ def list_memories(
             type=type_v,
             agent=agent_v,
             since=since_dt,
+            owner=owner,
+            status=status_v,
         )
         if query:
             rows = store.search(
@@ -929,6 +974,8 @@ def list_memories(
                 since=since_dt,
                 limit=limit,
                 skip=skip_n,
+                owner=owner,
+                status=status_v,
             )
             next_cursor = None
         else:
@@ -940,6 +987,8 @@ def list_memories(
                 limit=limit,
                 skip=skip_n if not after else 0,
                 after=after,
+                owner=owner,
+                status=status_v,
             )
             next_cursor = encode_cursor(rows[-1]) if rows else None
     except ConfigError as exc:
@@ -996,6 +1045,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
             agent=(body.agent or "").strip() or None,
             project=(body.project or "").strip() or None,
             memory_id=(body.memory_id or "").strip() or None,
+            owner=_actor_owner(request),
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
@@ -1033,7 +1083,11 @@ def update_memory(
     if body.tags is not None:
         tags = [t.strip() for t in body.tags if t and t.strip()]
     try:
-        doc = _store().update(
+        store = _store()
+        existing = store.get(memory_id, include_content=False)
+        if not _owns(getattr(request.state, "auth", None), existing):
+            return _err("Forbidden: not your memory")
+        doc = store.update(
             memory_id,
             content=body.content,
             title=body.title,
@@ -1069,6 +1123,7 @@ def bulk_delete(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
     ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
     if not ids:
         return _err("ids is required")
+    identity = getattr(request.state, "auth", None)
     deleted: List[str] = []
     errors: List[Dict[str, str]] = []
     try:
@@ -1077,6 +1132,10 @@ def bulk_delete(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
         return _err(f"Not configured: {exc}")
     for mid in ids:
         try:
+            existing = store.get(mid, include_content=False)
+            if not _owns(identity, existing):
+                errors.append({"id": mid, "error": "forbidden"})
+                continue
             store.delete(mid)
             deleted.append(mid)
         except NotFound:
@@ -1092,6 +1151,113 @@ def bulk_delete(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
         )
         _fire_webhook("memory.bulk_deleted", {"ids": deleted})
     return _ok(deleted=deleted, errors=errors, count=len(deleted))
+
+
+def _bulk_archive(body: BulkDeleteBody, request: Request, *, archived: bool) -> Dict[str, Any]:
+    ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
+    if not ids:
+        return _err("ids is required")
+    identity = getattr(request.state, "auth", None)
+    changed: List[str] = []
+    errors: List[Dict[str, str]] = []
+    try:
+        store = _store()
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    for mid in ids:
+        try:
+            existing = store.get(mid, include_content=False)
+            if not _owns(identity, existing):
+                errors.append({"id": mid, "error": "forbidden"})
+                continue
+            store.archive(mid) if archived else store.unarchive(mid)
+            changed.append(mid)
+        except NotFound:
+            errors.append({"id": mid, "error": "not found"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": mid, "error": str(exc)})
+    if changed:
+        action = "memory.bulk_archive" if archived else "memory.bulk_unarchive"
+        _record_audit(request, action=action, resource_type="memory", details={"count": len(changed)})
+        _fire_webhook("memory.bulk_archived" if archived else "memory.bulk_unarchived", {"ids": changed})
+    return _ok(
+        archived=changed if archived else [],
+        unarchived=[] if archived else changed,
+        errors=errors,
+        count=len(changed),
+    )
+
+
+@app.post("/api/memories/bulk-archive", tags=["memories"], summary="Bulk archive")
+def bulk_archive(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
+    """Archive many memories (soft-delete). Requires ``memory:write``."""
+    return _bulk_archive(body, request, archived=True)
+
+
+@app.post("/api/memories/bulk-unarchive", tags=["memories"], summary="Bulk unarchive")
+def bulk_unarchive(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
+    """Restore many archived memories. Requires ``memory:write``."""
+    return _bulk_archive(body, request, archived=False)
+
+
+@app.post("/api/memories/purge-archived", tags=["memories"], summary="Purge archived memories")
+def purge_archived(
+    request: Request,
+    days: Optional[int] = Query(None, description="Only purge archived older than N days"),
+) -> Dict[str, Any]:
+    """Permanently delete archived memories (optionally older than N days)."""
+    before = None
+    if days is not None and int(days) > 0:
+        before = datetime.now(timezone.utc) - timedelta(days=int(days))
+    try:
+        count = _store().purge_archived(before=before)
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    _record_audit(
+        request,
+        action="memory.purge_archived",
+        resource_type="memory",
+        details={"count": count, "older_than_days": days},
+    )
+    _fire_webhook("memory.purged", {"count": count})
+    return _ok(purged=count)
+
+
+@app.post("/api/memories/{memory_id}/archive", tags=["memories"], summary="Archive a memory")
+def archive_memory(memory_id: str, request: Request) -> Dict[str, Any]:
+    """Soft-delete: hide from default views; content stays (recoverable)."""
+    return _set_archived(memory_id, request, archived=True)
+
+
+@app.post("/api/memories/{memory_id}/unarchive", tags=["memories"], summary="Unarchive a memory")
+def unarchive_memory(memory_id: str, request: Request) -> Dict[str, Any]:
+    """Restore an archived memory to the active set."""
+    return _set_archived(memory_id, request, archived=False)
+
+
+def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[str, Any]:
+    try:
+        store = _store()
+        existing = store.get(memory_id, include_content=False)
+        if not _owns(getattr(request.state, "auth", None), existing):
+            return _err("Forbidden: not your memory")
+        doc = store.archive(memory_id) if archived else store.unarchive(memory_id)
+    except NotFound as exc:
+        return _err(f"Not found: {exc}")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+    action = "memory.archive" if archived else "memory.unarchive"
+    _record_audit(request, action=action, resource_type="memory", resource_id=memory_id)
+    _fire_webhook("memory.archived" if archived else "memory.unarchived", {"id": memory_id})
+    return _ok(memory=doc)
 
 
 @app.get("/api/stats", tags=["memories"])
@@ -1143,10 +1309,13 @@ def system_status() -> Dict[str, Any]:
 
 
 @app.get("/api/memories/{memory_id}", tags=["memories"])
-def get_memory(memory_id: str) -> Dict[str, Any]:
+def get_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     """Fetch a single memory (metadata + R2 content)."""
     try:
-        doc = _store().get(memory_id, include_content=True)
+        store = _store()
+        doc = store.get(memory_id, include_content=True)
+        if not _owns(getattr(request.state, "auth", None), doc):
+            return _err("Forbidden: not your memory")
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -1165,11 +1334,16 @@ def get_memory(memory_id: str) -> Dict[str, Any]:
 )
 def download_memory(
     memory_id: str,
+    request: Request,
     url: bool = Query(False, description="If true, return a presigned GET URL"),
 ) -> Dict[str, Any]:
     """Download full markdown from R2, or a time-limited presigned URL."""
     try:
-        result = _store().download(memory_id, url=url)
+        store = _store()
+        doc = store.get(memory_id, include_content=False)
+        if not _owns(getattr(request.state, "auth", None), doc):
+            return _err("Forbidden: not your memory")
+        result = store.download(memory_id, url=url)
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -1185,7 +1359,11 @@ def download_memory(
 def delete_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     """Delete a memory from MongoDB + R2."""
     try:
-        result = _store().delete(memory_id)
+        store = _store()
+        existing = store.get(memory_id, include_content=False)
+        if not _owns(getattr(request.state, "auth", None), existing):
+            return _err("Forbidden: not your memory")
+        result = store.delete(memory_id)
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:

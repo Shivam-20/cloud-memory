@@ -167,6 +167,17 @@ def create_server() -> FastMCP:
         """Delete a memory from both MongoDB and R2."""
         return _json(_store_obj().delete(memory_id))
 
+    # ── memory_archive / memory_unarchive ────────────────────────────
+    @mcp.tool()
+    def memory_archive(memory_id: str) -> str:
+        """Archive a memory (soft-delete; content kept and recoverable)."""
+        return _json(_store_obj().archive(memory_id))
+
+    @mcp.tool()
+    def memory_unarchive(memory_id: str) -> str:
+        """Restore an archived memory to the active set."""
+        return _json(_store_obj().unarchive(memory_id))
+
     # ── memory_list ──────────────────────────────────────────────────
     @mcp.tool()
     def memory_list(
@@ -174,17 +185,20 @@ def create_server() -> FastMCP:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         type: Optional[str] = None,
+        status: str = "active",
         limit: int = 50,
     ) -> str:
         """List memories by filter (no full-text). Newest first.
 
         Args:
             tags / scope / project / type: Optional filters.
+            status: "active" (default) | "archived" | "all".
             limit: Max results (1–500, default 50).
         """
         return _json(
             _store_obj().list(
-                tags=tags, scope=scope, project=project, type=type, limit=limit
+                tags=tags, scope=scope, project=project, type=type,
+                status=status, limit=limit,
             )
         )
 

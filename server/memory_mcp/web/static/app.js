@@ -13,6 +13,8 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const TOKEN_KEY = "memory.theme";
+const API_TOKEN_STORAGE_KEY = "memory.api_token";
+const MEM_STATUS_KEY = "memory.list_status";
 
 // ── State ────────────────────────────────────────────────────────────────
 let SCHEMA = { fields: [], types: [], scopes: [], defaults: {} };
@@ -397,6 +399,8 @@ async function api(path, opts = {}) {
     credentials: "same-origin",
     ...opts,
   };
+  const bearer = localStorage.getItem(API_TOKEN_STORAGE_KEY);
+  if (bearer) init.headers["Authorization"] = `Bearer ${bearer}`;
   if (init.body && typeof init.body !== "string") {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(init.body);
@@ -551,6 +555,17 @@ function updateDocLinkHints() {
 }
 
 async function checkAuth() {
+  // A stored API token authenticates the UI directly (token-based login).
+  const stored = localStorage.getItem(API_TOKEN_STORAGE_KEY);
+  if (stored) {
+    const probe = await api("/api/memories?limit=1");
+    if (probe.status !== 401) {
+      AUTH = { auth_enabled: true, authenticated: true, username: "token" };
+      hideLogin();
+      return true;
+    }
+    localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+  }
   const { ok, data } = await api("/api/me");
   if (ok && data) {
     AUTH = {
@@ -576,6 +591,32 @@ async function onLoginSubmit(e) {
   const err = $("#login-error");
   err.classList.add("hidden");
   const submit = $("#login-submit");
+  const useToken = $("#login-use-token") && $("#login-use-token").checked;
+  if (useToken) {
+    const token = ($("#login-token").value || "").trim();
+    if (!token) {
+      err.textContent = "Enter an API token.";
+      err.classList.remove("hidden");
+      return;
+    }
+    submit.disabled = true;
+    localStorage.setItem(API_TOKEN_STORAGE_KEY, token);
+    const probe = await api("/api/memories?limit=1");
+    submit.disabled = false;
+    if (probe.status === 401) {
+      localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+      err.textContent = "Invalid or revoked token.";
+      err.classList.remove("hidden");
+      showToast("Invalid token", "err");
+      return;
+    }
+    AUTH = { auth_enabled: true, authenticated: true, username: "token" };
+    $("#login-token").value = "";
+    hideLogin();
+    showToast("Signed in with token", "ok");
+    await boot();
+    return;
+  }
   submit.disabled = true;
   const { ok, data, error } = await api("/api/login", {
     method: "POST",
@@ -601,6 +642,7 @@ async function onLoginSubmit(e) {
 }
 
 async function onLogout() {
+  localStorage.removeItem(API_TOKEN_STORAGE_KEY);
   await api("/api/logout", { method: "POST" });
   AUTH.authenticated = false;
   showLogin();
@@ -956,7 +998,10 @@ async function loadTokens() {
         ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
         : "never";
     const scopesTable = (t.scopes || []).map((s) => `<span class="chip chip-idle">${escapeHtml(s)}</span>`).join(" ");
-    const scopesCard = (t.scopes || []).map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ");
+    const accessLabel = t.memory_access === "own" ? "own memories" : "all memories";
+    const scopesCard =
+      (t.scopes || []).map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ") +
+      ` <span class="tokv-scope tokv-scope--access" title="Memory visibility">${escapeHtml(accessLabel)}</span>`;
     const statusClass =
       t.status === "active"
         ? "chip-ok"
@@ -1017,6 +1062,8 @@ async function onCreateToken(e) {
     return;
   }
   const body = { name, preset, allowed_ips: ips };
+  const access = $("#tok-access") ? $("#tok-access").value : "all";
+  if (access) body.memory_access = access;
   if (expVal !== "never") body.expires_in_days = parseInt(expVal, 10);
   status.textContent = "Creating…";
   status.className = "mem-status muted";
@@ -1988,6 +2035,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
         <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
         <button type="button" role="menuitem" data-action="download">Download .md</button>
         <button type="button" role="menuitem" data-action="edit">Edit</button>
+        <button type="button" role="menuitem" data-action="${r.archived_at ? "unarchive" : "archive"}">${r.archived_at ? "Restore" : "Archive"}</button>
         <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
       </div>`;
   } else {
@@ -2014,6 +2062,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
       <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
       <button type="button" role="menuitem" data-action="download">Download .md</button>
       <button type="button" role="menuitem" data-action="edit">Edit</button>
+      <button type="button" role="menuitem" data-action="${r.archived_at ? "unarchive" : "archive"}">${r.archived_at ? "Restore" : "Archive"}</button>
       <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
     </div>`;
   }
@@ -2077,6 +2126,16 @@ async function runCardAction(r, action) {
     a.click();
     URL.revokeObjectURL(a.href);
     showToast("Download started", "ok");
+    return;
+  }
+  if (action === "archive" || action === "unarchive") {
+    const res = await api(`/api/memories/${encodeURIComponent(id)}/${action}`, {
+      method: "POST",
+    });
+    if (!res.ok) { showToast(res.error || "Action failed", "err"); return; }
+    showToast(action === "archive" ? "Archived" : "Restored", "ok");
+    loadMemories();
+    loadDashboard();
     return;
   }
   if (action === "edit" || action === "delete") {
@@ -2268,6 +2327,7 @@ async function loadMemories(opts = {}) {
   const scope = $("#mem-scope").value;
   const days = ($("#mem-days") || {}).value || "";
   const agent = (($("#mem-agent") || {}).value || "").trim();
+  const statusFilter = (($("#mem-status-filter") || {}).value || "active");
   const sizeEl = $("#mem-page-size");
   memPageSize = parseInt((sizeEl && sizeEl.value) || "20", 10) || 20;
   if (memPage < 1) memPage = 1;
@@ -2288,6 +2348,7 @@ async function loadMemories(opts = {}) {
   if (scope && scope !== "all") params.set("scope", scope);
   if (days) params.set("days", days);
   if (agent) params.set("agent", agent);
+  if (statusFilter) params.set("status", statusFilter);
   params.set("limit", String(memPageSize));
   params.set("page", String(memPage));
 
@@ -2854,6 +2915,24 @@ async function init() {
 
   // Auth.
   $("#login-form").addEventListener("submit", onLoginSubmit);
+  const useTokenToggle = $("#login-use-token");
+  if (useTokenToggle) {
+    useTokenToggle.addEventListener("change", () => {
+      const on = useTokenToggle.checked;
+      const tf = $("#login-token-field");
+      if (tf) tf.classList.toggle("hidden", !on);
+      const pass = $("#login-password");
+      if (pass && pass.closest(".login-field")) {
+        pass.closest(".login-field").classList.toggle("hidden", on);
+      }
+      const uname = $("#login-username");
+      if (uname && uname.closest(".login-field")) {
+        uname.closest(".login-field").classList.toggle("hidden", on);
+      }
+      const focusEl = on ? $("#login-token") : $("#login-username");
+      if (focusEl) focusEl.focus();
+    });
+  }
   $("#logout-btn").addEventListener("click", onLogout);
   const authed = await checkAuth();
   if (!authed) return;
@@ -2924,6 +3003,7 @@ async function boot() {
   $("#mem-scope").addEventListener("change", resetAndLoad);
   if ($("#mem-days")) $("#mem-days").addEventListener("change", resetAndLoad);
   if ($("#mem-agent")) $("#mem-agent").addEventListener("change", resetAndLoad);
+  if ($("#mem-status-filter")) $("#mem-status-filter").addEventListener("change", resetAndLoad);
   if ($("#mem-page-size")) {
     $("#mem-page-size").addEventListener("change", () => {
       memPage = 1;

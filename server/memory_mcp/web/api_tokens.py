@@ -87,6 +87,20 @@ def normalize_scopes(scopes: Sequence[str]) -> List[str]:
     return cleaned
 
 
+MEMORY_ACCESS_VALUES = ("all", "own")
+DEFAULT_MEMORY_ACCESS = "all"
+
+
+def normalize_memory_access(value: Optional[str]) -> str:
+    """Validate the token's memory visibility: "all" or "own"."""
+    v = (value or DEFAULT_MEMORY_ACCESS).strip().lower()
+    if v not in MEMORY_ACCESS_VALUES:
+        raise ValueError(
+            f"memory_access must be one of: {', '.join(MEMORY_ACCESS_VALUES)}"
+        )
+    return v
+
+
 def normalize_ips(ips: Optional[Sequence[str]]) -> List[str]:
     """Validate IPs/CIDRs; return cleaned list (may be empty = allow all)."""
     if not ips:
@@ -158,6 +172,7 @@ class TokenRecord:
     last_used_ip: Optional[str]
     allowed_ips: List[str]
     created_by: str
+    memory_access: str = DEFAULT_MEMORY_ACCESS
 
     @property
     def status(self) -> str:
@@ -180,6 +195,7 @@ class TokenRecord:
             "last_used_ip": self.last_used_ip,
             "allowed_ips": list(self.allowed_ips),
             "created_by": self.created_by,
+            "memory_access": self.memory_access,
             "status": self.status,
         }
 
@@ -192,11 +208,24 @@ class AuthIdentity:
     name: str
     scopes: List[str]
     token_id: Optional[str] = None
+    memory_access: str = DEFAULT_MEMORY_ACCESS
 
     def has_scope(self, scope: str) -> bool:
         if self.kind == "admin":
             return True
         return scope in self.scopes
+
+    def memory_owner(self) -> Optional[str]:
+        """Owner filter for memory queries, or None when the caller sees all.
+
+        Admin sessions and "all" tokens see every memory. An "own" token is
+        restricted to memories it created (``owner == token_id``).
+        """
+        if self.kind == "admin":
+            return None
+        if self.memory_access == "own":
+            return self.token_id
+        return None
 
 
 class TokenStore:
@@ -231,10 +260,17 @@ class TokenStore:
               last_used_at INTEGER,
               last_used_ip TEXT,
               allowed_ips TEXT,
-              created_by TEXT NOT NULL
+              created_by TEXT NOT NULL,
+              memory_access TEXT NOT NULL DEFAULT 'all'
             )
             """
         )
+        # Migration: add memory_access to pre-existing token DBs.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(api_tokens)")}
+        if "memory_access" not in cols:
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN memory_access TEXT NOT NULL DEFAULT 'all'"
+            )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
         )
@@ -256,6 +292,10 @@ class TokenStore:
             last_used_ip=row["last_used_ip"],
             allowed_ips=list(allowed or []),
             created_by=row["created_by"] or "",
+            memory_access=(
+                (row["memory_access"] if "memory_access" in row.keys() else None)
+                or DEFAULT_MEMORY_ACCESS
+            ),
         )
 
     def create(
@@ -267,6 +307,7 @@ class TokenStore:
         expires_at: Optional[int] = None,
         allowed_ips: Optional[Sequence[str]] = None,
         created_by: str = "admin",
+        memory_access: str = DEFAULT_MEMORY_ACCESS,
     ) -> tuple[TokenRecord, str]:
         """Create a token. Returns (public record, plaintext once)."""
         name = (name or "").strip()
@@ -274,6 +315,7 @@ class TokenStore:
             raise ValueError("name is required")
         scope_list = normalize_scopes(scopes)
         ip_list = normalize_ips(allowed_ips)
+        access = normalize_memory_access(memory_access)
 
         if expires_at is None and expires_in_days is not None:
             if expires_in_days <= 0:
@@ -300,6 +342,7 @@ class TokenStore:
             last_used_ip=None,
             allowed_ips=ip_list,
             created_by=created_by or "admin",
+            memory_access=access,
         )
         with closing(self._connect()) as conn, conn:
             conn.execute(
@@ -307,8 +350,8 @@ class TokenStore:
                 INSERT INTO api_tokens (
                   id, name, token_hash, token_prefix, scopes, expires_at,
                   created_at, revoked_at, last_used_at, last_used_ip,
-                  allowed_ips, created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
+                  allowed_ips, created_by, memory_access
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -320,6 +363,7 @@ class TokenStore:
                     rec.created_at,
                     json.dumps(rec.allowed_ips),
                     rec.created_by,
+                    rec.memory_access,
                 ),
             )
         try:
@@ -395,6 +439,7 @@ class TokenStore:
         clear_expiry: bool = False,
         allowed_ips: Optional[Sequence[str]] = None,
         unrevoke: bool = False,
+        memory_access: Optional[str] = None,
     ) -> Optional[TokenRecord]:
         rec = self.get(token_id)
         if not rec:
@@ -406,6 +451,8 @@ class TokenStore:
             rec.name = name
         if scopes is not None:
             rec.scopes = normalize_scopes(scopes)
+        if memory_access is not None:
+            rec.memory_access = normalize_memory_access(memory_access)
         if clear_expiry:
             rec.expires_at = None
         elif expires_at is not None:
@@ -420,7 +467,7 @@ class TokenStore:
                 """
                 UPDATE api_tokens SET
                   name = ?, scopes = ?, expires_at = ?,
-                  allowed_ips = ?, revoked_at = ?
+                  allowed_ips = ?, revoked_at = ?, memory_access = ?
                 WHERE id = ?
                 """,
                 (
@@ -429,6 +476,7 @@ class TokenStore:
                     rec.expires_at,
                     json.dumps(rec.allowed_ips),
                     rec.revoked_at,
+                    rec.memory_access,
                     token_id,
                 ),
             )

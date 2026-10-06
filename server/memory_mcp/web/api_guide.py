@@ -38,6 +38,10 @@ SCOPES_DOC = [
         "allows": [
             "POST /api/memories",
             "PATCH /api/memories/{id}",
+            "POST /api/memories/{id}/archive",
+            "POST /api/memories/{id}/unarchive",
+            "POST /api/memories/bulk-archive",
+            "POST /api/memories/bulk-unarchive",
         ],
     },
     {
@@ -45,7 +49,20 @@ SCOPES_DOC = [
         "allows": [
             "DELETE /api/memories/{id}",
             "POST /api/memories/bulk-delete",
+            "POST /api/memories/purge-archived",
         ],
+    },
+]
+
+# Token "memory access" visibility (independent of read/write/delete scopes).
+MEMORY_ACCESS_DOC = [
+    {
+        "value": "all",
+        "meaning": "Token can see every memory (subject to its read/write/delete scopes).",
+    },
+    {
+        "value": "own",
+        "meaning": "Token is restricted to memories it created (owner == token id).",
     },
 ]
 
@@ -87,6 +104,18 @@ MCP_TOOLS = [
         "cli": "memory delete <id>",
         "purpose": "Remove from Mongo and R2.",
         "when": "User asks to forget/remove, or content is obsolete.",
+    },
+    {
+        "name": "memory_archive",
+        "cli": "memory archive <id>",
+        "purpose": "Soft-delete: hide from default list/search; content kept.",
+        "when": "User wants a memory out of the way but possibly recoverable.",
+    },
+    {
+        "name": "memory_unarchive",
+        "cli": "memory unarchive <id>",
+        "purpose": "Restore an archived memory to the active set.",
+        "when": "Recalling or reviving a previously archived memory.",
     },
     {
         "name": "memory_list",
@@ -269,6 +298,7 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
         },
         "memory_types": MEMORY_TYPES,
         "memory_scopes": MEMORY_SCOPES,
+        "memory_access": MEMORY_ACCESS_DOC,
         "llm_quickstart": _llm_quickstart_block(base),
         "mcp": _mcp_setup_block(),
         "openapi": f"{base}/openapi.json",
@@ -494,6 +524,63 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 "body": None,
             },
             "response_ok": {"ok": True, "deleted": True, "id": "hex"},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/{memory_id}/archive",
+            "auth": "memory:write",
+            "use": "Soft-delete: hide from default list/search; content is kept (recoverable).",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "memory": {"id": "hex", "archived_at": "2026-01-01T00:00:00+00:00"}},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/{memory_id}/unarchive",
+            "auth": "memory:write",
+            "use": "Restore an archived memory to the active set.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "memory": {"id": "hex", "archived_at": None}},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/bulk-archive",
+            "auth": "memory:write",
+            "use": "Archive many memories by id.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"ids": ["hex", "hex"]},
+            },
+            "response_ok": {"ok": True, "count": 2, "archived": ["hex"], "errors": []},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/bulk-unarchive",
+            "auth": "memory:write",
+            "use": "Restore many archived memories by id.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"ids": ["hex", "hex"]},
+            },
+            "response_ok": {"ok": True, "count": 2, "unarchived": ["hex"], "errors": []},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/purge-archived",
+            "auth": "memory:delete",
+            "use": "Permanently delete archived memories (optional ?days=N to limit by age).",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "purged": 3},
         },
         {
             "method": "GET",

@@ -669,3 +669,69 @@ def test_skill_pack_zip(client) -> None:
     r = client.get("/api/skill-pack.zip")
     assert r.status_code == 200
     assert "zip" in r.headers.get("content-type", "")
+
+
+# ── Archive / unarchive / purge endpoints ─────────────────────────────────
+def test_archive_endpoint_hides_and_restores(web_with_store) -> None:
+    client, store = web_with_store
+    doc = store.store(content="to archive", title="a", type="note")
+    mid = doc["id"]
+
+    r = client.post(f"/api/memories/{mid}/archive")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert r.json()["memory"]["archived_at"]
+
+    # Default list hides it; archived view shows it.
+    assert client.get("/api/memories").json()["total"] == 0
+    assert client.get("/api/memories?status=archived").json()["total"] == 1
+    assert client.get("/api/memories?status=all").json()["total"] == 1
+
+    r2 = client.post(f"/api/memories/{mid}/unarchive")
+    assert r2.json()["ok"] is True
+    assert client.get("/api/memories").json()["total"] == 1
+
+
+def test_bulk_archive_and_purge(web_with_store) -> None:
+    client, store = web_with_store
+    a = store.store(content="a", type="note")
+    b = store.store(content="b", type="note")
+
+    r = client.post("/api/memories/bulk-archive", json={"ids": [a["id"], b["id"]]})
+    data = r.json()
+    assert data["ok"] is True
+    assert data["count"] == 2
+    assert client.get("/api/memories").json()["total"] == 0
+
+    p = client.post("/api/memories/purge-archived")
+    assert p.json()["purged"] == 2
+    assert client.get("/api/memories?status=all").json()["total"] == 0
+
+
+def test_bulk_unarchive(web_with_store) -> None:
+    client, store = web_with_store
+    a = store.store(content="a", type="note")
+    store.archive(a["id"])
+    r = client.post("/api/memories/bulk-unarchive", json={"ids": [a["id"]]})
+    assert r.json()["count"] == 1
+    assert client.get("/api/memories").json()["total"] == 1
+
+
+def test_archive_unknown_id_errors(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.post("/api/memories/does-not-exist/archive")
+    assert r.json()["ok"] is False
+
+
+def test_ui_has_archive_and_token_login_controls(client) -> None:
+    html = client.get("/").text
+    assert 'id="mem-status-filter"' in html
+    assert 'id="tok-access"' in html
+    assert 'id="login-use-token"' in html
+
+    js = client.get("/static/app.js").text
+    assert '"archive"' in js and '"unarchive"' in js
+    assert "memory_access" in js
+    assert "API_TOKEN_STORAGE_KEY" in js
+
+

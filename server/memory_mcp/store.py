@@ -257,6 +257,7 @@ class MemoryStore:
         metadata: Optional[Dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
         memory_id: Optional[str] = None,
+        owner: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a new memory: write .md to R2, then index in Mongo."""
         self.ensure_indexes()
@@ -290,6 +291,7 @@ class MemoryStore:
             "project": project,
             "agent": agent,
             "source": source,
+            "owner": owner,
             "created_at": now,
             "updated_at": now,
             "expires_at": expires_at,
@@ -320,6 +322,7 @@ class MemoryStore:
             created_at=now,
             updated_at=now,
             expires_at=expires_at,
+            owner=owner,
         )
         try:
             self._coll.insert_one(doc)
@@ -346,6 +349,8 @@ class MemoryStore:
         since: Optional[datetime] = None,
         limit: int = 20,
         skip: int = 0,
+        owner: Optional[str] = None,
+        status: str = "active",
     ) -> List[Dict[str, Any]]:
         """Full-text search. Returns preview dicts (no full content fetch).
 
@@ -355,7 +360,8 @@ class MemoryStore:
         self.ensure_indexes()
         q = (query or "").strip()
         filt = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+            tags=tags, scope=scope, project=project, type=type, agent=agent,
+            since=since, owner=owner, status=status,
         )
         if q:
             filt["$text"] = {"$search": q}
@@ -414,12 +420,15 @@ class MemoryStore:
         type: Optional[str] = None,
         agent: Optional[str] = None,
         since: Optional[datetime] = None,
+        owner: Optional[str] = None,
+        status: str = "active",
     ) -> int:
         """Count memories matching the same filters as list/search."""
         self.ensure_indexes()
         q = (query or "").strip()
         base = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+            tags=tags, scope=scope, project=project, type=type, agent=agent,
+            since=since, owner=owner, status=status,
         )
 
         if q:
@@ -518,6 +527,7 @@ class MemoryStore:
             "project": project if project is not None else doc.get("project"),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
+            "owner": doc.get("owner"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
             "expires_at": expires_at
@@ -596,6 +606,57 @@ class MemoryStore:
             log.warning("delete: R2 cleanup failed for %s", key)
         return {"id": memory_id, "deleted": True}
 
+    # ── Archive / restore ────────────────────────────────────────────
+    def archive(self, memory_id: str) -> Dict[str, Any]:
+        """Soft-delete: mark archived. Content stays in R2 + Mongo."""
+        return self._set_archived(memory_id, _now())
+
+    def unarchive(self, memory_id: str) -> Dict[str, Any]:
+        """Restore an archived memory to the active set."""
+        return self._set_archived(memory_id, None)
+
+    def _set_archived(
+        self, memory_id: str, when: Optional[datetime]
+    ) -> Dict[str, Any]:
+        self._require(memory_id)
+        try:
+            updated = self._coll.find_one_and_update(
+                {"_id": memory_id},
+                {"$set": {"archived_at": when, "updated_at": _now()}},
+                return_document=pymongo.ReturnDocument.AFTER,
+            )
+        except Exception:
+            log.exception("archive: Mongo update failed for %s", memory_id)
+            raise StoreError(f"Failed to archive {memory_id}") from None
+        if updated is None:
+            raise NotFound(memory_id)
+        return schema.public_view(updated)
+
+    def purge_archived(self, *, before: Optional[datetime] = None) -> int:
+        """Hard-delete archived memories (optionally archived before ``before``).
+
+        Returns the number purged. R2 objects are removed best-effort.
+        """
+        self.ensure_indexes()
+        filt: Dict[str, Any] = {"archived_at": {"$ne": None}}
+        if before is not None:
+            filt["archived_at"] = {"$lt": before}
+        removed = 0
+        for doc in self._coll.find(filt, {"r2_key": 1}):
+            mid = str(doc["_id"])
+            key = doc.get("r2_key") or schema.r2_key_for(mid)
+            try:
+                self._coll.delete_one({"_id": mid})
+            except Exception:
+                log.exception("purge: Mongo delete failed for %s", mid)
+                continue
+            try:
+                self._r2.delete(key)
+            except R2Error:
+                log.warning("purge: R2 cleanup failed for %s", key)
+            removed += 1
+        return removed
+
     # ── List / stats ─────────────────────────────────────────────────
     def list(
         self,
@@ -609,6 +670,8 @@ class MemoryStore:
         limit: int = 50,
         skip: int = 0,
         after: Optional[str] = None,
+        owner: Optional[str] = None,
+        status: str = "active",
     ) -> List[Dict[str, Any]]:
         """Filtered listing (no full-text). Returns previews.
 
@@ -617,7 +680,8 @@ class MemoryStore:
         """
         self.ensure_indexes()
         filt = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent, since=since
+            tags=tags, scope=scope, project=project, type=type, agent=agent,
+            since=since, owner=owner, status=status,
         )
         cursor_filt = _cursor_filter(after)
         if cursor_filt:
@@ -639,12 +703,13 @@ class MemoryStore:
         return out
 
     def stats(self) -> Dict[str, Any]:
-        """Aggregate counts by type / scope / project."""
+        """Aggregate counts by type / scope / project (active memories only)."""
         self.ensure_indexes()
-        total = self._coll.count_documents({})
-        by_type = _group_counts(self._coll, "$type")
-        by_scope = _group_counts(self._coll, "$scope")
-        by_project = _group_counts(self._coll, "$project")
+        match = {"archived_at": None}
+        total = self._coll.count_documents(match)
+        by_type = _group_counts(self._coll, "$type", match)
+        by_scope = _group_counts(self._coll, "$scope", match)
+        by_project = _group_counts(self._coll, "$project", match)
         return {
             "total": total,
             "by_type": by_type,
@@ -671,14 +736,16 @@ class MemoryStore:
         return doc
 
 
-def _group_counts(coll, key_expr: str) -> Dict[str, int]:
+def _group_counts(
+    coll, key_expr: str, match: Optional[Dict[str, Any]] = None
+) -> Dict[str, int]:
     """Run an $group aggregate; return {value: count}."""
     try:
-        cursor = coll.aggregate(
-            [
-                {"$group": {"_id": key_expr, "n": {"$sum": 1}}},
-            ]
-        )
+        pipeline: List[Dict[str, Any]] = []
+        if match:
+            pipeline.append({"$match": match})
+        pipeline.append({"$group": {"_id": key_expr, "n": {"$sum": 1}}})
+        cursor = coll.aggregate(pipeline)
         return {
             (str(g["_id"]) if g["_id"] is not None else "null"): g["n"] for g in cursor
         }
@@ -694,6 +761,8 @@ def _build_filter(
     type: Optional[str] = None,
     agent: Optional[str] = None,
     since: Optional[datetime] = None,
+    owner: Optional[str] = None,
+    status: str = "active",
 ) -> Dict[str, Any]:
     filt: Dict[str, Any] = {}
     if tags:
@@ -706,6 +775,13 @@ def _build_filter(
         filt["type"] = type
     if agent:
         filt["agent"] = agent
+    if owner is not None:
+        filt["owner"] = owner
+    # Lifecycle: default to active only; "archived" = archived only; "all" = both.
+    if status == "active":
+        filt["archived_at"] = None
+    elif status == "archived":
+        filt["archived_at"] = {"$ne": None}
     if since is not None:
         filt["created_at"] = {"$gte": since}
     return filt

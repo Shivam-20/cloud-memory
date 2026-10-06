@@ -164,9 +164,18 @@ def required_scope(method: str, path: str) -> Optional[str]:
     if path == "/api/stats" or path.startswith("/api/memories"):
         if m == "GET":
             return "memory:read"
-        if m == "POST" and path.rstrip("/").endswith("bulk-delete"):
+        p = path.rstrip("/")
+        if m == "POST" and p.endswith("bulk-delete"):
             return "memory:delete"
-        if m == "POST" and path.rstrip("/") == "/api/memories":
+        if m == "POST" and p.endswith("purge-archived"):
+            return "memory:delete"
+        if m == "POST" and (
+            p == "/api/memories"
+            or p.endswith("/archive")
+            or p.endswith("/unarchive")
+            or p.endswith("bulk-archive")
+            or p.endswith("bulk-unarchive")
+        ):
             return "memory:write"
         if m == "PATCH":
             return "memory:write"
@@ -188,7 +197,13 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
         rec = TokenStore().verify(raw, client_ip=ip)
         if rec:
             return (
-                AuthIdentity(kind="token", name=rec.name, scopes=list(rec.scopes), token_id=rec.id),
+                AuthIdentity(
+                    kind="token",
+                    name=rec.name,
+                    scopes=list(rec.scopes),
+                    token_id=rec.id,
+                    memory_access=rec.memory_access,
+                ),
                 None,
             )
         parsed = parse_bearer(raw)

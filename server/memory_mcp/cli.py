@@ -363,6 +363,50 @@ def delete(
     _print_json(result)
 
 
+# ── archive / unarchive / purge ─────────────────────────────────────────
+@app.command()
+def archive(
+    memory_id: str = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Archive a memory (soft-delete; content is kept and recoverable)."""
+    if not yes:
+        if not typer.confirm(f"Archive memory {memory_id}?"):
+            raise typer.Exit(code=0)
+    _print_json(_run(_store().archive, memory_id))
+
+
+@app.command()
+def unarchive(memory_id: str = typer.Argument(...)) -> None:
+    """Restore an archived memory to the active set."""
+    _print_json(_run(_store().unarchive, memory_id))
+
+
+@app.command()
+def purge(
+    older_than: Optional[int] = typer.Option(
+        None, "--older-than", help="Only purge memories archived more than N days ago."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Permanently delete archived memories."""
+    if not yes:
+        if not typer.confirm("Permanently delete archived memories?"):
+            raise typer.Exit(code=0)
+    from datetime import datetime, timedelta, timezone
+
+    before = (
+        datetime.now(timezone.utc) - timedelta(days=older_than)
+        if older_than and older_than > 0
+        else None
+    )
+
+    def _do() -> int:
+        return _store().purge_archived(before=before)
+
+    _print_json({"purged": _run(_do)})
+
+
 # ── list ────────────────────────────────────────────────────────────────
 @app.command("list")
 def list_cmd(
@@ -370,6 +414,9 @@ def list_cmd(
     scope: Optional[str] = typer.Option(None, "--scope"),
     project: Optional[str] = typer.Option(None, "--project"),
     type: Optional[str] = typer.Option(None, "--type"),
+    archived: bool = typer.Option(
+        False, "--archived", help="List archived memories instead of active ones."
+    ),
     limit: int = typer.Option(50, "--limit"),
     table: bool = typer.Option(True, "--table/--json"),
 ) -> None:
@@ -381,6 +428,7 @@ def list_cmd(
         project=project,
         type=type,
         limit=limit,
+        status="archived" if archived else "active",
     )
     if table:
         _print_results_table(results)
