@@ -2137,6 +2137,17 @@ async function onSaveAndTest() {
   runTest("all", { alreadySaved: true });
 }
 
+async function onTestEmbeddings() {
+  const save = await saveFormValues();
+  if (!save.ok) {
+    if (save.data && save.data.missing) markRequired(save.data.missing);
+    setStatus(`✗ ${save.error}`, "err");
+    return;
+  }
+  setStatus(`✓ Saved to ${save.data.path}\n\nTesting embeddings…`, "ok");
+  runTest("embedding", { alreadySaved: true });
+}
+
 async function onCopyField(attr) {
   const value = getFieldValue(attr);
   if (!value) { setStatus(`${attr} is empty — nothing to copy.`, "warn"); return; }
@@ -3821,6 +3832,7 @@ async function boot() {
   // Configure interactions.
   $("#creds-form").addEventListener("submit", onSave);
   $("#save-and-test").addEventListener("click", onSaveAndTest);
+  if ($("#test-embeddings")) $("#test-embeddings").addEventListener("click", onTestEmbeddings);
   $("#reload-creds").addEventListener("click", loadCredsValues);
   $("#show-secrets").addEventListener("change", (e) => setAllSecrets(e.target.checked));
   const copyCfgPath = $("#copy-config-path");

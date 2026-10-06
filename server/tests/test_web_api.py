@@ -744,6 +744,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="mem-dupes-btn"' in html
     assert 'id="dupes-modal"' in html
     assert 'id="chip-embedding"' in html
+    assert 'id="test-embeddings"' in html
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
