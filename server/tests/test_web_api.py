@@ -733,6 +733,7 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     js = client.get("/static/app.js").text
     assert '"archive"' in js and '"unarchive"' in js
     assert "onToggleArchiveMemory" in js
+    assert "onToggleTokenAccess" in js
     assert "memory_access" in js
     assert "API_TOKEN_STORAGE_KEY" in js
 

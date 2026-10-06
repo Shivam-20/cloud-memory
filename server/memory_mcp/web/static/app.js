@@ -978,6 +978,17 @@ function tokenActionButtons(t, container) {
     });
     container.appendChild(resume);
   }
+  const access = document.createElement("button");
+  access.type = "button";
+  access.className = "btn btn--ghost btn--xs";
+  access.textContent = t.memory_access === "own" ? "Make all-access" : "Make own-only";
+  access.title = "Change which memories this token can see";
+  access.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onToggleTokenAccess(t);
+  });
+  container.appendChild(access);
+
   const del = document.createElement("button");
   del.type = "button";
   del.className = "btn btn--danger btn--xs";
@@ -987,6 +998,23 @@ function tokenActionButtons(t, container) {
     onDeleteToken(t.id, t.name);
   });
   container.appendChild(del);
+}
+
+async function onToggleTokenAccess(t) {
+  const next = t.memory_access === "own" ? "all" : "own";
+  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(t.id)}`, {
+    method: "PATCH",
+    body: { memory_access: next },
+  });
+  if (!ok) {
+    showToast(error || "Update failed", "err");
+    return;
+  }
+  showToast(
+    next === "own" ? "Token scoped to its own memories" : "Token set to all memories",
+    "ok"
+  );
+  loadTokens();
 }
 
 async function loadTokens() {
