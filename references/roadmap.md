@@ -57,9 +57,11 @@ Details: `references/semantic-search-plan.md`.
   `POST .../restore`; CLI `memory history|restore`; UI History modal (View +
   Restore).
 - ⬜ **Dedup / merge** — detect near-duplicates (cosine) and merge. *(needs Phase 2 embeddings)*
-- ⬜ **Explicit links + graph** — `related_ids` (auto-suggested) and a graph view.
+- ✅ **Explicit links + graph** — `related_ids` (frontmatter + index); `link`/
+  `unlink`/`related` + `GET /api/graph`; CLI `memory link|unlink|related|graph`;
+  UI Links section + a Graph modal (SVG).
 
-Deps: dedup benefits from Phase 2 embeddings; versioning is independent.
+Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent.
 
 ## Phase 4 — Identity & collaboration  *(large)*
 
