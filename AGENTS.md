@@ -10,6 +10,7 @@
 - Web UI starts with `memory ui` after installing the server package (`cd server && pip install -e .`).
 - Memory integrates via two paths: local MCP (`memory setup` → `memory mcp install`) or remote HTTP API with Bearer tokens.
 - Search modes: `hybrid` (default), `semantic` (meaning), `keyword`. CLI `memory search "…" --mode semantic`; HTTP `?mode=semantic`; MCP `memory_search(..., mode="semantic")`.
+- Phase 5 (in repo): `GET /metrics`, `MEMORY_RATE_LIMIT_PER_MIN`, PWA, `memory mirror-export|mirror-import`, `memory import-notes`, `memory telegram-run` via telegram-gateway. RD: `rd/phase-5-integrations.md`.
 - Deploy target is OCI: `ubuntu@161.118.181.5` → `/opt/memory`, unit `memory-ui.service`, public `https://llmcontext.duckdns.org`. Deploy with `./scripts/deploy-oci.sh sync` (or `push`); guide in `references/deploy-oci.md`.
 
 ## Memory model

@@ -77,7 +77,10 @@ def test_schema_lists_all_fields(client) -> None:
 
 
 def test_static_assets_served(client) -> None:
-    for path in ("styles.css", "redesign.css", "app.js", "sample-design.css", "sample-design.html"):
+    for path in (
+        "styles.css", "redesign.css", "app.js", "sample-design.css",
+        "sample-design.html", "sw.js", "manifest.webmanifest",
+    ):
         r = client.get(f"/static/{path}")
         assert r.status_code == 200
         assert len(r.text) > 0
@@ -933,6 +936,9 @@ def test_schema_includes_embedding_fields(client) -> None:
     for attr in (
         "embedding_provider", "embedding_model", "embedding_dims",
         "cf_account_id", "cf_api_token",
+        "telegram_gateway_url", "telegram_gateway_token", "telegram_allow_chat_ids",
+        "memory_api_base", "memory_api_token",
+        "rate_limit_per_min", "metrics_token",
     ):
         assert attr in attrs
 

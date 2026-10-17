@@ -56,6 +56,8 @@ from ..config import (
     mask_secrets,
 )
 from ..embeddings import diagnose as diagnose_embedding
+from ..metrics import observe_request, prometheus_text, snapshot as metrics_snapshot
+from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
 from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
@@ -195,7 +197,21 @@ async def auth_middleware(request: Request, call_next):
         if err:
             return JSONResponse(status_code=status, content=_err(err))
         request.state.auth = identity
-    return await call_next(request)
+    limited = rate_limit_check(request)
+    if limited is not None:
+        retry, limit = limited
+        observe_request(request.method, path, 429)
+        return JSONResponse(
+            status_code=429,
+            content=_err(f"rate limit exceeded ({limit}/min)"),
+            headers={"Retry-After": str(retry)},
+        )
+    response = await call_next(request)
+    try:
+        observe_request(request.method, path, response.status_code)
+    except Exception:  # noqa: BLE001
+        pass
+    return response
 
 # ── Response envelope helper ──────────────────────────────────────────────
 def _ok(**data: Any) -> Dict[str, Any]:
@@ -229,6 +245,13 @@ class SaveConfigBody(BaseModel):
     embedding_dims: Optional[Any] = None
     cf_account_id: Optional[str] = None
     cf_api_token: Optional[str] = None
+    telegram_gateway_url: Optional[str] = None
+    telegram_gateway_token: Optional[str] = None
+    telegram_allow_chat_ids: Optional[str] = None
+    memory_api_base: Optional[str] = None
+    memory_api_token: Optional[str] = None
+    rate_limit_per_min: Optional[Any] = None
+    metrics_token: Optional[str] = None
 
 
 class TestBody(BaseModel):
@@ -370,10 +393,83 @@ FIELDS = [
         "token with Workers AI:Read (Account → Workers AI)",
         "Semantic search",
     ),
+    (
+        "Gateway URL",
+        "telegram_gateway_url",
+        False,
+        "telegram-gateway base, e.g. https://dev4help.in/tg",
+        "Telegram capture",
+    ),
+    (
+        "Gateway API token",
+        "telegram_gateway_token",
+        True,
+        "tgw_… from telegram-gateway admin (per-service credential)",
+        "Telegram capture",
+    ),
+    (
+        "Allowed chat IDs",
+        "telegram_allow_chat_ids",
+        False,
+        "comma-separated Telegram chat ids that may store (yours)",
+        "Telegram capture",
+    ),
+    (
+        "Memory API base URL",
+        "memory_api_base",
+        False,
+        "this host, e.g. https://llmcontext.duckdns.org",
+        "Telegram capture",
+    ),
+    (
+        "Memory API token",
+        "memory_api_token",
+        True,
+        "mem_tok_… from Tokens tab (memory:read + memory:write)",
+        "Telegram capture",
+    ),
+    (
+        "Rate limit (req/min)",
+        "rate_limit_per_min",
+        False,
+        "0 = off; per token or IP, /api/health exempt",
+        "API limits",
+    ),
+    (
+        "Metrics scrape token",
+        "metrics_token",
+        True,
+        "optional Bearer for GET /metrics when admin password is set",
+        "API limits",
+    ),
 ]
 
 TYPES = ["note", "fact", "decision", "task", "preference", "reference", "code", "conversation"]
 SCOPES = ["global", "project", "agent", "user"]
+
+
+def _metrics_allowed(request: Request) -> bool:
+    if not auth.is_enabled():
+        return True
+    token = (os.environ.get("MEMORY_METRICS_TOKEN") or "").strip()
+    if not token:
+        try:
+            token = (Config.load(allow_partial=True).metrics_token or "").strip()
+        except Exception:  # noqa: BLE001
+            token = ""
+    if token:
+        got = request.headers.get("authorization") or ""
+        if got.lower().startswith("bearer ") and got.split(None, 1)[1].strip() == token:
+            return True
+    identity, err, _status = auth.authorize_request(request)
+    if err:
+        return False
+    if identity is None:
+        return False
+    if getattr(identity, "kind", "") == "admin":
+        return True
+    scopes = getattr(identity, "scopes", ()) or ()
+    return "admin" in scopes
 
 
 # ── Health ────────────────────────────────────────────────────────────────
@@ -381,6 +477,21 @@ SCOPES = ["global", "project", "agent", "user"]
 def health() -> Dict[str, Any]:
     """Lightweight liveness probe used by the launcher's wait-for-ready loop."""
     return _ok(status="ok")
+
+
+@app.get("/metrics", tags=["meta"], include_in_schema=False)
+def prometheus_metrics(request: Request) -> Response:
+    if not _metrics_allowed(request):
+        return JSONResponse(status_code=401, content=_err("metrics auth required"))
+    return Response(
+        content=prometheus_text(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
+@app.get("/api/metrics", tags=["meta"])
+def api_metrics() -> Dict[str, Any]:
+    return _ok(**metrics_snapshot())
 
 
 # ── Public API docs for LLMs / integrators ────────────────────────────────
@@ -583,6 +694,11 @@ def save_config(body: SaveConfigBody) -> Dict[str, Any]:
                 updates[attr] = int(raw) if raw else DEFAULTS["embedding_dims"]
             except ValueError:
                 updates[attr] = DEFAULTS["embedding_dims"]
+        elif attr == "rate_limit_per_min":
+            try:
+                updates[attr] = max(0, int(raw)) if raw else 0
+            except ValueError:
+                updates[attr] = 0
         else:
             updates[attr] = raw
 
@@ -1986,7 +2102,7 @@ async def import_all(request: Request) -> Dict[str, Any]:
 # Assets whose change should invalidate the browser cache of index.html's
 # <link>/<script> URLs. The version is computed from their size+mtime so UI
 # deploys take effect without a manual `?v=` bump.
-_ASSET_FILES = ("styles.css", "redesign.css", "app.js")
+_ASSET_FILES = ("styles.css", "redesign.css", "app.js", "sw.js", "manifest.webmanifest")
 
 
 def _asset_version() -> str:
@@ -1998,6 +2114,27 @@ def _asset_version() -> str:
         except OSError:
             h.update(f"{name}:missing".encode())
     return h.hexdigest()[:10]
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "sw.js",
+        media_type="application/javascript; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "Service-Worker-Allowed": "/",
+        },
+    )
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def web_manifest() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "manifest.webmanifest",
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/")

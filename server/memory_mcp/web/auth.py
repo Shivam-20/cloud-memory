@@ -19,7 +19,7 @@ SESSION_TTL = 60 * 60 * 24 * 2
 LOGIN_WINDOW_SEC = 15 * 60
 LOGIN_MAX_FAILURES = 5
 
-PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me"}
+PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me", "/metrics"}
 OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
 ADMIN_COOKIE_ONLY_PREFIXES = (
     "/api/config", "/api/test", "/api/tokens", "/api/audit",
@@ -177,7 +177,7 @@ def required_scope(method: str, path: str) -> Optional[str]:
         # Static form metadata (types/scopes/field labels) — non-secret, needed
         # by the UI for token sessions.
         return "memory:read"
-    if path == "/api/status":
+    if path == "/api/status" or path == "/api/metrics":
         return "memory:read"
     if path == "/api/stats" or path.startswith("/api/memories"):
         if m == "GET":

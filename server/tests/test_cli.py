@@ -20,7 +20,10 @@ def test_help_lists_commands():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     out = result.stdout
-    for cmd in ["setup", "store", "search", "get", "download", "update", "delete", "list", "stats", "config"]:
+    for cmd in [
+        "setup", "store", "search", "get", "download", "update", "delete",
+        "list", "stats", "config", "mirror-export", "import-notes", "telegram-run",
+    ]:
         assert cmd in out
 
 

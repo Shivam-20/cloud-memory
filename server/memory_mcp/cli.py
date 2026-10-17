@@ -768,6 +768,74 @@ def _print_results_table(results: List[dict]) -> None:
     )
 
 
+# ── Phase 5: mirror / notes / telegram ──────────────────────────────────
+@app.command("mirror-export")
+def mirror_export_cmd(
+    dest: str = typer.Argument(..., help="Directory to write memories/<id>.md into."),
+    commit: bool = typer.Option(False, "--commit", help="git add + commit if dest is a git repo."),
+) -> None:
+    """Export memories as a markdown folder (Obsidian/git mirror)."""
+    from .mirror import export_dir, git_commit
+
+    try:
+        res = export_dir(_store(), Path(dest))
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]Wrote {res['count']} files → {res['dir']}[/green]")
+    if commit:
+        msg = git_commit(Path(dest))
+        console.print(msg or "[yellow]not a git repo; skipped commit[/yellow]")
+
+
+@app.command("mirror-import")
+def mirror_import_cmd(
+    src: str = typer.Argument(..., help="Directory with memories/<id>.md (or loose .md files)."),
+) -> None:
+    """Import a markdown mirror (skips ids that already exist)."""
+    from .mirror import import_dir
+
+    try:
+        res = import_dir(_store(), Path(src))
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]Imported {res['count']}[/green] · skipped {len(res['skipped'])} · errors {len(res['errors'])}"
+    )
+
+
+@app.command("import-notes")
+def import_notes_cmd(
+    path: str = typer.Argument(..., help="bookmarks.html, .md, vault dir, or Notion zip."),
+) -> None:
+    """Import Obsidian/Notion markdown or Netscape bookmarks."""
+    from .notes_import import import_notes
+
+    try:
+        res = import_notes(_store(), Path(path))
+    except (ConfigError, FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]Imported {res['count']}[/green] · skipped {len(res.get('skipped') or [])} · errors {len(res.get('errors') or [])}"
+    )
+
+
+@app.command("telegram-run")
+def telegram_run_cmd(
+    poll: float = typer.Option(2.0, "--poll", help="Seconds between gateway polls."),
+) -> None:
+    """Poll telegram-gateway and store /remember messages as memories."""
+    from .telegram_capture import TelegramError, run_forever
+
+    try:
+        run_forever(poll_sec=poll)
+    except TelegramError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+
 # ── auto-detection helpers ──────────────────────────────────────────────
 def _auto_project() -> Optional[str]:
     """Derive a project id from cwd basename if not specified."""

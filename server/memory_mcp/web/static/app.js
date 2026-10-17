@@ -1838,6 +1838,13 @@ async function copyText(text) {
 const CFG_SECTION_META = {
   MongoDB: { title: "MongoDB Atlas", desc: "Full-text search index", test: "mongo" },
   "Cloudflare R2": { title: "Cloudflare R2", desc: "Markdown content store", test: "r2" },
+  "Semantic search": { title: "Semantic search", desc: "Cloudflare Workers AI embeddings", test: null },
+  "Telegram capture": {
+    title: "Telegram capture",
+    desc: "Bot via telegram-gateway — paste mem_tok_… from the Tokens tab",
+    test: null,
+  },
+  "API limits": { title: "API limits", desc: "Rate limit and /metrics scrape token", test: null },
 };
 const CFG_ADVANCED_R2 = new Set(["r2_endpoint", "r2_public_base", "r2_presign_ttl"]);
 
@@ -1849,7 +1856,7 @@ function createCfgInput(f) {
   input.dataset.attr = f.attr;
   input.dataset.secret = f.secret ? "1" : "0";
   if (f.secret) input.classList.add("cfgv-secret");
-  if (f.attr === "r2_presign_ttl") {
+  if (f.attr === "r2_presign_ttl" || f.attr === "rate_limit_per_min") {
     input.inputMode = "numeric";
     input.pattern = "[0-9]*";
     input.addEventListener("input", () => {
@@ -1858,13 +1865,19 @@ function createCfgInput(f) {
   }
   if (f.attr === "r2_endpoint") input.placeholder = "Auto: https://<account>.r2.cloudflarestorage.com";
   if (f.attr === "r2_public_base") input.placeholder = "Leave blank for private bucket";
+  if (f.attr === "telegram_gateway_url") input.placeholder = "https://dev4help.in/tg";
+  if (f.attr === "telegram_gateway_token") input.placeholder = "tgw_…";
+  if (f.attr === "telegram_allow_chat_ids") input.placeholder = "123456789";
+  if (f.attr === "memory_api_base") input.placeholder = "https://llmcontext.duckdns.org";
+  if (f.attr === "memory_api_token") input.placeholder = "mem_tok_… from Tokens tab";
+  if (f.attr === "rate_limit_per_min") input.placeholder = "0";
   return input;
 }
 
 function createCfgField(f) {
   const field = document.createElement("label");
   field.className = "cfgv-field";
-  if (f.attr === "r2_presign_ttl") field.classList.add("cfgv-field--narrow");
+  if (f.attr === "r2_presign_ttl" || f.attr === "rate_limit_per_min") field.classList.add("cfgv-field--narrow");
   field.dataset.attr = f.attr;
 
   const lbl = document.createElement("span");
@@ -4198,6 +4211,10 @@ async function boot() {
   // (auto-loads the Memories first page, a memory id, filters, etc.).
   await loadCredsValues();
   routeFromHash();
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
 }
 
 document.addEventListener("DOMContentLoaded", init);

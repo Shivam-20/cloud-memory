@@ -80,18 +80,24 @@ Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent
 
 Touches auth, tokens, UI; treat as a project.
 
-## Phase 5 — Integrations & reach  *(ongoing)*
+## Phase 5 — Integrations & reach  *(in progress)*
 
-- Capture: Slack/Telegram bot, browser extension (reuse `telegram-gateway`, `save-links`).
-- Git sync (markdown mirror) + import from Obsidian/Notion/bookmarks.
-- Observability (`/metrics`, latency/error dashboard, uptime probe).
-- Rate limiting; mobile PWA (installable, offline read).
+- ✅ **Telegram capture** — `memory telegram-run` polls telegram-gateway inbound (`/v1/inbound/updates`) and POSTs to the memory HTTP API. Slack / browser extension / save-links still later.
+- ✅ **Git markdown mirror** — `memory mirror-export` / `mirror-import` (`memories/<id>.md`; optional `--commit`).
+- ✅ **Obsidian / Notion / bookmarks import** — `memory import-notes`.
+- ✅ **`GET /metrics`** Prometheus text + `GET /api/metrics` JSON. Uptime probe remains `scripts/uptime-check.sh`.
+- ✅ **Rate limiting** — `MEMORY_RATE_LIMIT_PER_MIN` (default off).
+- ✅ **PWA** — `/manifest.webmanifest` + `/sw.js` (offline read of cached list).
+- ⬜ Slack bot, Chrome “save this”, save-links wiring.
+- ⬜ Hosted Prometheus scrape + Grafana.
+
+Details: `rd/phase-5-integrations.md`, `references/phase-5.md`.
 
 ## Suggested immediate next step
 
 Phases 0–4 are largely shipped (Phase 2 semantic search + Phase 3 dedup/merge
 landed). Next up: **scoped tokens** (project/tag-restricted) or **Phase 4 SSO**,
-then **Phase 5** (rate limiting, `/metrics`, PWA, capture integrations).
+then remaining Phase 5 (Slack/browser capture, Prometheus scrape).
 
 To activate semantic search + dedup on prod: set `embedding_provider =
 "cloudflare"` + a Workers AI token in **Configure → Semantic search**, then run

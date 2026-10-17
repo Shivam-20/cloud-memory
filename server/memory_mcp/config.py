@@ -59,7 +59,15 @@ def creds_path() -> Path:
 
 
 # Keys considered secret — masked in `config show`.
-SECRET_KEYS = {"mongodb_uri", "r2_access_key_id", "r2_secret_access_key", "cf_api_token"}
+SECRET_KEYS = {
+    "mongodb_uri",
+    "r2_access_key_id",
+    "r2_secret_access_key",
+    "cf_api_token",
+    "telegram_gateway_token",
+    "memory_api_token",
+    "metrics_token",
+}
 
 # Backend credentials persisted in the SQLite store instead of config.toml.
 CREDENTIAL_KEYS = frozenset(
@@ -69,6 +77,9 @@ CREDENTIAL_KEYS = frozenset(
         "r2_access_key_id",
         "r2_secret_access_key",
         "cf_api_token",
+        "telegram_gateway_token",
+        "memory_api_token",
+        "metrics_token",
     }
 )
 
@@ -82,6 +93,9 @@ DEFAULTS: Dict[str, Any] = {
     "embedding_provider": "none",
     "embedding_model": "@cf/baai/bge-base-en-v1.5",
     "embedding_dims": 768,
+    "telegram_gateway_url": "https://dev4help.in/tg",
+    "memory_api_base": "https://llmcontext.duckdns.org",
+    "rate_limit_per_min": 0,
 }
 
 # Mapping of UPPER_SNAKE env var → lower_snake config key.
@@ -102,6 +116,13 @@ ENV_MAP: Dict[str, str] = {
     "MEMORY_EMBEDDING_DIMS": "embedding_dims",
     "CF_ACCOUNT_ID": "cf_account_id",
     "CF_API_TOKEN": "cf_api_token",
+    "TELEGRAM_GATEWAY_URL": "telegram_gateway_url",
+    "TELEGRAM_GATEWAY_API_TOKEN": "telegram_gateway_token",
+    "TELEGRAM_ALLOW_CHAT_IDS": "telegram_allow_chat_ids",
+    "MEMORY_API_BASE": "memory_api_base",
+    "MEMORY_API_TOKEN": "memory_api_token",
+    "MEMORY_RATE_LIMIT_PER_MIN": "rate_limit_per_min",
+    "MEMORY_METRICS_TOKEN": "metrics_token",
 }
 
 
@@ -211,6 +232,15 @@ class Config:
     embedding_dims: int = DEFAULTS["embedding_dims"]
     cf_account_id: str = ""
     cf_api_token: str = ""
+
+    # Phase 5 — Telegram capture, API workers, rate limit
+    telegram_gateway_url: str = DEFAULTS["telegram_gateway_url"]
+    telegram_gateway_token: str = ""
+    telegram_allow_chat_ids: str = ""
+    memory_api_base: str = DEFAULTS["memory_api_base"]
+    memory_api_token: str = ""
+    rate_limit_per_min: int = DEFAULTS["rate_limit_per_min"]
+    metrics_token: str = ""
 
     # ── Derived helpers ──────────────────────────────────────────────
     @property
@@ -347,11 +377,11 @@ def _read_file() -> Dict[str, Any]:
 
 def _coerce(key: str, value: Any) -> Any:
     """Coerce string env/file values to the right Python type."""
-    if key == "r2_presign_ttl":
+    if key in {"r2_presign_ttl", "embedding_dims", "rate_limit_per_min"}:
         try:
             return int(value)
         except (TypeError, ValueError):
-            return DEFAULTS["r2_presign_ttl"]
+            return DEFAULTS.get(key, 0)
     return value
 
 
