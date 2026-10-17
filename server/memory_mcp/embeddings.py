@@ -93,7 +93,7 @@ class CloudflareEmbedder:
     """Embeddings via Cloudflare Workers AI."""
 
     def __init__(self, cfg: Config):
-        self._account = cfg.r2_account_id
+        self._account = cfg.embedding_account_id
         self._token = cfg.cf_api_token
         self._model = cfg.embedding_model
         self._dims = int(cfg.embedding_dims or 768)
@@ -152,10 +152,10 @@ def diagnose(cfg: Config) -> Dict[str, Any]:
         return {"ok": True, "message": "Embeddings are disabled (provider = none)."}
     if not cfg.cf_api_token:
         return {"ok": False, "message": "Cloudflare API token is not set."}
-    if not cfg.r2_account_id:
+    if not cfg.embedding_account_id:
         return {
             "ok": False,
-            "message": "Cloudflare account ID (R2 account) is not set — Workers AI needs it.",
+            "message": "Cloudflare account ID is not set — set cf_account_id (Workers AI) or R2 account ID.",
         }
     emb = CloudflareEmbedder(cfg)
     try:
@@ -172,19 +172,19 @@ def diagnose(cfg: Config) -> Dict[str, Any]:
                 )
             elif status == "valid":
                 accounts = emb.accessible_accounts()
-                if accounts is not None and cfg.r2_account_id not in accounts:
+                if accounts is not None and cfg.embedding_account_id not in accounts:
                     msg += (
                         "\nToken check: the token is valid but can only see account(s) "
-                        f"{', '.join(accounts) or '(none)'} — not {cfg.r2_account_id}. "
-                        "Use the matching account ID, or add this account to the token's "
-                        "'Account Resources'."
+                        f"{', '.join(accounts) or '(none)'} — not {cfg.embedding_account_id}. "
+                        "Set cf_account_id to the Workers AI account (it can differ from R2), "
+                        "or add this account to the token's 'Account Resources'."
                     )
                 else:
                     msg += (
                         "\nToken check: the token is valid, so it is missing the Workers AI "
                         "permission. Create a token with Permission = Account → Workers AI → "
                         "Read and this account "
-                        f"({cfg.r2_account_id}) under 'Account Resources': "
+                        f"({cfg.embedding_account_id}) under 'Account Resources': "
                         "https://dash.cloudflare.com/profile/api-tokens"
                     )
             else:

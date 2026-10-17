@@ -27,6 +27,22 @@ def test_cosine():
     assert cosine([0, 0], [1, 1]) == 0.0
 
 
+def test_embed_truncates_huge_content(store):
+    s, _ = store
+    seen = []
+
+    class Capture(FakeEmbedder):
+        def embed_one(self, text):
+            seen.append(text)
+            return super().embed_one(text)
+
+    s._embedder = Capture()
+    from memory_mcp.store import _EMBED_MAX_CHARS
+
+    s.store(content="JWT " + ("x" * (_EMBED_MAX_CHARS + 5000)), title="big")
+    assert seen and len(seen[0]) == _EMBED_MAX_CHARS
+
+
 def test_embed_written_on_store(store):
     s, _ = store
     s._embedder = FakeEmbedder()
@@ -177,3 +193,34 @@ def test_diagnose_success(monkeypatch):
     monkeypatch.setattr(embeddings, "_request", fake_request)
     res = embeddings.diagnose(cfg)
     assert res["ok"] is True and "3-dim" in res["message"]
+
+
+def test_embedder_uses_cf_account_id_not_r2(monkeypatch):
+    from memory_mcp.config import Config
+    from memory_mcp.embeddings import CloudflareEmbedder
+    from memory_mcp import embeddings
+
+    seen = {}
+
+    def fake_request(url, token, *, payload=None):
+        seen["url"] = url
+        return {"success": True, "result": {"data": [[0.1, 0.2, 0.3]]}}
+
+    monkeypatch.setattr(embeddings, "_request", fake_request)
+    cfg = Config(
+        embedding_provider="cloudflare",
+        r2_account_id="r2acct",
+        cf_account_id="aiacct",
+        cf_api_token="tok",
+        embedding_dims=3,
+    )
+    CloudflareEmbedder(cfg).embed_one("x")
+    assert "aiacct" in seen["url"]
+    assert "r2acct" not in seen["url"]
+
+
+def test_embedding_account_id_falls_back_to_r2():
+    from memory_mcp.config import Config
+
+    assert Config(r2_account_id="r2").embedding_account_id == "r2"
+    assert Config(cf_account_id="ai", r2_account_id="r2").embedding_account_id == "ai"

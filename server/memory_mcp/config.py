@@ -100,6 +100,7 @@ ENV_MAP: Dict[str, str] = {
     "MEMORY_EMBEDDING_PROVIDER": "embedding_provider",
     "MEMORY_EMBEDDING_MODEL": "embedding_model",
     "MEMORY_EMBEDDING_DIMS": "embedding_dims",
+    "CF_ACCOUNT_ID": "cf_account_id",
     "CF_API_TOKEN": "cf_api_token",
 }
 
@@ -208,6 +209,7 @@ class Config:
     embedding_provider: str = DEFAULTS["embedding_provider"]
     embedding_model: str = DEFAULTS["embedding_model"]
     embedding_dims: int = DEFAULTS["embedding_dims"]
+    cf_account_id: str = ""
     cf_api_token: str = ""
 
     # ── Derived helpers ──────────────────────────────────────────────
@@ -228,11 +230,16 @@ class Config:
             [self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key]
         )
 
+    @property
+    def embedding_account_id(self) -> str:
+        """Account used for Workers AI. Falls back to the R2 account when unset."""
+        return (self.cf_account_id or self.r2_account_id or "").strip()
+
     def is_embedding_configured(self) -> bool:
         """Semantic search is usable (provider cloudflare + token + account)."""
         if (self.embedding_provider or "none").strip().lower() != "cloudflare":
             return False
-        return bool(self.cf_api_token and self.r2_account_id)
+        return bool(self.cf_api_token and self.embedding_account_id)
 
     def is_complete(self) -> bool:
         return self.is_mongo_configured() and self.is_r2_configured()

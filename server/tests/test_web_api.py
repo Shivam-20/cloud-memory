@@ -928,7 +928,10 @@ def test_links_api(web_with_store) -> None:
 def test_schema_includes_embedding_fields(client) -> None:
     data = client.get("/api/schema").json()
     attrs = [f["attr"] for f in data["fields"]]
-    for attr in ("embedding_provider", "embedding_model", "embedding_dims", "cf_api_token"):
+    for attr in (
+        "embedding_provider", "embedding_model", "embedding_dims",
+        "cf_account_id", "cf_api_token",
+    ):
         assert attr in attrs
 
 
@@ -943,11 +946,14 @@ def test_embedding_config_roundtrip(tmp_path, monkeypatch) -> None:
     cfg.embedding_provider = "cloudflare"
     cfg.cf_api_token = "cf-token"
     cfg.r2_account_id = "acct"
+    cfg.cf_account_id = "aiacct"
     cfg.save()
 
     cfg2 = Config.load(allow_partial=True)
     assert cfg2.embedding_provider == "cloudflare"
     assert cfg2.cf_api_token == "cf-token"
+    assert cfg2.cf_account_id == "aiacct"
+    assert cfg2.embedding_account_id == "aiacct"
     assert cfg2.is_embedding_configured() is True
 
 

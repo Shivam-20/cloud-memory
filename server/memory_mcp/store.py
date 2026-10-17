@@ -42,6 +42,9 @@ from .r2 import R2Client, R2Error
 
 log = logging.getLogger(__name__)
 
+# Workers AI context is far smaller than stored skill dumps (multi-MB).
+_EMBED_MAX_CHARS = 8000
+
 # Fail fast on unreachable MongoDB (matches audit store; avoids 30s default hang).
 MONGO_TIMEOUT_MS = 3000
 MONGO_CLIENT_KWARGS = {
@@ -252,6 +255,9 @@ class MemoryStore:
         text = f"{title or ''}\n{content or ''}".strip()
         if not text:
             return None
+        # Workers AI rejects oversized payloads (skill dumps can be MBs).
+        if len(text) > _EMBED_MAX_CHARS:
+            text = text[:_EMBED_MAX_CHARS]
         try:
             return self._embedder.embed_one(text)
         except Exception:  # noqa: BLE001 — embedding must never break a write

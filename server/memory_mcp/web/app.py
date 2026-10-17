@@ -227,6 +227,7 @@ class SaveConfigBody(BaseModel):
     embedding_provider: Optional[str] = None
     embedding_model: Optional[str] = None
     embedding_dims: Optional[Any] = None
+    cf_account_id: Optional[str] = None
     cf_api_token: Optional[str] = None
 
 
@@ -353,6 +354,13 @@ FIELDS = [
         "embedding_dims",
         False,
         "must match the model; 768 for bge-base",
+        "Semantic search",
+    ),
+    (
+        "Workers AI account ID",
+        "cf_account_id",
+        False,
+        "blank = R2 account; set if Workers AI is on a different Cloudflare account",
         "Semantic search",
     ),
     (
