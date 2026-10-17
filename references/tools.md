@@ -37,18 +37,23 @@ memory_store(
 
 ## memory_search
 
-Full-text search (`$text`) with optional filters. Returns previews (no `content`).
+Search with optional filters. Returns previews (no `content`).
 
 | Arg | Type | Default | Notes |
 |---|---|---|---|
 | `query` | str | — | empty string = match-all (recent) |
+| `mode` | str | `hybrid` | `keyword` (full-text `$text`), `semantic` (vector meaning), `hybrid` (both, RRF) |
 | `tags` | [str]? | — | match memories with **any** of these tags |
 | `scope` | str? | — | |
 | `project` | str? | — | |
 | `type` | str? | — | |
 | `limit` | int | 20 | 1–200 |
 
-Results sorted by text score when `query` is non-empty; otherwise newest first.
+CLI: `memory search "auth strategy" --mode semantic`.
+MCP: `memory_search(query="auth strategy", mode="semantic")`.
+HTTP: `GET /api/memories?q=auth+strategy&mode=semantic`.
+
+`semantic`/`hybrid` fall back to keyword if embeddings are off. Empty `query` is newest-first (mode unused).
 Each result adds `snippet` (flattened, ≤160 chars) and `score` (when scored).
 
 ## memory_get

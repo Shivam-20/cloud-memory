@@ -32,7 +32,7 @@ each (`memory store`, `memory search`, …).
 | Tool | Purpose |
 |---|---|
 | `memory_store` | write `.md` to R2 + index in Mongo |
-| `memory_search` | full-text + filters → previews |
+| `memory_search` | hybrid/semantic/keyword search → previews (`mode="semantic"`) |
 | `memory_get` / `memory_download` | full content / raw `.md` or presigned URL |
 | `memory_update` / `memory_delete` | edit / remove (both stores) |
 | `memory_list` / `memory_stats` | browse / counts |
@@ -44,8 +44,9 @@ Args/details: `../references/tools.md`, `../references/cli.md`.
 1. **Storing** — pick `type` (`note`/`fact`/`decision`/`task`/`preference`/
    `reference`/`code`/`conversation`), add `tags`, choose `scope`
    (`global` default, or `project`/`agent`/`user`). One idea per memory.
-2. **Searching** — `memory_search` returns previews; use `memory_get`/
-   `memory_download` once you've found the match.
+2. **Searching** — `memory_search(query="…", mode="hybrid")` returns previews.
+   `mode="semantic"` for meaning; CLI: `memory search "…" --mode semantic`.
+   Then `memory_get`/`memory_download` for the match.
 3. **Maintaining** — `memory_update` (only changed fields), `memory_delete`.
 
 Default scope `global` unless truly project-specific — that's what makes
@@ -57,7 +58,7 @@ memories useful across tools.
 memory_store(content="Decided on JWT (RS256). Access 15m, refresh 30d.",
              title="Use JWT for stateless auth", type="decision",
              tags=["auth","backend"], scope="project", project="myapp", agent="codex")
-memory_search(query="authentication strategy")
+memory_search(query="authentication strategy", mode="semantic")
 memory_get(memory_id="abc123de")
 ```
 

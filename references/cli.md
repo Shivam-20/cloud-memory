@@ -49,11 +49,13 @@ memory store --content <md> [--title T] [--type T] [--tag T]... [--scope S]
 ## search
 
 ```
-memory search [QUERY] [--tag T]... [--scope S] [--project P] [--type T]
+memory search [QUERY] [--mode hybrid|semantic|keyword]
+              [--tag T]... [--scope S] [--project P] [--type T]
               [--limit N] [--table|--json]
 ```
 
-Empty `QUERY` returns recent items (match-all). Default output is a table.
+Empty `QUERY` returns recent items (match-all). Default `--mode hybrid`.
+Use `--mode semantic` for meaning (Workers AI embeddings). Default output is a table.
 
 ## get
 
@@ -118,6 +120,7 @@ memory store -c "Pick Postgres 16 for the main DB." --type decision \
 
 # Recall
 memory search "database choice"
+memory search "what DB did we pick" --mode semantic
 memory search "" --tag db --table
 
 # Export

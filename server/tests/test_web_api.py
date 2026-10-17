@@ -307,6 +307,8 @@ def test_skill_prompt_includes_mcp_setup(client) -> None:
     assert "memory_search" in prompt
     assert "START HERE" in prompt
     assert "Path B" in prompt or "Local MCP" in prompt
+    assert "mode=semantic" in prompt
+    assert "--mode semantic" in prompt
 
 
 def test_openapi_and_docs_available(client) -> None:

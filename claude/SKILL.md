@@ -48,7 +48,7 @@ Full provisioning steps: [`../references/setup.md`](../references/setup.md).
 | Tool | Purpose |
 |---|---|
 | `memory_store` | write `.md` to R2 + index in Mongo |
-| `memory_search` | full-text + filters → previews |
+| `memory_search` | hybrid/semantic/keyword search → previews (`mode="semantic"`) |
 | `memory_get` | full content (fetches from R2) |
 | `memory_download` | raw `.md` or presigned URL |
 | `memory_update` | edit fields (rewrites R2 + Mongo) |
@@ -64,8 +64,10 @@ CLI mirrors each (`memory store`, `memory search`, …). Args/details:
 1. **Storing** — pick `type` (`note`/`fact`/`decision`/`task`/`preference`/
    `reference`/`code`/`conversation`), add `tags`, choose `scope`
    (`global` default, or `project`/`agent`/`user`). One idea per memory.
-2. **Searching** — `memory_search` returns previews (snippet + metadata). Use
-   `memory_get`/`memory_download` only once you've found the right match.
+2. **Searching** — `memory_search(query="…", mode="hybrid")` returns previews.
+   Use `mode="semantic"` for meaning, `mode="keyword"` for full-text. CLI:
+   `memory search "…" --mode semantic`. Then `memory_get`/`memory_download`
+   only for the best match.
 3. **Maintaining** — `memory_update` (only changed fields), `memory_delete`,
    `memory_list`, `memory_stats`.
 
@@ -83,7 +85,7 @@ memory_store(
     scope="project", project="myapp", agent="claude",
 )
 # recall
-memory_search(query="authentication strategy")
+memory_search(query="authentication strategy", mode="semantic")
 memory_get(memory_id="abc123de")
 ```
 

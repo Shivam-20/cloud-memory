@@ -94,7 +94,9 @@ orphan index; an R2 failure leaves nothing indexed). `delete` removes Mongo
 
 2. **Searching** — when the user wants to *recall*:
    - Use `memory_search` with a natural-language query; results are previews
-     (metadata + snippet). Refine with `tags`/`scope`/`project`/`type` filters.
+     (metadata + snippet). Pass `mode="hybrid"` (default), `mode="semantic"`
+     (meaning), or `mode="keyword"` (full-text). CLI: `--mode semantic`.
+     Refine with `tags`/`scope`/`project`/`type` filters.
    - Use `memory_get` (full content) or `memory_download` (the raw `.md` or a
      presigned URL) only when previews show the right match — avoids fetching
      large content unnecessarily.
@@ -111,7 +113,7 @@ tools.
 | MCP tool | CLI | Purpose |
 |---|---|---|
 | `memory_store` | `memory store` | write `.md` to R2 + index in Mongo |
-| `memory_search` | `memory search` | full-text + filters → previews |
+| `memory_search` | `memory search [--mode hybrid\|semantic\|keyword]` | hybrid/semantic/keyword search → previews |
 | `memory_get` | `memory get <id>` | full content (fetches from R2) |
 | `memory_download` | `memory download <id>` | raw `.md` or presigned URL |
 | `memory_update` | `memory update <id>` | edit fields (rewrites R2 + Mongo) |
@@ -134,6 +136,7 @@ Rotation every 90d. Rejected opaque session IDs (stateful)." \
 
 # Recall
 memory search "authentication strategy"
+memory search "how do we auth" --mode semantic
 memory search "" --tag auth --scope project        # browse by tag
 memory get abc123de                                 # full content
 memory download abc123de --out decision.md          # save the .md locally
@@ -141,14 +144,14 @@ memory download abc123de --out decision.md          # save the .md locally
 
 Via MCP (inside an agent), the same operations are tool calls:
 `memory_store(content=..., type="decision", tags=["auth"])`, then
-`memory_search(query="authentication strategy")`.
+`memory_search(query="authentication strategy", mode="hybrid")`.
 
 ## Defaults & rules
 
 - **One memory = one `.md` file.** Every memory is portable and downloadable.
 - **R2 bucket is private** by default; downloads use presigned URLs (default
   TTL 1h). Set `R2_PUBLIC_BASE` only if you want shareable public links.
-- **`embedding` field is reserved** for Phase 2 semantic search (Cloudflare Workers AI, 768-dim) — always null until that ships.
+- **Search default is `hybrid`.** Use `--mode semantic` / `mode="semantic"` for meaning (Workers AI embeddings). Falls back to keyword if embeddings are off.
 - **Scope default is `global`.** Use `project`/`agent`/`user` to constrain.
 - **Project auto-detected from cwd** if not specified; override with `--project`.
 - Never log or echo raw secrets; `config show` masks them.
@@ -185,7 +188,7 @@ skills dir; `restore.sh` also registers the MCP server.
 
 Phased build order: [`references/roadmap.md`](references/roadmap.md).
 
-- **Semantic search (Phase 2, locked, not built):** Cloudflare Workers AI
-  `@cf/baai/bge-base-en-v1.5`, **768-dim**, stored in the existing `embedding`
-  field; in-app cosine hybrid with `$text`. M0 Atlas stays the search index.
+- **Semantic search (Phase 2, shipped):** Cloudflare Workers AI
+  `@cf/baai/bge-base-en-v1.5`, **768-dim**. Use `memory search --mode semantic`
+  / `mode=semantic`. Hybrid (default) fuses vector + `$text`.
   Plan: [`references/semantic-search-plan.md`](references/semantic-search-plan.md).

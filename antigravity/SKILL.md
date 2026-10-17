@@ -53,7 +53,7 @@ Default `scope=global` so memories work across tools.
 memory_store(content="Use JWT (RS256). Access 15m, refresh 30d.",
              title="Use JWT for stateless auth", type="decision",
              tags=["auth"], scope="project", project="myapp", agent="antigravity")
-memory_search(query="authentication")
+memory_search(query="authentication", mode="semantic")
 memory_get(memory_id="abc123de")
 ```
 

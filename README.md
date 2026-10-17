@@ -10,6 +10,7 @@ memory store --type decision --tag auth \
   --content "RS256. Access 15m, refresh 30d. Rejected opaque sessions."
 
 memory search "authentication strategy"
+memory search "how do we auth" --mode semantic
 ```
 
 ---
@@ -158,6 +159,7 @@ Rotation every 90d. Rejected opaque session IDs (stateful)." \
 
 # Search (previews + snippets)
 memory search "authentication strategy"
+memory search "how do we auth" --mode semantic
 memory search "" --tag auth --scope project
 
 # Full content / download
@@ -181,7 +183,7 @@ Both surfaces share the same core. CLI for humans; MCP for live agents.
 | MCP tool | CLI | Purpose |
 |---|---|---|
 | `memory_store` | `memory store` | Write `.md` to R2 + index in Mongo |
-| `memory_search` | `memory search` | Full-text + filters → previews |
+| `memory_search` | `memory search [--mode hybrid\|semantic\|keyword]` | Hybrid / semantic / keyword search → previews |
 | `memory_get` | `memory get <id>` | Full content (fetch from R2) |
 | `memory_download` | `memory download <id>` | Raw `.md` or presigned URL |
 | `memory_update` | `memory update <id>` | Patch fields; rewrite R2 + Mongo |

@@ -9,6 +9,7 @@ Examples:
     memory store --title "Use JWT" --type decision --tag auth --tag backend \\
         --content "Decided on JWT (RS256)..."
     memory search "authentication"
+    memory search "auth strategy" --mode semantic
     memory get abc123
     memory download abc123 --url
     memory delete abc123
@@ -254,17 +255,25 @@ def store(
 # ── search ──────────────────────────────────────────────────────────────
 @app.command()
 def search(
-    query: str = typer.Argument("", help="Full-text query (empty = recent)."),
+    query: str = typer.Argument("", help="Search query (empty = recent)."),
     tag: List[str] = typer.Option([], "--tag"),
     scope: Optional[str] = typer.Option(None, "--scope"),
     project: Optional[str] = typer.Option(None, "--project"),
     type: Optional[str] = typer.Option(None, "--type"),
     limit: int = typer.Option(20, "--limit"),
+    mode: str = typer.Option(
+        "hybrid",
+        "--mode",
+        help="keyword | semantic | hybrid (default hybrid).",
+    ),
     table: bool = typer.Option(
         True, "--table/--json", help="Pretty table vs raw JSON."
     ),
 ) -> None:
-    """Search memories by full text + filters."""
+    """Search memories (keyword, semantic, or hybrid)."""
+    mode_v = (mode or "hybrid").strip().lower()
+    if mode_v not in ("keyword", "semantic", "hybrid"):
+        mode_v = "hybrid"
     results = _run(
         _store().search,
         query,
@@ -273,6 +282,7 @@ def search(
         project=project,
         type=type,
         limit=limit,
+        mode=mode_v,
     )
     if table:
         _print_results_table(results)

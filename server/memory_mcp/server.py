@@ -90,18 +90,31 @@ def create_server() -> FastMCP:
         project: Optional[str] = None,
         type: Optional[str] = None,
         limit: int = 20,
+        mode: str = "hybrid",
     ) -> str:
-        """Full-text search across memories. Returns previews (metadata + snippet).
+        """Search memories. Returns previews (metadata + snippet).
 
         Args:
-            query: Search text (Mongo $text). Empty query returns recent items.
+            query: Search text. Empty query returns recent items.
             tags: Only match memories with any of these tags.
             scope / project / type: Optional filters.
             limit: Max results (1–200, default 20).
+            mode: keyword (full-text), semantic (meaning / embeddings),
+                or hybrid (default: both, RRF). Semantic/hybrid fall back to
+                keyword if embeddings are off.
         """
+        mode_v = (mode or "hybrid").strip().lower()
+        if mode_v not in ("keyword", "semantic", "hybrid"):
+            mode_v = "hybrid"
         return _json(
             _store_obj().search(
-                query, tags=tags, scope=scope, project=project, type=type, limit=limit
+                query,
+                tags=tags,
+                scope=scope,
+                project=project,
+                type=type,
+                limit=limit,
+                mode=mode_v,
             )
         )
 

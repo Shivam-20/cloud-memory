@@ -85,9 +85,9 @@ MCP_TOOLS = [
     },
     {
         "name": "memory_search",
-        "cli": "memory search",
-        "purpose": "Full-text search with optional type/scope/tag filters; returns previews.",
-        "when": "Session start, before answering recall questions, before storing duplicates.",
+        "cli": "memory search [--mode hybrid|semantic|keyword]",
+        "purpose": "Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews.",
+        "when": "Session start, recall questions, before storing duplicates. Use mode=semantic when the query is natural language.",
     },
     {
         "name": "memory_get",
@@ -223,7 +223,7 @@ def _llm_quickstart_block(base: str) -> Dict[str, Any]:
             "memory setup  # wizard: Mongo URI + R2 keys; tests connections",
             "memory mcp install  # writes server entry for Cursor, Claude, Codex, …",
             "memory mcp status  # confirm Registered ✓",
-            "In agent: memory_search(query='…') then memory_get(id) if needed",
+            "In agent: memory_search(query='…', mode='hybrid') then memory_get(id) if needed; use mode='semantic' for meaning",
         ],
         "path_b_http": [
             f"Open admin UI → API Tokens → Create token (scopes: memory:read, memory:write, …)",
@@ -316,7 +316,7 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
             },
             "search": (
                 f'curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" '
-                f'"{base}/api/memories?q=authentication&limit=10&page=1"'
+                f'"{base}/api/memories?q=authentication&mode=hybrid&limit=10&page=1"'
             ),
             "store": (
                 f"curl -sS -X POST -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
@@ -377,12 +377,13 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "path": "/api/memories",
             "auth": "memory:read",
             "use": (
-                "List or full-text search memories. Empty q = recent list; "
-                "non-empty q = search. Paginated."
+                "List or search memories. Empty q = recent list; non-empty q = search. "
+                "mode=hybrid (default) | semantic | keyword. Paginated."
             ),
             "request": {
                 "query": {
                     "q": "string (optional) search text",
+                    "mode": "hybrid (default) | semantic | keyword",
                     "type": f"optional one of {MEMORY_TYPES}",
                     "scope": f"optional one of {MEMORY_SCOPES}",
                     "limit": "page size 1–200 (default 20)",
@@ -414,7 +415,7 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 "has_prev": False,
                 "has_next": True,
             },
-            "example": f'GET {b}/api/memories?q=auth&limit=10&page=1',
+            "example": f'GET {b}/api/memories?q=auth&mode=semantic&limit=10&page=1',
         },
         {
             "method": "POST",
@@ -781,7 +782,13 @@ codex mcp add memory -- python -m memory_mcp.server
 |------|---------|-------------|
 {mcp_tools_table}
 
-**MCP workflow:** `memory_search` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
+**MCP workflow:** `memory_search(query="…", mode="hybrid")` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
+
+**Search modes** (default `hybrid`):
+- HTTP: `GET /api/memories?q=…&mode=hybrid|semantic|keyword`
+- CLI: `memory search "…" --mode semantic`
+- MCP: `memory_search(query="…", mode="semantic")`
+- `hybrid` = keyword `$text` + vector meaning (RRF). `semantic` = meaning only. `keyword` = full-text only. Semantic/hybrid fall back to keyword if embeddings are off.
 
 ## Configuration (HTTP)
 
@@ -800,8 +807,9 @@ codex mcp add memory -- python -m memory_mcp.server
 ## ALWAYS-ON workflow (every session)
 
 1. **Recall at start** (do not wait to be asked):
-   - HTTP: `GET /api/memories?type=preference&limit=20` and `GET /api/memories?q=<topic>&limit=20`
-   - MCP: `memory_search(query="", type="preference")` and `memory_search(query="<topic>")`
+   - HTTP: `GET /api/memories?type=preference&limit=20` and `GET /api/memories?q=<topic>&mode=hybrid&limit=20`
+   - MCP: `memory_search(query="", type="preference")` and `memory_search(query="<topic>", mode="hybrid")`
+   - Natural-language recall: add `mode=semantic` / `--mode semantic`.
 2. Show top **snippets**; fetch full body only when needed (`GET /api/memories/{{id}}` or `memory_get`).
 3. **During work** — store or update durable facts, decisions, preferences, tasks **same turn**.
 4. **Search before store** — if a match exists, `PATCH` / `memory_update`; else `POST` / `memory_store`.
@@ -835,10 +843,11 @@ Default scope **`global`** unless clearly project-specific. **Do not** store eph
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET {base}/api/memories?q={{query}}&type={{optional}}&scope={{optional}}&limit=20&page=1
+GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&limit=20&page=1
 Authorization: Bearer ${{{token_env}}}
 ```
 
+- `mode`: `hybrid` (default) | `semantic` | `keyword`. Use `semantic` for meaning, `keyword` for exact terms.
 - Omit `q` → newest first. Pagination: `page` (1-based), `limit` (1–200).
 - Response: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
 
@@ -913,7 +922,7 @@ curl -fsS -o skill-pack.zip "{base}/api/skill-pack.zip"
 set -a && source "$HOME/.grok/skills/remote-memory/.env" 2>/dev/null; set +a
 
 curl -sS -H "Authorization: Bearer ${{{token_env}}}" \\
-  "{base}/api/memories?q=test&limit=5"
+  "{base}/api/memories?q=test&mode=semantic&limit=5"
 
 curl -sS -X POST -H "Authorization: Bearer ${{{token_env}}}" \\
   -H "Content-Type: application/json" \\
