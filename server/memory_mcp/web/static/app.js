@@ -1228,6 +1228,7 @@ async function loadWebhooks() {
               `<label class="chk" style="gap:6px;align-items:center;">` +
               `<input type="checkbox" data-wh-toggle ${h.enabled ? "checked" : ""} aria-label="Enabled" /> ` +
               `<code>${escapeHtml(h.url)}</code></label>` +
+              `${h.secret_set ? `<span class="muted small" title="Sends X-Webhook-Secret">🔒</span>` : ""} ` +
               `<span class="muted small">${h.events && h.events.length ? escapeHtml(h.events.join(", ")) : "all events"}</span> ` +
               `<button type="button" class="btn btn--ghost btn--xs" data-wh-test>Test</button> ` +
               `<button type="button" class="btn btn--ghost btn--xs danger" data-wh-del>Delete</button>` +
@@ -1258,14 +1259,16 @@ async function onAddWebhook() {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const secret = ($("#wh-new-secret")?.value || "").trim();
   if (!url) return setWhStatus("URL is required", "warn");
   const { ok, data, error } = await api("/api/webhooks", {
     method: "POST",
-    body: JSON.stringify({ url, events }),
+    body: JSON.stringify({ url, events, ...(secret ? { secret } : {}) }),
   });
   if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
   $("#wh-new-url").value = "";
   $("#wh-new-events").value = "";
+  $("#wh-new-secret").value = "";
   setWhStatus(`Added ${data.webhook.id}`, "ok");
   loadWebhooks();
 }

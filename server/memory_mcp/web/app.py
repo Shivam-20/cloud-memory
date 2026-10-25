@@ -1374,14 +1374,14 @@ def _parse_since(days: Optional[int], since: Optional[str]) -> Optional[datetime
 
 
 def _fire_webhook(event: str, payload: Dict[str, Any]) -> None:
-    """Best-effort async POST to MEMORY_WEBHOOK_URL; recorded in the webhook log.
+    """Best-effort async POST to every matching webhook target.
 
-    No-op (and nothing logged) when the URL is unset, to avoid log spam.
+    Targets are the env URL plus the admin-managed webhooks (each with its own
+    event filter and optional secret) -- so this fires whenever *any* target
+    matches, not only when MEMORY_WEBHOOK_URL is set. Never raises.
     """
     from .. import webhooks
 
-    if not webhooks.webhook_url():
-        return
     threading.Thread(target=webhooks.fire, args=(event, payload), daemon=True).start()
 
 
@@ -1403,12 +1403,16 @@ class WebhookCreateBody(BaseModel):
     url: str
     events: Optional[List[str]] = None  # empty/omit = all events
     enabled: bool = True
+    # optional; sent to the target as X-Webhook-Secret, never echoed back
+    secret: Optional[str] = None
 
 
 class WebhookUpdateBody(BaseModel):
     url: Optional[str] = None
     events: Optional[List[str]] = None
     enabled: Optional[bool] = None
+    # None keeps the stored secret; "" clears it; a value replaces it
+    secret: Optional[str] = None
 
 
 @app.post("/api/webhooks", tags=["meta"], summary="Add a managed webhook")
@@ -1418,7 +1422,7 @@ def webhooks_add(body: WebhookCreateBody, request: Request) -> Dict[str, Any]:
 
     try:
         hook = webhooks.WebhookStore().add(
-            body.url, events=body.events, enabled=body.enabled
+            body.url, events=body.events, enabled=body.enabled, secret=body.secret
         )
     except ValueError as exc:
         return _bad_request(str(exc))
@@ -1439,7 +1443,8 @@ def webhooks_update(hook_id: str, body: WebhookUpdateBody, request: Request) -> 
 
     try:
         hook = webhooks.WebhookStore().update(
-            hook_id, url=body.url, events=body.events, enabled=body.enabled
+            hook_id, url=body.url, events=body.events, enabled=body.enabled,
+            secret=body.secret,
         )
     except ValueError as exc:
         return _bad_request(str(exc))
@@ -1715,6 +1720,21 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
         },
     )
     _fire_webhook("memory.stored", {"id": doc.get("id"), "title": doc.get("title"), "type": doc.get("type")})
+    if "llm-board-pick" in (doc.get("tags") or []):
+        # the one-label bridge to the LLM Board: a note tagged llm-board-pick
+        # becomes a card there. The board webhook unwraps the
+        # {"event", "payload"} envelope and maps content -> description.
+        _fire_webhook(
+            "llm-board-pick",
+            {
+                "note_id": doc.get("id"),
+                "title": doc.get("title") or "(untitled)",
+                "content": doc.get("content") or "",
+                "tags": [t for t in (doc.get("tags") or []) if t != "llm-board-pick"],
+                "project": doc.get("project"),
+                "actor": doc.get("agent"),
+            },
+        )
     return _ok(memory=doc)
 
 

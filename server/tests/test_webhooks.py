@@ -155,3 +155,112 @@ def test_webhook_api_crud_roundtrip(admin_client):
     r = admin_client.delete(f"/api/webhooks/{wid}")
     assert r.json()["ok"] is True
     assert admin_client.get("/api/webhooks").json()["managed"] == []
+
+
+# ── Secrets (X-Webhook-Secret) ─────────────────────────────────────────────
+def test_webhook_secret_roundtrip_and_redaction(wh_store):
+    hook = wh_store.add(
+        "https://board.example/hook", events=["llm-board-pick"], secret="s3cret-value"
+    )
+    assert hook["secret_set"] is True and "secret" not in hook
+    listed = wh_store.list()
+    assert listed[0]["secret_set"] is True and "secret" not in listed[0]
+    got = wh_store.get(hook["id"])
+    assert got["secret_set"] is True and "secret" not in got
+
+
+def test_webhook_secret_update_and_clear(wh_store):
+    hook = wh_store.add("https://x.example", secret="first-secret-1")
+    assert wh_store.update(hook["id"])["secret_set"] is True  # None keeps it
+    assert wh_store.update(hook["id"], secret="second-secret-2")["secret_set"] is True
+    assert wh_store.update(hook["id"], secret="")["secret_set"] is False  # "" clears
+
+
+def test_webhook_secret_validation(wh_store):
+    with pytest.raises(ValueError):
+        wh_store.add("https://x.example", secret="short")
+    with pytest.raises(ValueError):
+        wh_store.add("https://x.example", secret="line1\nline2")
+    ok = wh_store.add("https://x.example")  # secret is optional
+    assert ok["secret_set"] is False
+
+
+def test_llm_board_pick_event_is_filterable(wh_store):
+    hook = wh_store.add(
+        "https://board.example/hook", events=["llm-board-pick"], secret="s3cret-value"
+    )
+    assert hook["events"] == ["llm-board-pick"]
+    targets = webhooks.targets_for("llm-board-pick")
+    assert [t["id"] for t in targets] == [hook["id"]]
+    assert targets[0]["secret"] == "s3cret-value"
+    assert webhooks.targets_for("memory.stored") == []
+
+
+def test_delivery_sends_secret_header(wh_store, monkeypatch):
+    seen = []
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req)
+        return FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    wh_store.add("https://board.example/hook", events=["llm-board-pick"], secret="s3cret-value")
+
+    results = webhooks.fire("llm-board-pick", {"title": "From memory"})
+    assert results[0]["ok"] is True and results[0]["secret_used"] is True
+    assert seen[0].get_header("X-webhook-secret") == "s3cret-value"
+    # the delivery log never carries the secret itself
+    assert "s3cret-value" not in json.dumps(webhooks.recent(10))
+
+
+def test_legacy_db_gets_secret_column(tmp_path):
+    """A tokens.db created before secrets existed gains the column in place."""
+    import sqlite3
+
+    db = tmp_path / "tokens.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE webhooks (id TEXT PRIMARY KEY, url TEXT NOT NULL,"
+        " events TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1,"
+        " created_at INTEGER NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO webhooks VALUES ('old1', 'https://old.example', '[]', 1, 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    store = WebhookStore(str(db))
+    assert store.list()[0]["secret_set"] is False
+    assert store.update("old1", secret="brand-new-secret")["secret_set"] is True
+
+
+def test_webhook_api_secret_never_echoed(admin_client):
+    r = admin_client.post(
+        "/api/webhooks",
+        json={
+            "url": "https://board.example/hook",
+            "events": ["llm-board-pick"],
+            "secret": "s3cret-value",
+        },
+    )
+    body = r.json()
+    assert body["ok"] is True and body["webhook"]["secret_set"] is True
+
+    listing = admin_client.get("/api/webhooks").json()
+    assert "s3cret-value" not in json.dumps(listing)
+    assert listing["managed"][0]["secret_set"] is True
+
+    cleared = admin_client.patch(
+        f"/api/webhooks/{body['webhook']['id']}", json={"secret": ""}
+    ).json()
+    assert cleared["webhook"]["secret_set"] is False

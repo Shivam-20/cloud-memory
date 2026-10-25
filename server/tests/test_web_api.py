@@ -1384,3 +1384,35 @@ def test_tag_limited_token_matches_any_tag(authed_web_with_store) -> None:
 
 
 
+
+
+def test_llm_board_pick_tag_fires_dedicated_webhook(web_with_store, monkeypatch) -> None:
+    """A note tagged llm-board-pick fires the bridge event with the card draft."""
+    client, s = web_with_store
+    fired: list = []
+    monkeypatch.setattr(
+        app_mod, "_fire_webhook", lambda event, payload: fired.append((event, payload))
+    )
+
+    r = client.post(
+        "/api/memories",
+        json={
+            "title": "Ship the parser",
+            "content": "The parser must handle quoted ids.",
+            "tags": ["llm-board-pick", "parser"],
+            "project": "llm-board",
+        },
+    )
+    assert r.json()["ok"] is True
+    events = [e for e, _ in fired]
+    assert "llm-board-pick" in events and "memory.stored" in events
+    payload = dict(fired[events.index("llm-board-pick")][1])
+    assert payload["title"] == "Ship the parser"
+    assert payload["content"] == "The parser must handle quoted ids."
+    assert payload["tags"] == ["parser"]  # the trigger tag itself is dropped
+    assert payload["project"] == "llm-board"
+
+    # an ordinary note never fires the bridge
+    fired.clear()
+    client.post("/api/memories", json={"title": "Plain", "content": "no label"})
+    assert "llm-board-pick" not in [e for e, _ in fired]

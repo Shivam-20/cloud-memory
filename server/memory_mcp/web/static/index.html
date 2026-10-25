@@ -503,7 +503,8 @@
         <div id="wh-managed" class="tags-manage-list" style="margin: 8px 0;"><p class="muted small">Loading…</p></div>
         <div class="user-add-row">
           <input class="input" id="wh-new-url" placeholder="https://example.com/hook" aria-label="Webhook URL" />
-          <input class="input" id="wh-new-events" placeholder="events (blank = all) — e.g. memory.stored, memory.deleted" aria-label="Webhook events" />
+          <input class="input" id="wh-new-events" placeholder="events (blank = all) — e.g. llm-board-pick, memory.deleted" aria-label="Webhook events" />
+          <input class="input" id="wh-new-secret" type="password" placeholder="secret (optional) — sent as X-Webhook-Secret" aria-label="Webhook secret" autocomplete="off" />
           <button type="button" class="btn btn--accent btn--xs" id="wh-add">Add webhook</button>
         </div>
         <p id="wh-managed-status" class="mem-status muted small" aria-live="polite"></p>

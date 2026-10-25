@@ -40,7 +40,26 @@ WEBHOOK_EVENTS = (
     "memory.bulk_unarchived",
     "memory.tag_renamed",
     "memory.tag_deleted",
+    # The bridge to the LLM Board: fired when a note tagged llm-board-pick is
+    # stored, with the note as the card payload. Targets filter on just this
+    # event so the board is not hit by ordinary memory activity.
+    "llm-board-pick",
 )
+
+# X-Webhook-Secret header bounds; optional per target.
+SECRET_MIN = 8
+SECRET_MAX = 200
+
+
+def _validate_secret(secret: Optional[str]) -> Optional[str]:
+    s = (secret or "").strip()
+    if not s:
+        return None
+    if len(s) < SECRET_MIN or len(s) > SECRET_MAX:
+        raise ValueError(f"webhook secret must be {SECRET_MIN}..{SECRET_MAX} characters")
+    if any(c in s for c in "\r\n"):
+        raise ValueError("webhook secret must not contain newlines")
+    return s
 
 
 def webhook_url() -> str:
@@ -75,18 +94,28 @@ def _matches(hook: Dict[str, Any], event: str) -> bool:
     return not events or event in events
 
 
-def _row_to_hook(row: sqlite3.Row) -> Dict[str, Any]:
+def _row_to_hook(row: sqlite3.Row, *, include_secret: bool = False) -> Dict[str, Any]:
     try:
         events = json.loads(row["events"] or "[]")
     except (TypeError, ValueError):
         events = []
-    return {
+    try:
+        secret = row["secret"]
+    except (KeyError, IndexError):
+        secret = None
+    hook = {
         "id": row["id"],
         "url": row["url"],
         "events": [str(e) for e in events if isinstance(e, str)],
         "enabled": bool(row["enabled"]),
         "created_at": row["created_at"],
+        # The secret itself never leaves the server; the UI shows whether one
+        # is set, and delivery sends it as the X-Webhook-Secret header.
+        "secret_set": bool(secret),
     }
+    if include_secret:
+        hook["secret"] = secret or None
+    return hook
 
 
 class WebhookStore:
@@ -106,37 +135,48 @@ class WebhookStore:
               url TEXT NOT NULL,
               events TEXT NOT NULL DEFAULT '[]',
               enabled INTEGER NOT NULL DEFAULT 1,
-              created_at INTEGER NOT NULL
+              created_at INTEGER NOT NULL,
+              secret TEXT
             )
             """
         )
+        # databases created before secrets existed get the column added in place
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(webhooks)").fetchall()}
+        if "secret" not in cols:
+            conn.execute("ALTER TABLE webhooks ADD COLUMN secret TEXT")
         return conn
 
     def add(
-        self, url: str, events: Optional[List[str]] = None, enabled: bool = True
+        self,
+        url: str,
+        events: Optional[List[str]] = None,
+        enabled: bool = True,
+        secret: Optional[str] = None,
     ) -> Dict[str, Any]:
         u = _validate_url(url)
         ev = _validate_events(events)
+        sec = _validate_secret(secret)
         hook = {
             "id": uuid.uuid4().hex[:12],
             "url": u,
             "events": ev,
             "enabled": bool(enabled),
             "created_at": int(time.time()),
+            "secret": sec,
         }
         with closing(self._connect()) as conn, conn:
             conn.execute(
-                "INSERT INTO webhooks (id, url, events, enabled, created_at)"
-                " VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO webhooks (id, url, events, enabled, created_at, secret)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (hook["id"], hook["url"], json.dumps(hook["events"]),
-                 int(hook["enabled"]), hook["created_at"]),
+                 int(hook["enabled"]), hook["created_at"], hook["secret"]),
             )
-        return hook
+        return {k: v for k, v in hook.items() if k != "secret"} | {"secret_set": bool(sec)}
 
     def list(self) -> List[Dict[str, Any]]:
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT id, url, events, enabled, created_at FROM webhooks"
+                "SELECT id, url, events, enabled, created_at, secret FROM webhooks"
                 " ORDER BY rowid"
             ).fetchall()
         return [_row_to_hook(r) for r in rows]
@@ -144,7 +184,7 @@ class WebhookStore:
     def get(self, hook_id: str) -> Optional[Dict[str, Any]]:
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT id, url, events, enabled, created_at FROM webhooks WHERE id = ?",
+                "SELECT id, url, events, enabled, created_at, secret FROM webhooks WHERE id = ?",
                 (hook_id,),
             ).fetchone()
         return _row_to_hook(row) if row else None
@@ -156,6 +196,7 @@ class WebhookStore:
         url: Optional[str] = None,
         events: Optional[List[str]] = None,
         enabled: Optional[bool] = None,
+        secret: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         current = self.get(hook_id)
         if not current:
@@ -166,29 +207,60 @@ class WebhookStore:
             current["events"] = _validate_events(events)
         if enabled is not None:
             current["enabled"] = bool(enabled)
+        # None keeps the stored secret; "" clears it; a value replaces it
+        replace_secret = secret is not None
+        new_secret = _validate_secret(secret) if replace_secret else None
         with closing(self._connect()) as conn, conn:
-            conn.execute(
-                "UPDATE webhooks SET url = ?, events = ?, enabled = ? WHERE id = ?",
-                (current["url"], json.dumps(current["events"]),
-                 int(current["enabled"]), hook_id),
-            )
-        return current
+            if replace_secret:
+                conn.execute(
+                    "UPDATE webhooks SET url = ?, events = ?, enabled = ?, secret = ?"
+                    " WHERE id = ?",
+                    (current["url"], json.dumps(current["events"]),
+                     int(current["enabled"]), new_secret, hook_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE webhooks SET url = ?, events = ?, enabled = ? WHERE id = ?",
+                    (current["url"], json.dumps(current["events"]),
+                     int(current["enabled"]), hook_id),
+                )
+        return self.get(hook_id)
 
     def delete(self, hook_id: str) -> bool:
         with closing(self._connect()) as conn, conn:
             cur = conn.execute("DELETE FROM webhooks WHERE id = ?", (hook_id,))
         return cur.rowcount > 0
 
+    def _list_raw(self) -> List[Dict[str, Any]]:
+        """Rows with secrets, for delivery only. Never exposed via the API."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, url, events, enabled, created_at, secret FROM webhooks"
+                " ORDER BY rowid"
+            ).fetchall()
+        return [_row_to_hook(r, include_secret=True) for r in rows]
+
 
 def targets_for(event: str) -> List[Dict[str, Any]]:
-    """All live targets for ``event``: env URL first, then managed webhooks."""
+    """All live targets for ``event``: env URL first, then managed webhooks.
+
+    Managed targets carry their optional secret so delivery can authenticate
+    with an ``X-Webhook-Secret`` header.
+    """
     out: List[Dict[str, Any]] = []
     env = webhook_url()
     if env:
         out.append({"id": "env", "url": env, "source": "env"})
-    for hook in WebhookStore().list():
+    for hook in WebhookStore()._list_raw():
         if hook["enabled"] and _matches(hook, event):
-            out.append({"id": hook["id"], "url": hook["url"], "source": "db"})
+            out.append(
+                {
+                    "id": hook["id"],
+                    "url": hook["url"],
+                    "source": "db",
+                    "secret": hook.get("secret"),
+                }
+            )
     return out
 
 
@@ -203,12 +275,19 @@ def _record(entry: Dict[str, Any]) -> None:
         _LOG.append(entry)
 
 
-def _deliver(url: str, event: str, payload: Dict[str, Any], timeout: float) -> Dict[str, Any]:
-    entry: Dict[str, Any] = {"ts": int(time.time()), "event": event, "ok": False}
+def _deliver(url: str, event: str, payload: Dict[str, Any], timeout: float,
+             secret: Optional[str] = None) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {
+        "ts": int(time.time()),
+        "event": event,
+        "ok": False,
+        "secret_used": bool(secret),
+    }
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if secret:
+        headers["X-Webhook-Secret"] = secret
     body = json.dumps({"event": event, "payload": payload}).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"}
-    )
+    req = urllib.request.Request(url, data=body, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             entry["ok"] = 200 <= int(r.status) < 300
@@ -243,7 +322,9 @@ def fire(
         return [entry]
     results: List[Dict[str, Any]] = []
     for target in targets:
-        entry = _deliver(target["url"], event, payload, timeout)
+        entry = _deliver(
+            target["url"], event, payload, timeout, secret=target.get("secret")
+        )
         entry["url"] = target["url"]
         entry["webhook_id"] = target["id"]
         entry["source"] = target.get("source", "db")
