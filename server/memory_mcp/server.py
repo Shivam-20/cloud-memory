@@ -1,4 +1,4 @@
-"""FastMCP server: exposes the memory operations as MCP tools.
+"""MCP server: exposes the memory operations as MCP tools.
 
 Run as a stdio server (the default for local MCP clients):
 
@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 from .config import Config, ConfigError
 from .store import MemoryStore
@@ -36,9 +36,9 @@ def _store_obj() -> MemoryStore:
     return _store
 
 
-def create_server() -> FastMCP:
-    """Build and return the FastMCP app with all tools registered."""
-    mcp = FastMCP("memory")
+def create_server() -> MCPServer:
+    """Build and return the MCP app with all tools registered."""
+    mcp = MCPServer("memory")
 
     # ── memory_store ─────────────────────────────────────────────────
     @mcp.tool()
@@ -226,7 +226,7 @@ def create_server() -> FastMCP:
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 def _json(obj: Any) -> str:
-    """Serialise to a JSON string (FastMCP tool return values are strings)."""
+    """Serialise to a JSON string (MCP tool return values are strings)."""
     import json
 
     def _default(o: Any) -> Any:

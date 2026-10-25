@@ -93,6 +93,10 @@ cmd_sync() {
       --exclude='.zcode' \
       --exclude='.kilo' \
       --exclude='.vscode' \
+      --exclude='.cursor' \
+      --exclude='.omo' \
+      --exclude='.wrangler' \
+      --exclude='node_modules' \
       .
   ) | ssh_host "mkdir -p '$MEMORY_OCI_PATH' && cd '$MEMORY_OCI_PATH' && tar xzf -"
   ok "Files synced"

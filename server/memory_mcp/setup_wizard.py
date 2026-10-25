@@ -62,6 +62,7 @@ def run_setup(
 
     # Interactive: prompt each section, then test before saving.
     cfg = _prompt_mongo(base, console)
+    cfg = _prompt_wrangler(cfg, console)
     cfg = _prompt_r2(cfg, console)
     return _save_and_check(cfg, force, console, mcp=mcp)
 
@@ -76,6 +77,37 @@ def _prompt_mongo(base: Config, c: Console) -> Config:
         "MEMORY_COLLECTION", base.memory_collection or "memories", c=c
     )
     return replace(base, mongodb_uri=uri, mongodb_db=db, memory_collection=coll)
+
+
+def _prompt_wrangler(base: Config, c: Console) -> Config:
+    """Offer to fill Workers AI from `wrangler login` when the CLI is present."""
+    try:
+        from .wrangler_creds import apply_to_config, discover
+
+        disc = discover()
+    except Exception:  # noqa: BLE001
+        return base
+    if not disc.logged_in:
+        return base
+    c.print("\n[bold cyan]Wrangler[/bold cyan] (Cloudflare login)")
+    c.print(f"Logged in as {disc.email or disc.auth_type or 'wrangler'}.")
+    if disc.env_overrides:
+        c.print(
+            "[yellow]Ignoring "
+            + ", ".join(disc.env_overrides)
+            + " so discovery uses `wrangler login`, not an R2 dashboard token.[/yellow]"
+        )
+    for a in disc.accounts:
+        extra = []
+        extra.append(f"AI={a.ai_status}" + (f" {a.ai_dims}d" if a.ai_dims else ""))
+        extra.append(f"R2={a.r2_status}")
+        c.print(f"  {a.name or a.id}: {', '.join(extra)}")
+    if not disc.account_with_ai():
+        c.print("[dim]Workers AI not usable on this Wrangler account; skip.[/dim]")
+        return base
+    if not Confirm.ask("Use Wrangler for Workers AI embeddings?", default=True):
+        return base
+    return apply_to_config(base, disc, save_token=False)
 
 
 def _prompt_r2(base: Config, c: Console) -> Config:

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from ..config import config_dir
+from ..schema import SCOPES as MEMORY_SCOPES
 
 TOKEN_DB_NAME = "tokens.db"
 TOKEN_PREFIX = "mem_"
@@ -93,6 +94,25 @@ def normalize_scopes(scopes: Sequence[str]) -> List[str]:
 
 MEMORY_ACCESS_VALUES = ("all", "own")
 DEFAULT_MEMORY_ACCESS = "own"
+
+
+def normalize_name_list(
+    values: Optional[Sequence[str]], *, kind: str, allowed: Optional[Sequence[str]] = None
+) -> List[str]:
+    """Clean a comma-style allowlist. Empty input means unrestricted."""
+    if not values:
+        return []
+    out: List[str] = []
+    for raw in values:
+        s = (raw or "").strip()
+        if not s or s in out:
+            continue
+        if allowed is not None and s not in allowed:
+            raise ValueError(f"invalid {kind}: {s}")
+        if len(s) > 80:
+            raise ValueError(f"{kind} too long: {s[:20]}")
+        out.append(s)
+    return out
 
 
 def normalize_memory_access(value: Optional[str]) -> str:
@@ -177,6 +197,14 @@ class TokenRecord:
     allowed_ips: List[str]
     created_by: str
     memory_access: str = DEFAULT_MEMORY_ACCESS
+    allowed_projects: Optional[List[str]] = None
+    allowed_tags: Optional[List[str]] = None
+    allowed_memory_scopes: Optional[List[str]] = None
+
+    def __post_init__(self) -> None:
+        self.allowed_projects = list(self.allowed_projects or [])
+        self.allowed_tags = list(self.allowed_tags or [])
+        self.allowed_memory_scopes = list(self.allowed_memory_scopes or [])
 
     @property
     def status(self) -> str:
@@ -200,6 +228,9 @@ class TokenRecord:
             "allowed_ips": list(self.allowed_ips),
             "created_by": self.created_by,
             "memory_access": self.memory_access,
+            "allowed_projects": list(self.allowed_projects or []),
+            "allowed_tags": list(self.allowed_tags or []),
+            "allowed_memory_scopes": list(self.allowed_memory_scopes or []),
             "status": self.status,
         }
 
@@ -213,6 +244,14 @@ class AuthIdentity:
     scopes: List[str]
     token_id: Optional[str] = None
     memory_access: str = DEFAULT_MEMORY_ACCESS
+    allowed_projects: Optional[List[str]] = None
+    allowed_tags: Optional[List[str]] = None
+    allowed_memory_scopes: Optional[List[str]] = None
+
+    def __post_init__(self) -> None:
+        self.allowed_projects = list(self.allowed_projects or [])
+        self.allowed_tags = list(self.allowed_tags or [])
+        self.allowed_memory_scopes = list(self.allowed_memory_scopes or [])
 
     def has_scope(self, scope: str) -> bool:
         if self.kind == "admin":
@@ -275,6 +314,11 @@ class TokenStore:
             conn.execute(
                 "ALTER TABLE api_tokens ADD COLUMN memory_access TEXT NOT NULL DEFAULT 'all'"
             )
+        for col in ("allowed_projects", "allowed_tags", "allowed_memory_scopes"):
+            if col not in cols:
+                conn.execute(
+                    f"ALTER TABLE api_tokens ADD COLUMN {col} TEXT NOT NULL DEFAULT '[]'"
+                )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
         )
@@ -289,6 +333,17 @@ class TokenStore:
             """
         )
         return conn
+
+    def _json_str_list(self, row: sqlite3.Row, key: str) -> List[str]:
+        if key not in row.keys() or not row[key]:
+            return []
+        try:
+            data = json.loads(row[key])
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [str(item) for item in data if isinstance(item, str) and str(item).strip()]
 
     def _row_to_record(self, row: sqlite3.Row) -> TokenRecord:
         scopes = json.loads(row["scopes"] or "[]")
@@ -310,6 +365,9 @@ class TokenStore:
                 (row["memory_access"] if "memory_access" in row.keys() else None)
                 or DEFAULT_MEMORY_ACCESS
             ),
+            allowed_projects=self._json_str_list(row, "allowed_projects"),
+            allowed_tags=self._json_str_list(row, "allowed_tags"),
+            allowed_memory_scopes=self._json_str_list(row, "allowed_memory_scopes"),
         )
 
     def create(
@@ -322,6 +380,9 @@ class TokenStore:
         allowed_ips: Optional[Sequence[str]] = None,
         created_by: str = "admin",
         memory_access: str = DEFAULT_MEMORY_ACCESS,
+        allowed_projects: Optional[Sequence[str]] = None,
+        allowed_tags: Optional[Sequence[str]] = None,
+        allowed_memory_scopes: Optional[Sequence[str]] = None,
     ) -> tuple[TokenRecord, str]:
         """Create a token. Returns (public record, plaintext once)."""
         name = (name or "").strip()
@@ -330,6 +391,11 @@ class TokenStore:
         scope_list = normalize_scopes(scopes)
         ip_list = normalize_ips(allowed_ips)
         access = normalize_memory_access(memory_access)
+        project_list = normalize_name_list(allowed_projects, kind="project")
+        tag_list = normalize_name_list(allowed_tags, kind="tag")
+        memory_scope_list = normalize_name_list(
+            allowed_memory_scopes, kind="memory scope", allowed=MEMORY_SCOPES
+        )
 
         if expires_at is None and expires_in_days is not None:
             if expires_in_days <= 0:
@@ -357,6 +423,9 @@ class TokenStore:
             allowed_ips=ip_list,
             created_by=created_by or "admin",
             memory_access=access,
+            allowed_projects=project_list,
+            allowed_tags=tag_list,
+            allowed_memory_scopes=memory_scope_list,
         )
         with closing(self._connect()) as conn, conn:
             conn.execute(
@@ -364,8 +433,9 @@ class TokenStore:
                 INSERT INTO api_tokens (
                   id, name, token_hash, token_prefix, scopes, expires_at,
                   created_at, revoked_at, last_used_at, last_used_ip,
-                  allowed_ips, created_by, memory_access
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
+                  allowed_ips, created_by, memory_access,
+                  allowed_projects, allowed_tags, allowed_memory_scopes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -378,6 +448,9 @@ class TokenStore:
                     json.dumps(rec.allowed_ips),
                     rec.created_by,
                     rec.memory_access,
+                    json.dumps(rec.allowed_projects),
+                    json.dumps(rec.allowed_tags),
+                    json.dumps(rec.allowed_memory_scopes),
                 ),
             )
         try:
@@ -471,6 +544,9 @@ class TokenStore:
         allowed_ips: Optional[Sequence[str]] = None,
         unrevoke: bool = False,
         memory_access: Optional[str] = None,
+        allowed_projects: Optional[Sequence[str]] = None,
+        allowed_tags: Optional[Sequence[str]] = None,
+        allowed_memory_scopes: Optional[Sequence[str]] = None,
     ) -> Optional[TokenRecord]:
         rec = self.get(token_id)
         if not rec:
@@ -490,6 +566,14 @@ class TokenStore:
             rec.expires_at = int(expires_at)
         if allowed_ips is not None:
             rec.allowed_ips = normalize_ips(allowed_ips)
+        if allowed_projects is not None:
+            rec.allowed_projects = normalize_name_list(allowed_projects, kind="project")
+        if allowed_tags is not None:
+            rec.allowed_tags = normalize_name_list(allowed_tags, kind="tag")
+        if allowed_memory_scopes is not None:
+            rec.allowed_memory_scopes = normalize_name_list(
+                allowed_memory_scopes, kind="memory scope", allowed=MEMORY_SCOPES
+            )
         if unrevoke:
             rec.revoked_at = None
 
@@ -498,7 +582,8 @@ class TokenStore:
                 """
                 UPDATE api_tokens SET
                   name = ?, scopes = ?, expires_at = ?,
-                  allowed_ips = ?, revoked_at = ?, memory_access = ?
+                  allowed_ips = ?, revoked_at = ?, memory_access = ?,
+                  allowed_projects = ?, allowed_tags = ?, allowed_memory_scopes = ?
                 WHERE id = ?
                 """,
                 (
@@ -508,6 +593,9 @@ class TokenStore:
                     json.dumps(rec.allowed_ips),
                     rec.revoked_at,
                     rec.memory_access,
+                    json.dumps(rec.allowed_projects),
+                    json.dumps(rec.allowed_tags),
+                    json.dumps(rec.allowed_memory_scopes),
                     token_id,
                 ),
             )

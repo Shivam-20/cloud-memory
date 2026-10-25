@@ -196,8 +196,9 @@ def test_required_scope_audit_admin_only() -> None:
 
 
 @pytest.fixture
-def audit_web(store, monkeypatch):
+def audit_web(store, tmp_path, monkeypatch):
     """Open-mode client with memory + audit stores wired to in-memory Mongo."""
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     s, fake_r2 = store
     s._cfg.save()
     monkeypatch.setattr(app_mod, "_store", lambda: s)

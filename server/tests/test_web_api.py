@@ -187,6 +187,48 @@ def test_get_raw_config_unmasked_for_form(client) -> None:
     assert data["values"]["r2_secret_access_key"] == "shhhtopsecret"
 
 
+def test_config_wrangler_endpoint_when_cli_missing(client) -> None:
+    r = client.get("/api/config/wrangler")
+    data = r.json()
+    assert data["ok"] is False
+    assert "wrangler" in data["error"].lower()
+
+
+def test_config_from_wrangler_sets_ai_account(client, tmp_path, monkeypatch) -> None:
+    from memory_mcp.config import Config
+    from memory_mcp.wrangler_creds import WranglerAccount, WranglerDiscovery
+
+    disc = WranglerDiscovery(
+        logged_in=True,
+        email="devs@example.com",
+        token="cfoat_secret",
+        env_overrides=["CF_API_TOKEN"],
+        used_clean_env=True,
+        accounts=[
+            WranglerAccount(id="aiacct", name="AI", ai_status="ok", ai_dims=768)
+        ],
+    )
+    monkeypatch.setattr("memory_mcp.wrangler_creds.discover", lambda **k: disc)
+    r = client.post("/api/config/from-wrangler", json={})
+    data = r.json()
+    assert data["ok"] is True
+    assert data["cf_account_id"] == "aiacct"
+    assert data["embedding_provider"] == "cloudflare"
+    assert "cfoat_secret" not in r.text
+    cfg = Config.load(allow_partial=True)
+    assert cfg.cf_account_id == "aiacct"
+    assert cfg.cf_api_token == ""
+
+
+def test_index_includes_from_wrangler_button(client) -> None:
+    r = client.get("/")
+    assert r.status_code == 200
+    # Served HTML is the shell; the button lives in static/index.html which
+    # app.js hydrates — still ship the footer control in the static page.
+    page = client.get("/static/index.html")
+    assert "from-wrangler-footer" in page.text
+
+
 def test_config_path_endpoint(client, tmp_path) -> None:
     r = client.get("/api/config/path")
     data = r.json()
@@ -223,15 +265,18 @@ def test_test_unknown_target(client) -> None:
 
 # ── Memories endpoints (mocked store) ─────────────────────────────────────
 @pytest.fixture
-def web_with_store(store, monkeypatch):
+def web_with_store(store, tmp_path, monkeypatch):
     """Wire the in-memory store into the web app's _store() factory.
 
     `store` is the conftest fixture returning (MemoryStore, FakeR2). We also
     save its cfg to disk so the web app's Config.load() finds it, and back the
     audit store with mongomock so mutation endpoints never hit a real Mongo.
     """
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     s, fake_r2 = store
     # Persist the fake config so Config.load() inside the app resolves it.
+    # MEMORY_CONFIG_DIR is a temp dir (autouse + this fixture) so this cannot
+    # clobber ~/.config/memory.
     s._cfg.save()
     # Force the app to use our store for every request, and back the audit
     # store with mongomock so mutation endpoints never hit a real Mongo.
@@ -759,6 +804,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="bulk-edit-modal"' in html
     assert 'id="tags-modal"' in html
     assert 'id="tok-access"' in html
+    assert 'id="tok-projects"' in html
+    assert 'id="tok-edit-projects"' in html
     assert 'id="tok-presets"' in html
     assert 'id="tok-edit-modal"' in html
     assert 'id="tok-filter"' in html
@@ -777,6 +824,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert "loadWebhooks" in js
     assert "loadUsers" in js and "onAddUser" in js
     assert "memory_access" in js
+    assert "allowed_projects" in js
+    assert "parseNameList" in js
     assert "API_TOKEN_STORAGE_KEY" in js
 
 
@@ -993,6 +1042,345 @@ def test_duplicates_and_merge_api(web_with_store) -> None:
     )
     assert m.json()["ok"] is True and m.json()["count"] == 1
     assert s.get(b["id"], include_content=False).get("archived_at")
+
+
+def test_read_token_cannot_merge(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="ro", scopes=["memory:read"], memory_access="all"
+    )
+    a = s.store(content="keep me", title="keep")
+    b = s.store(content="merge me", title="drop")
+    r = client.post(
+        "/api/memories/merge",
+        headers={"Authorization": f"Bearer {pt}"},
+        json={"keep_id": a["id"], "merge_ids": [b["id"]]},
+    )
+    assert r.status_code == 403
+    assert "memory:write" in r.json()["error"]
+    assert s.get(b["id"], include_content=False).get("archived_at") is None
+
+
+def test_write_token_can_merge(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="rw", scopes=["memory:read", "memory:write"], memory_access="all"
+    )
+    a = s.store(content="keep me", title="keep")
+    b = s.store(content="merge me", title="drop")
+    r = client.post(
+        "/api/memories/merge",
+        headers={"Authorization": f"Bearer {pt}"},
+        json={"keep_id": a["id"], "merge_ids": [b["id"]]},
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is True and r.json()["count"] == 1
+    assert s.get(b["id"], include_content=False).get("archived_at")
+
+
+def test_unknown_memories_mutation_is_400(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, _s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="rw", scopes=["memory:read", "memory:write"], memory_access="all"
+    )
+    r = client.post(
+        "/api/memories/not-a-route",
+        headers={"Authorization": f"Bearer {pt}"},
+        json={},
+    )
+    assert r.status_code == 400
+    assert r.json()["ok"] is False
+    assert "Unknown API route" in r.json()["error"]
+
+
+def test_list_filters_by_tag_and_project(web_with_store) -> None:
+    client, s = web_with_store
+    s.store(content="open task", title="t1", type="task", tags=["todo"], project="memory")
+    s.store(content="other task", title="t2", type="task", tags=["todo"], project="other")
+    s.store(content="done task", title="t3", type="task", tags=["done"], project="memory")
+    s.store(content="a note", title="n1", type="note", tags=["todo"], project="memory")
+
+    r = client.get("/api/memories?tag=todo&type=task")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["total"] == 2
+    assert all(row["type"] == "task" and "todo" in row["tags"] for row in data["rows"])
+
+    r = client.get("/api/memories?project=memory")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["total"] == 3
+    assert all(row["project"] == "memory" for row in data["rows"])
+
+    r = client.get("/api/memories?tag=todo&project=memory&type=task")
+    data = r.json()
+    assert data["total"] == 1
+    assert data["rows"][0]["title"] == "t1"
+
+    r = client.get("/api/memories?tag=todo&q=open")
+    data = r.json()
+    assert data["ok"] is True
+    assert data["total"] == 1
+    assert data["rows"][0]["title"] == "t1"
+
+    r = client.get("/api/memories?tag=todo&tag=done&type=task")
+    data = r.json()
+    assert data["total"] == 3
+
+
+def test_list_invalid_filters_are_400(web_with_store) -> None:
+    client, _ = web_with_store
+    r = client.get("/api/memories?type=nope")
+    assert r.status_code == 400
+    assert r.json()["ok"] is False
+    assert "invalid type" in r.json()["error"]
+
+    r = client.get("/api/memories?status=banana")
+    assert r.status_code == 400
+    assert "invalid status" in r.json()["error"]
+
+    r = client.get("/api/memories?mode=nope")
+    assert r.status_code == 400
+    assert "invalid mode" in r.json()["error"]
+
+    r = client.get("/api/memories?tag=")
+    assert r.status_code == 400
+    assert "invalid tag" in r.json()["error"]
+
+    r = client.get("/api/memories?project=")
+    assert r.status_code == 400
+    assert "invalid project" in r.json()["error"]
+
+    # Valid status/mode still work (empty store).
+    assert client.get("/api/memories?status=archived").json()["ok"] is True
+    assert client.get("/api/memories?mode=keyword").json()["ok"] is True
+
+
+def test_openapi_lists_tag_project_and_batch(client) -> None:
+    schema = client.get("/openapi.json").json()
+    params = {
+        p["name"]
+        for p in schema["paths"]["/api/memories"]["get"].get("parameters", [])
+    }
+    assert "tag" in params
+    assert "project" in params
+    assert "/api/memories/batch" in schema["paths"]
+    assert "post" in schema["paths"]["/api/memories/batch"]
+
+
+def test_batch_get_memories(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="alpha", title="a")
+    b = s.store(content="beta", title="b")
+    r = client.post(
+        "/api/memories/batch",
+        json={"ids": [a["id"], b["id"], "missing-id"]},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["count"] == 2
+    ids = {m["id"] for m in data["memories"]}
+    assert ids == {a["id"], b["id"]}
+    assert any(e["id"] == "missing-id" and e["error"] == "not found" for e in data["errors"])
+
+    empty = client.post("/api/memories/batch", json={"ids": []})
+    assert empty.status_code == 400
+
+
+def test_read_token_can_batch_not_write(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    a = s.store(content="x", title="x")
+    _rec, pt = TokenStore().create(
+        name="ro", scopes=["memory:read"], memory_access="all"
+    )
+    h = {"Authorization": f"Bearer {pt}"}
+    r = client.post("/api/memories/batch", headers=h, json={"ids": [a["id"]]})
+    assert r.status_code == 200
+    assert r.json()["count"] == 1
+    r2 = client.post("/api/memories", headers=h, json={"content": "nope"})
+    assert r2.status_code == 403
+
+
+def test_patch_if_match_version(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="one", title="cas")
+    assert a["version"] == 1
+    r = client.patch(
+        f"/api/memories/{a['id']}",
+        json={"content": "two"},
+        headers={"If-Match": "1"},
+    )
+    assert r.status_code == 200
+    assert r.json()["memory"]["version"] == 2
+    assert "two" in r.json()["memory"]["content"]
+
+    stale = client.patch(
+        f"/api/memories/{a['id']}",
+        json={"content": "three", "expected_version": 1},
+    )
+    assert stale.status_code == 412
+    assert stale.json()["ok"] is False
+    got = client.get(f"/api/memories/{a['id']}").json()["memory"]
+    assert "two" in got["content"]
+    assert got["version"] == 2
+
+    # Last-write-wins when no precondition.
+    r3 = client.patch(f"/api/memories/{a['id']}", json={"content": "four"})
+    assert r3.status_code == 200
+    assert r3.json()["memory"]["version"] == 3
+
+
+def test_patch_if_match_star_is_no_precondition(web_with_store) -> None:
+    client, s = web_with_store
+    a = s.store(content="one", title="star")
+    r = client.patch(
+        f"/api/memories/{a['id']}",
+        json={"content": "two"},
+        headers={"If-Match": "*"},
+    )
+    assert r.status_code == 200
+    assert r.json()["memory"]["version"] == 2
+
+
+def test_http_metadata_round_trip(web_with_store) -> None:
+    client, _s = web_with_store
+    r = client.post(
+        "/api/memories",
+        json={
+            "content": "body text",
+            "title": "meta",
+            "metadata": {"source": "http", "n": 1},
+        },
+    )
+    assert r.status_code == 200
+    mem = r.json()["memory"]
+    assert mem["metadata"] == {"source": "http", "n": 1}
+    mid = mem["id"]
+    got = client.get(f"/api/memories/{mid}").json()["memory"]
+    assert got["metadata"] == {"source": "http", "n": 1}
+
+    kept = client.patch(f"/api/memories/{mid}", json={"title": "meta2"})
+    assert kept.status_code == 200
+    assert kept.json()["memory"]["metadata"] == {"source": "http", "n": 1}
+
+    replaced = client.patch(
+        f"/api/memories/{mid}", json={"metadata": {"source": "patched"}}
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["memory"]["metadata"] == {"source": "patched"}
+
+    bad = client.post("/api/memories", json={"content": "x", "metadata": ["nope"]})
+    assert bad.status_code == 422
+
+
+def test_project_limited_token(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="proj",
+        scopes=["memory:read", "memory:write", "memory:delete"],
+        memory_access="all",
+        allowed_projects=["memory"],
+    )
+    inside = s.store(content="in project", project="memory", owner="someone")
+    outside = s.store(content="other project", project="other", owner="someone")
+    h = {"Authorization": f"Bearer {pt}"}
+
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert [row["id"] for row in rows] == [inside["id"]]
+    assert client.get(f"/api/memories/{inside['id']}", headers=h).status_code == 200
+    assert client.get(f"/api/memories/{outside['id']}", headers=h).status_code == 403
+    assert client.get("/api/memories", headers=h, params={"project": "other"}).status_code == 403
+    listed = client.get("/api/memories", headers=h, params={"project": "memory"})
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+
+    denied = client.post(
+        "/api/memories", headers=h, json={"content": "nope", "project": "other"}
+    )
+    assert denied.status_code == 403
+    missing = client.post("/api/memories", headers=h, json={"content": "no project"})
+    assert missing.status_code == 403
+    good = client.post(
+        "/api/memories", headers=h, json={"content": "yes", "project": "memory"}
+    )
+    assert good.status_code == 200
+    assert good.json()["memory"]["project"] == "memory"
+
+    batch = client.post(
+        "/api/memories/batch",
+        headers=h,
+        json={"ids": [inside["id"], outside["id"]]},
+    )
+    assert batch.status_code == 200
+    body = batch.json()
+    assert [m["id"] for m in body["memories"]] == [inside["id"]]
+    assert any(e["id"] == outside["id"] and e["error"] == "forbidden" for e in body["errors"])
+
+
+def test_empty_allowlist_keeps_own_and_all(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    own, own_pt = TokenStore().create(
+        name="own-open",
+        scopes=["memory:read"],
+        memory_access="own",
+    )
+    s.store(content="mine", project="other", owner=own.id)
+    s.store(content="theirs", project="memory", owner="tok_other")
+    own_rows = client.get(
+        "/api/memories", headers={"Authorization": f"Bearer {own_pt}"}
+    ).json()["rows"]
+    assert [row["owner"] for row in own_rows] == [own.id]
+    assert own_rows[0]["project"] == "other"
+
+    _all, all_pt = TokenStore().create(
+        name="all-open",
+        scopes=["memory:read"],
+        memory_access="all",
+    )
+    all_rows = client.get(
+        "/api/memories", headers={"Authorization": f"Bearer {all_pt}"}
+    ).json()["rows"]
+    assert {row["project"] for row in all_rows} == {"other", "memory"}
+
+
+def test_tag_limited_token_matches_any_tag(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="tagged",
+        scopes=["memory:read", "memory:write"],
+        memory_access="all",
+        allowed_tags=["alpha"],
+    )
+    yes = s.store(content="has alpha", tags=["alpha", "beta"])
+    no = s.store(content="only beta", tags=["beta"])
+    h = {"Authorization": f"Bearer {pt}"}
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert [row["id"] for row in rows] == [yes["id"]]
+    assert client.get(f"/api/memories/{no['id']}", headers=h).status_code == 403
+    assert client.get("/api/memories", headers=h, params=[("tag", "beta")]).status_code == 403
+    bad = client.post(
+        "/api/memories", headers=h, json={"content": "no tag", "tags": ["beta"]}
+    )
+    assert bad.status_code == 403
+    good = client.post(
+        "/api/memories", headers=h, json={"content": "tagged", "tags": ["alpha"]}
+    )
+    assert good.status_code == 200
 
 
 

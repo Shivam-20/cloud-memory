@@ -229,6 +229,7 @@ def build_index_doc(
         "r2_etag": r2_etag,
         "bytes": bytes_,
         "embedding": None,
+        "version": 1,
         "created_at": created_at,
         "updated_at": updated_at,
         "expires_at": expires_at,
@@ -249,6 +250,8 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = dict(v)
         else:
             out[k] = v
+    if out.get("version") is None:
+        out["version"] = 1
     return out
 
 

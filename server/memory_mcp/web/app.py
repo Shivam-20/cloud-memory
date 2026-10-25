@@ -29,7 +29,7 @@ import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -59,7 +59,8 @@ from ..embeddings import diagnose as diagnose_embedding
 from ..metrics import observe_request, prometheus_text, snapshot as metrics_snapshot
 from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
-from ..store import MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
+from ..schema import is_valid_scope, is_valid_type
+from ..store import Conflict, MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
 # (the /api/memories query param is `type`). Handlers use _type(exc) to report
 # unexpected exception class names without tripping the shadow.
@@ -267,6 +268,7 @@ class StoreMemoryBody(BaseModel):
     agent: Optional[str] = None
     project: Optional[str] = None
     memory_id: Optional[str] = None  # explicit id (used by delete-undo)
+    metadata: Optional[Dict[str, Any]] = None  # index-only; omit to store {}
 
 
 class UpdateMemoryBody(BaseModel):
@@ -277,6 +279,12 @@ class UpdateMemoryBody(BaseModel):
     tags: Optional[List[str]] = None
     agent: Optional[str] = None
     project: Optional[str] = None
+    expected_version: Optional[int] = None
+    metadata: Optional[Dict[str, Any]] = None  # omit to leave metadata unchanged
+
+
+class BatchGetBody(BaseModel):
+    ids: List[str] = []
 
 
 class BulkDeleteBody(BaseModel):
@@ -320,6 +328,11 @@ class UpdateUserBody(BaseModel):
     disabled: Optional[bool] = None
 
 
+class FromWranglerBody(BaseModel):
+    save_token: bool = False
+    fill_r2: bool = False
+
+
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
@@ -333,6 +346,9 @@ class CreateTokenBody(BaseModel):
     expires_at: Optional[int] = None
     allowed_ips: Optional[List[str]] = None
     memory_access: Optional[str] = None  # "own" (default) | "all"
+    allowed_projects: Optional[List[str]] = None  # empty/omit = any project
+    allowed_tags: Optional[List[str]] = None  # empty/omit = any tag
+    allowed_memory_scopes: Optional[List[str]] = None  # empty/omit = any memory scope
 
 
 class UpdateTokenBody(BaseModel):
@@ -343,6 +359,9 @@ class UpdateTokenBody(BaseModel):
     allowed_ips: Optional[List[str]] = None
     unrevoke: bool = False
     memory_access: Optional[str] = None
+    allowed_projects: Optional[List[str]] = None  # [] clears the limit
+    allowed_tags: Optional[List[str]] = None
+    allowed_memory_scopes: Optional[List[str]] = None
 
 # ── Field metadata shared with the frontend ───────────────────────────────
 # (label, attr, secret?, help text, section). Kept in sync with setup_gui.FIELDS
@@ -390,7 +409,7 @@ FIELDS = [
         "Cloudflare API token",
         "cf_api_token",
         True,
-        "token with Workers AI:Read (Account → Workers AI)",
+        "Workers AI:Read API token. Leave blank to use `wrangler login` (do not paste an R2 dashboard token or CF_API_TOKEN)",
         "Semantic search",
     ),
     (
@@ -732,6 +751,56 @@ def config_path_info() -> Dict[str, Any]:
     )
 
 
+@app.get("/api/config/wrangler")
+def config_wrangler_status() -> Dict[str, Any]:
+    """Discover Cloudflare login via Wrangler (no secrets). Admin cookie only."""
+    from ..wrangler_creds import discover
+
+    disc = discover()
+    payload = disc.public_dict()
+    if disc.error and not disc.logged_in:
+        return _err(disc.error, **payload)
+    return _ok(**payload)
+
+
+@app.post("/api/config/from-wrangler")
+def config_from_wrangler(request: Request, body: FromWranglerBody) -> Dict[str, Any]:
+    """Set Workers AI account from Wrangler. Does not overwrite Mongo or R2 S3 keys."""
+    from ..wrangler_creds import apply_to_config, discover
+
+    try:
+        current = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        return _err(f"Could not read existing config: {exc}")
+    disc = discover()
+    if not disc.ok:
+        return _err(disc.error or "wrangler discovery failed", **disc.public_dict())
+    new_cfg = apply_to_config(
+        current, disc, save_token=body.save_token, fill_r2=body.fill_r2
+    )
+    try:
+        path = new_cfg.save(credentials=body.save_token)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"Save failed: {exc}")
+    _record_audit(
+        request,
+        action="config.from_wrangler",
+        details={
+            "save_token": body.save_token,
+            "fill_r2": body.fill_r2,
+            "cf_account_id": new_cfg.cf_account_id,
+        },
+    )
+    return _ok(
+        path=str(path),
+        cf_account_id=new_cfg.cf_account_id,
+        embedding_provider=new_cfg.embedding_provider,
+        wrangler=disc.public_dict(),
+        complete=new_cfg.is_complete(),
+        missing=new_cfg.missing(),
+    )
+
+
 # ── API tokens (admin cookie only) ────────────────────────────────────────
 @app.get("/api/tokens")
 def list_tokens() -> Dict[str, Any]:
@@ -794,6 +863,9 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             allowed_ips=body.allowed_ips,
             created_by=created_by,
             memory_access=body.memory_access or "own",
+            allowed_projects=body.allowed_projects,
+            allowed_tags=body.allowed_tags,
+            allowed_memory_scopes=body.allowed_memory_scopes,
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -827,6 +899,9 @@ def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict
             allowed_ips=body.allowed_ips,
             unrevoke=body.unrevoke,
             memory_access=body.memory_access,
+            allowed_projects=body.allowed_projects,
+            allowed_tags=body.allowed_tags,
+            allowed_memory_scopes=body.allowed_memory_scopes,
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1156,16 +1231,125 @@ def _owner_filter(request: Request) -> Optional[str]:
 
 
 def _owns(identity: Any, doc: Dict[str, Any]) -> bool:
-    """Whether ``identity`` may touch ``doc`` (write/delete)."""
+    """Whether ``identity`` may touch ``doc`` under own/all (not allowlists)."""
     owner = getattr(identity, "memory_owner", lambda: None)()
     if owner is None:
         return True
     return (doc.get("owner") or None) == owner
 
 
+def _allowlists(identity: Any) -> tuple:
+    """Project, tag, and memory-scope allowlists. Empty means unrestricted.
+
+    Admin and user cookie sessions are never allowlisted. Only API tokens are.
+    """
+    if identity is None or getattr(identity, "kind", None) != "token":
+        return [], [], []
+    return (
+        list(getattr(identity, "allowed_projects", None) or []),
+        list(getattr(identity, "allowed_tags", None) or []),
+        list(getattr(identity, "allowed_memory_scopes", None) or []),
+    )
+
+
+def _token_constraint(identity: Any) -> Optional[Dict[str, Any]]:
+    """Mongo match that ANDs a token allowlist onto list/search queries."""
+    projects, tags, scopes = _allowlists(identity)
+    parts: Dict[str, Any] = {}
+    if projects:
+        parts["project"] = {"$in": projects}
+    if tags:
+        parts["tags"] = {"$in": tags}
+    if scopes:
+        parts["scope"] = {"$in": scopes}
+    return parts or None
+
+
+def _within_limits(identity: Any, doc: Dict[str, Any]) -> bool:
+    """True when ``doc`` sits inside the token allowlists (OR on tags)."""
+    projects, tags, scopes = _allowlists(identity)
+    if projects and (doc.get("project") or None) not in projects:
+        return False
+    if scopes and (doc.get("scope") or None) not in scopes:
+        return False
+    if tags and not (set(doc.get("tags") or []) & set(tags)):
+        return False
+    return True
+
+
+def _can_touch(identity: Any, doc: Dict[str, Any]) -> bool:
+    """Own/all plus allowlists. Used for get, write, delete, and archive."""
+    return _owns(identity, doc) and _within_limits(identity, doc)
+
+
+def _explicit_limit_error(
+    identity: Any,
+    *,
+    project: Optional[str] = None,
+    scope: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+) -> Optional[JSONResponse]:
+    """403 when the caller asks for a project, scope, or tag outside the token."""
+    projects, allowed_tags, scopes = _allowlists(identity)
+    if project and projects and project not in projects:
+        return _forbidden(f"Forbidden: project {project} not allowed for this token")
+    if scope and scopes and scope not in scopes:
+        return _forbidden(f"Forbidden: scope {scope} not allowed for this token")
+    if tags and allowed_tags and not (set(tags) & set(allowed_tags)):
+        return _forbidden("Forbidden: tag not allowed for this token")
+    return None
+
+
+def _write_limit_error(
+    identity: Any,
+    *,
+    project: Optional[str],
+    scope: Optional[str],
+    tags: Optional[List[str]],
+) -> Optional[JSONResponse]:
+    """403 when a store or update would land outside the token allowlists."""
+    if _within_limits(
+        identity,
+        {"project": project, "scope": scope, "tags": list(tags or [])},
+    ):
+        return None
+    return _forbidden("Forbidden: project, scope, or tags not allowed for this token")
+
+
 def _forbidden(message: str = "Forbidden: not your memory") -> JSONResponse:
     """403 for an ownership violation (matches the auth layer's status codes)."""
     return JSONResponse(status_code=403, content=_err(message))
+
+
+def _bad_request(message: str) -> JSONResponse:
+    return JSONResponse(status_code=400, content=_err(message))
+
+
+def _precondition_failed(message: str) -> JSONResponse:
+    return JSONResponse(status_code=412, content=_err(message))
+
+
+BATCH_MAX_IDS = 50
+
+
+def _parse_if_match(raw: Optional[str]) -> tuple:
+    """Return (expected_version, expected_etag) from an If-Match header.
+
+    Per RFC 7232, ``If-Match: *`` just requires the resource to exist (the
+    404 path covers that), so it is treated as no precondition here.
+    """
+    if not raw or not str(raw).strip():
+        return None, None
+    s = str(raw).strip()
+    if s.startswith("W/"):
+        s = s[2:].strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+    if s == "*":
+        return None, None
+    if s.isdigit():
+        return int(s), None
+    return None, s
 
 
 def _actor_owner(request: Request) -> Optional[str]:
@@ -1231,6 +1415,10 @@ def list_memories(
     type: Optional[str] = Query(None, description="Filter by type"),
     scope: Optional[str] = Query(None, description="Filter by scope"),
     agent: Optional[str] = Query(None, description="Filter by agent name"),
+    tag: Optional[List[str]] = Query(
+        None, description="Filter by tag (repeatable; OR match)"
+    ),
+    project: Optional[str] = Query(None, description="Filter by project"),
     days: Optional[int] = Query(None, description="Only memories from last N days"),
     since: Optional[str] = Query(None, description="ISO datetime lower bound"),
     status: str = Query("active", description="Lifecycle: active | archived | all"),
@@ -1245,6 +1433,7 @@ def list_memories(
     """Search (when ``q`` is non-empty) or list memories with filters.
 
     Pagination: ``page``+``limit``, or ``skip``, or cursor ``after`` (list only).
+    Invalid type/scope/status/mode/tag/project values return HTTP 400.
     """
     limit = clamp_limit(str(limit), minimum=1, maximum=200)
     page_n = max(1, int(page or 1))
@@ -1254,32 +1443,58 @@ def list_memories(
     else:
         skip_n = (page_n - 1) * limit
     type_v = None if type in (None, "", "all") else type
+    if type_v and not is_valid_type(type_v):
+        return _bad_request(f"invalid type: {type_v}")
     scope_v = None if scope in (None, "", "all") else scope
+    if scope_v and not is_valid_scope(scope_v):
+        return _bad_request(f"invalid scope: {scope_v}")
     agent_v = None if agent in (None, "", "all") else agent
+    tags_v: Optional[List[str]] = None
+    if tag is not None:
+        tags_v = [t.strip() for t in tag if t and str(t).strip()]
+        if not tags_v:
+            return _bad_request("invalid tag: empty")
+    project_v = None
+    if project is not None:
+        project_v = project.strip()
+        if not project_v:
+            return _bad_request("invalid project: empty")
     status_v = (status or "active").strip().lower()
     if status_v not in ("active", "archived", "all"):
-        status_v = "active"
+        return _bad_request("invalid status: use active, archived, or all")
     mode_v = (mode or "hybrid").strip().lower()
     if mode_v not in ("keyword", "semantic", "hybrid"):
-        mode_v = "hybrid"
+        return _bad_request("invalid mode: use keyword, semantic, or hybrid")
+    identity = getattr(request.state, "auth", None)
+    limited = _explicit_limit_error(
+        identity, project=project_v, scope=scope_v, tags=tags_v
+    )
+    if limited is not None:
+        return limited
     owner = _owner_filter(request)
+    constraint = _token_constraint(identity)
     since_dt = _parse_since(days, since)
     query = (q or "").strip()
     try:
         store = _store()
         total = store.count(
             query=query,
+            tags=tags_v,
             scope=scope_v,
+            project=project_v,
             type=type_v,
             agent=agent_v,
             since=since_dt,
             owner=owner,
             status=status_v,
+            constraint=constraint,
         )
         if query:
             rows = store.search(
                 query,
+                tags=tags_v,
                 scope=scope_v,
+                project=project_v,
                 type=type_v,
                 agent=agent_v,
                 since=since_dt,
@@ -1288,11 +1503,14 @@ def list_memories(
                 owner=owner,
                 status=status_v,
                 mode=mode_v,
+                constraint=constraint,
             )
             next_cursor = None
         else:
             rows = store.list(
+                tags=tags_v,
                 scope=scope_v,
+                project=project_v,
                 type=type_v,
                 agent=agent_v,
                 since=since_dt,
@@ -1301,6 +1519,7 @@ def list_memories(
                 after=after,
                 owner=owner,
                 status=status_v,
+                constraint=constraint,
             )
             next_cursor = encode_cursor(rows[-1]) if rows else None
     except ConfigError as exc:
@@ -1346,18 +1565,33 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
     content = (body.content or "").strip()
     if not content:
         return _err("content is required")
+    if body.metadata is not None and not isinstance(body.metadata, dict):
+        return _bad_request("metadata must be an object")
     tags = [t.strip() for t in (body.tags or []) if t and t.strip()]
+    scope = (body.scope or "").strip() or None
+    project = (body.project or "").strip() or None
     try:
-        doc = _store().store(
+        store = _store()
+        eff_scope = scope or store.default_scope
+        denied = _write_limit_error(
+            getattr(request.state, "auth", None),
+            project=project,
+            scope=eff_scope,
+            tags=tags,
+        )
+        if denied is not None:
+            return denied
+        doc = store.store(
             content=content,
             title=(body.title or "").strip() or None,
             type=(body.type or "").strip() or "note",
             tags=tags,
-            scope=(body.scope or "").strip() or None,
+            scope=scope,
             agent=(body.agent or "").strip() or None,
-            project=(body.project or "").strip() or None,
+            project=project,
             memory_id=(body.memory_id or "").strip() or None,
             owner=_actor_owner(request),
+            metadata=body.metadata,
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
@@ -1388,17 +1622,41 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
     summary="Update a memory",
 )
 def update_memory(
-    memory_id: str, body: UpdateMemoryBody, request: Request
+    memory_id: str,
+    body: UpdateMemoryBody,
+    request: Request,
+    if_match: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
-    """Update fields on an existing memory (only provided fields change)."""
+    """Update fields on an existing memory (only provided fields change).
+
+    Optional compare-and-swap: ``If-Match`` (version integer or R2 ETag) or
+    body ``expected_version``. Mismatch → HTTP 412.
+    """
+    if body.metadata is not None and not isinstance(body.metadata, dict):
+        return _bad_request("metadata must be an object")
     tags = None
     if body.tags is not None:
         tags = [t.strip() for t in body.tags if t and t.strip()]
+    hdr_ver, hdr_etag = _parse_if_match(if_match)
+    body_ver = body.expected_version
+    if hdr_ver is not None and body_ver is not None and int(hdr_ver) != int(body_ver):
+        return _bad_request("If-Match version and expected_version disagree")
+    expected_version = hdr_ver if hdr_ver is not None else body_ver
+    expected_etag = hdr_etag
     try:
         store = _store()
         existing = store.get(memory_id, include_content=False)
-        if not _owns(getattr(request.state, "auth", None), existing):
+        identity = getattr(request.state, "auth", None)
+        if not _can_touch(identity, existing):
             return _forbidden()
+        next_project = body.project if body.project is not None else existing.get("project")
+        next_scope = body.scope if body.scope is not None else existing.get("scope")
+        next_tags = tags if tags is not None else list(existing.get("tags") or [])
+        denied = _write_limit_error(
+            identity, project=next_project, scope=next_scope, tags=next_tags
+        )
+        if denied is not None:
+            return denied
         doc = store.update(
             memory_id,
             content=body.content,
@@ -1408,7 +1666,12 @@ def update_memory(
             scope=body.scope,
             agent=body.agent,
             project=body.project,
+            expected_version=expected_version,
+            expected_etag=expected_etag,
+            metadata=body.metadata,
         )
+    except Conflict as exc:
+        return _precondition_failed(str(exc))
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -1445,7 +1708,7 @@ def bulk_delete(body: BulkDeleteBody, request: Request) -> Dict[str, Any]:
     for mid in ids:
         try:
             existing = store.get(mid, include_content=False)
-            if not _owns(identity, existing):
+            if not _can_touch(identity, existing):
                 errors.append({"id": mid, "error": "forbidden"})
                 continue
             store.delete(mid)
@@ -1479,7 +1742,7 @@ def _bulk_archive(body: BulkDeleteBody, request: Request, *, archived: bool) -> 
     for mid in ids:
         try:
             existing = store.get(mid, include_content=False)
-            if not _owns(identity, existing):
+            if not _can_touch(identity, existing):
                 errors.append({"id": mid, "error": "forbidden"})
                 continue
             store.archive(mid) if archived else store.unarchive(mid)
@@ -1522,7 +1785,12 @@ def purge_archived(
     if days is not None and int(days) > 0:
         before = datetime.now(timezone.utc) - timedelta(days=int(days))
     try:
-        count = _store().purge_archived(before=before, owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        count = _store().purge_archived(
+            before=before,
+            owner=_owner_filter(request),
+            constraint=_token_constraint(identity),
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1555,7 +1823,7 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
     try:
         store = _store()
         existing = store.get(memory_id, include_content=False)
-        if not _owns(getattr(request.state, "auth", None), existing):
+        if not _can_touch(getattr(request.state, "auth", None), existing):
             return _forbidden()
         doc = store.archive(memory_id) if archived else store.unarchive(memory_id)
     except NotFound as exc:
@@ -1577,7 +1845,7 @@ def _require_owner(memory_id: str, request: Request) -> Optional[Response]:
     """Return a 403 response if the caller doesn't own the memory, else None."""
     store = _store()
     doc = store.get(memory_id, include_content=False)
-    if not _owns(getattr(request.state, "auth", None), doc):
+    if not _can_touch(getattr(request.state, "auth", None), doc):
         return _forbidden()
     return None
 
@@ -1716,6 +1984,8 @@ def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
         if denied is not None:
             return denied
         rows = _store().related(memory_id)
+        identity = getattr(request.state, "auth", None)
+        rows = [row for row in rows if _within_limits(identity, row)]
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -1731,7 +2001,10 @@ def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
 def memory_graph(request: Request) -> Dict[str, Any]:
     """Nodes + edges for the link graph (owner-scoped)."""
     try:
-        g = _store().graph(owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        g = _store().graph(
+            owner=_owner_filter(request), constraint=_token_constraint(identity)
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1745,7 +2018,10 @@ def memory_graph(request: Request) -> Dict[str, Any]:
 @app.get("/api/tags", tags=["memories"], summary="List tags with counts")
 def list_tags(request: Request) -> Dict[str, Any]:
     try:
-        tags = _store().list_tags(owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        tags = _store().list_tags(
+            owner=_owner_filter(request), constraint=_token_constraint(identity)
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1758,7 +2034,13 @@ def list_tags(request: Request) -> Dict[str, Any]:
 @app.post("/api/tags/rename", tags=["memories"], summary="Rename/merge a tag")
 def rename_tag(body: TagRenameBody, request: Request) -> Dict[str, Any]:
     try:
-        count = _store().rename_tag(body.from_tag, body.to_tag, owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        count = _store().rename_tag(
+            body.from_tag,
+            body.to_tag,
+            owner=_owner_filter(request),
+            constraint=_token_constraint(identity),
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1778,7 +2060,12 @@ def rename_tag(body: TagRenameBody, request: Request) -> Dict[str, Any]:
 @app.post("/api/tags/delete", tags=["memories"], summary="Delete a tag everywhere")
 def delete_tag(body: TagDeleteBody, request: Request) -> Dict[str, Any]:
     try:
-        count = _store().delete_tag(body.tag, owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        count = _store().delete_tag(
+            body.tag,
+            owner=_owner_filter(request),
+            constraint=_token_constraint(identity),
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1800,15 +2087,54 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
     ids = [i.strip() for i in (body.ids or []) if i and i.strip()]
     if not ids:
         return _err("ids is required")
+    identity = getattr(request.state, "auth", None)
+    new_scope = (body.scope or "").strip() or None
+    new_project = body.project
+    projects, _allowed_tags, scopes = _allowlists(identity)
+    if isinstance(new_project, str) and projects and (new_project.strip() or None) not in projects:
+        return _forbidden("Forbidden: project not allowed for this token")
+    if new_scope and scopes and new_scope not in scopes:
+        return _forbidden(f"Forbidden: scope {new_scope} not allowed for this token")
+    add = [t.strip() for t in (body.add_tags or []) if t and str(t).strip()]
+    remove = {(t or "").strip() for t in (body.remove_tags or []) if t and str(t).strip()}
     try:
-        result = _store().bulk_edit(
-            ids,
-            add_tags=body.add_tags,
-            remove_tags=body.remove_tags,
-            scope=(body.scope or "").strip() or None,
-            project=body.project,
-            owner=_owner_filter(request),
+        store = _store()
+        allowed: List[str] = []
+        skipped: List[Dict[str, str]] = []
+        for mid in ids:
+            try:
+                existing = store.get(mid, include_content=False)
+            except NotFound:
+                skipped.append({"id": mid, "error": "not found"})
+                continue
+            if not _can_touch(identity, existing):
+                skipped.append({"id": mid, "error": "forbidden"})
+                continue
+            tags = [t for t in (existing.get("tags") or []) if t not in remove]
+            for tag in add:
+                if tag not in tags:
+                    tags.append(tag)
+            project = new_project if new_project is not None else existing.get("project")
+            scope = new_scope if new_scope is not None else existing.get("scope")
+            if not _within_limits(
+                identity, {"project": project, "scope": scope, "tags": tags}
+            ):
+                skipped.append({"id": mid, "error": "forbidden"})
+                continue
+            allowed.append(mid)
+        result = (
+            store.bulk_edit(
+                allowed,
+                add_tags=body.add_tags,
+                remove_tags=body.remove_tags,
+                scope=new_scope,
+                project=body.project,
+                owner=_owner_filter(request),
+            )
+            if allowed
+            else {"updated": [], "errors": [], "count": 0}
         )
+        result["errors"] = skipped + list(result.get("errors") or [])
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1827,7 +2153,10 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
 def stats(request: Request) -> Dict[str, Any]:
     """Aggregate counts by type / scope / project for the dashboard."""
     try:
-        result = _store().stats(owner=_owner_filter(request))
+        identity = getattr(request.state, "auth", None)
+        result = _store().stats(
+            owner=_owner_filter(request), constraint=_token_constraint(identity)
+        )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except (StoreError, NotFound) as exc:
@@ -1880,8 +2209,12 @@ def find_duplicates(
     """Groups of near-duplicate active memories (needs an embedding provider)."""
     try:
         store = _store()
+        identity = getattr(request.state, "auth", None)
         groups = store.duplicates(
-            threshold=float(threshold), limit=int(limit), owner=_owner_filter(request)
+            threshold=float(threshold),
+            limit=int(limit),
+            owner=_owner_filter(request),
+            constraint=_token_constraint(identity),
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
@@ -1895,13 +2228,71 @@ class MergeBody(BaseModel):
     merge_ids: List[str] = []
 
 
-@app.post("/api/memories/merge", tags=["memories"])
-def merge_memories(body: MergeBody, request: Request) -> Dict[str, Any]:
-    """Merge duplicates into keep_id: union tags + links, archive the rest."""
+@app.post(
+    "/api/memories/batch",
+    tags=["memories"],
+    summary="Batch-get memories by id",
+)
+def batch_get_memories(body: BatchGetBody, request: Request) -> Dict[str, Any]:
+    """Fetch many memories in one request. Requires ``memory:read``. Max 50 ids."""
+    ids = [i.strip() for i in (body.ids or []) if i and str(i).strip()]
+    if not ids:
+        return _bad_request("ids is required")
+    # Preserve order, drop dupes.
+    seen = set()
+    ordered: List[str] = []
+    for mid in ids:
+        if mid in seen:
+            continue
+        seen.add(mid)
+        ordered.append(mid)
+    if len(ordered) > BATCH_MAX_IDS:
+        return _bad_request(f"ids limit is {BATCH_MAX_IDS}")
     try:
         store = _store()
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    identity = getattr(request.state, "auth", None)
+    memories: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
+    for mid in ordered:
+        try:
+            doc = store.get(mid, include_content=True)
+            if not _can_touch(identity, doc):
+                errors.append({"id": mid, "error": "forbidden"})
+                continue
+            memories.append(doc)
+        except NotFound:
+            errors.append({"id": mid, "error": "not found"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": mid, "error": str(exc)})
+    return _ok(memories=memories, errors=errors, count=len(memories))
+
+
+@app.post("/api/memories/merge", tags=["memories"])
+def merge_memories(body: MergeBody, request: Request) -> Dict[str, Any]:
+    """Merge duplicates into keep_id: union tags + links, archive the rest.
+
+    Requires ``memory:write``. A read-only token cannot archive via merge.
+    """
+    try:
+        store = _store()
+        identity = getattr(request.state, "auth", None)
+        keep = store.get(body.keep_id, include_content=False)
+        if not _can_touch(identity, keep):
+            return _forbidden()
+        safe_ids: List[str] = []
+        for mid in body.merge_ids or []:
+            if not mid or mid == body.keep_id:
+                continue
+            try:
+                other = store.get(mid, include_content=False)
+            except NotFound:
+                continue
+            if _can_touch(identity, other):
+                safe_ids.append(mid)
         res = store.merge(
-            body.keep_id, body.merge_ids or [], owner=_owner_filter(request)
+            body.keep_id, safe_ids, owner=_owner_filter(request)
         )
     except NotFound as exc:
         return _err(f"Not found: {exc}")
@@ -1922,7 +2313,7 @@ def get_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     try:
         store = _store()
         doc = store.get(memory_id, include_content=True)
-        if not _owns(getattr(request.state, "auth", None), doc):
+        if not _can_touch(getattr(request.state, "auth", None), doc):
             return _forbidden()
     except NotFound as exc:
         return _err(f"Not found: {exc}")
@@ -1949,7 +2340,7 @@ def download_memory(
     try:
         store = _store()
         doc = store.get(memory_id, include_content=False)
-        if not _owns(getattr(request.state, "auth", None), doc):
+        if not _can_touch(getattr(request.state, "auth", None), doc):
             return _forbidden()
         result = store.download(memory_id, url=url)
     except NotFound as exc:
@@ -1969,7 +2360,7 @@ def delete_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     try:
         store = _store()
         existing = store.get(memory_id, include_content=False)
-        if not _owns(getattr(request.state, "auth", None), existing):
+        if not _can_touch(getattr(request.state, "auth", None), existing):
             return _forbidden()
         result = store.delete(memory_id)
     except NotFound as exc:
@@ -2148,6 +2539,12 @@ def index() -> HTMLResponse:
 def sample_design() -> RedirectResponse:
     """Redirect to the static mockup so relative CSS/JS paths resolve under /static/."""
     return RedirectResponse(url="/static/sample-design.html", status_code=302)
+
+
+@app.get("/sample/capture")
+def sample_capture() -> RedirectResponse:
+    """Chat-style capture UI mock (Telegram / quick-capture direction)."""
+    return RedirectResponse(url="/static/sample-capture.html", status_code=302)
 
 
 @app.exception_handler(404)

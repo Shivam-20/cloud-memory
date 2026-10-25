@@ -220,6 +220,7 @@
             <button type="submit" class="btn btn--accent">Save</button>
             <button type="button" class="btn" id="save-and-test">Save &amp; test all</button>
             <button type="button" class="btn" id="test-embeddings" data-test="embedding" title="Save, then verify the embedding (Workers AI) keys">Test embeddings</button>
+            <button type="button" class="btn btn--ghost" id="from-wrangler-footer" title="Fill Workers AI account from wrangler login">From Wrangler</button>
             <button type="button" class="btn btn--ghost" id="reload-creds">Reload</button>
           </div>
           <label class="cfgv-show-secrets">
@@ -435,6 +436,20 @@
               <span class="tokv-label">IP allowlist <span class="muted">(optional)</span></span>
               <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One IP or CIDR per line — empty = any IP"></textarea>
               <span class="tokv-help muted small">Leave blank to allow any IP.</span>
+            </label>
+
+            <label class="tokv-field">
+              <span class="tokv-label">Limit to projects <span class="muted">(optional)</span></span>
+              <input type="text" class="tokv-input input" id="tok-projects" placeholder="comma-separated — empty = any project" />
+            </label>
+            <label class="tokv-field">
+              <span class="tokv-label">Limit to tags <span class="muted">(optional)</span></span>
+              <input type="text" class="tokv-input input" id="tok-tags" placeholder="comma-separated — empty = any tag" />
+            </label>
+            <label class="tokv-field">
+              <span class="tokv-label">Limit to memory scopes <span class="muted">(optional)</span></span>
+              <input type="text" class="tokv-input input" id="tok-mem-scopes" placeholder="global, project, agent, user — empty = any" />
+              <span class="tokv-help muted small">These stack with memory access. Empty means no extra limit.</span>
             </label>
 
             <div class="tokv-summary" id="tok-summary" aria-live="polite">
@@ -872,6 +887,18 @@
       <label class="tokv-field">
         <span class="tokv-label">IP allowlist</span>
         <textarea class="tokv-input tokv-textarea input" id="tok-edit-ips" rows="2" placeholder="empty = any IP"></textarea>
+      </label>
+      <label class="tokv-field">
+        <span class="tokv-label">Limit to projects</span>
+        <input type="text" class="tokv-input input" id="tok-edit-projects" placeholder="comma-separated — empty = any project" />
+      </label>
+      <label class="tokv-field">
+        <span class="tokv-label">Limit to tags</span>
+        <input type="text" class="tokv-input input" id="tok-edit-tags" placeholder="comma-separated — empty = any tag" />
+      </label>
+      <label class="tokv-field">
+        <span class="tokv-label">Limit to memory scopes</span>
+        <input type="text" class="tokv-input input" id="tok-edit-mem-scopes" placeholder="global, project, agent, user — empty = any" />
       </label>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-tok-edit>Cancel</button>

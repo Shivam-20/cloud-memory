@@ -1,12 +1,13 @@
 ## Learned User Preferences
 
-- For UI redesign work, only modify sample files (`sample-design.html`, `sample-design.css`, and plan docs) unless explicitly asked; keep production `index.html` and `app.js` unchanged.
+- For UI redesign work, only modify sample files (`sample-design.html`, `sample-design.css`, `sample-capture.html`, and plan docs) unless explicitly asked; keep production `index.html` and `app.js` unchanged.
 - Use a sample-first workflow: build and review the `/sample` mockup before porting changes to production.
 - API guide and skill-prompt content should be written for LLM clarity with step-by-step MCP and HTTP setup paths.
 
 ## Learned Workspace Facts
 
-- UI design preview is at `/sample` (static mock with fake data); production live UI is at `/`.
+- UI design preview is at `/sample` (static mock with fake data); capture-chat mock is at `/sample/capture`; production live UI is at `/`.
+- This checkout is **memory** (Mongo + R2). **Second Memory** is a separate product (sibling clone `/Users/shivam/Dev/Projects/second-memory`, live chat at `/sm`); do not mix its chat/admin UI or Botkeep deploy with this repo.
 - Web UI starts with `memory ui` after installing the server package (`cd server && pip install -e .`).
 - Memory integrates via two paths: local MCP (`memory setup` → `memory mcp install`) or remote HTTP API with Bearer tokens.
 - Search modes: `hybrid` (default), `semantic` (meaning), `keyword`. CLI `memory search "…" --mode semantic`; HTTP `?mode=semantic`; MCP `memory_search(..., mode="semantic")`.

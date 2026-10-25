@@ -288,6 +288,35 @@ def test_token_memory_access_roundtrip(store) -> None:
     assert store.get(rec.id).memory_access == "all"
 
 
+def test_token_allowlists_roundtrip(store) -> None:
+    rec, _pt = store.create(
+        name="limited",
+        scopes=["memory:read"],
+        allowed_projects=["memory", " memory "],
+        allowed_tags=["alpha", "alpha", ""],
+        allowed_memory_scopes=["global"],
+    )
+    assert rec.allowed_projects == ["memory"]
+    assert rec.allowed_tags == ["alpha"]
+    assert rec.allowed_memory_scopes == ["global"]
+    got = store.get(rec.id)
+    assert got is not None
+    assert got.allowed_projects == ["memory"]
+    assert got.to_public_dict()["allowed_tags"] == ["alpha"]
+
+    cleared = store.update(rec.id, allowed_projects=[])
+    assert cleared is not None
+    assert cleared.allowed_projects == []
+    assert store.get(rec.id).allowed_tags == ["alpha"]
+
+    with pytest.raises(ValueError):
+        store.create(
+            name="bad-scope",
+            scopes=["memory:read"],
+            allowed_memory_scopes=["nope"],
+        )
+
+
 def test_identity_memory_owner() -> None:
     from memory_mcp.web.api_tokens import AuthIdentity
 
@@ -323,6 +352,14 @@ def test_required_scope_archive_routes() -> None:
     assert auth_mod.required_scope("GET", "/api/tags") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/tags/rename") == "memory:write"
     assert auth_mod.required_scope("POST", "/api/tags/delete") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/merge") == "memory:write"
+    assert auth_mod.required_scope("POST", "/api/memories/batch") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/memories/not-a-route") == (
+        auth_mod.UNKNOWN_ROUTE_SCOPE
+    )
+    assert auth_mod.required_scope("PUT", "/api/memories/abc") == (
+        auth_mod.UNKNOWN_ROUTE_SCOPE
+    )
 
 
 def test_create_token_api_memory_access(authed_client) -> None:
@@ -343,6 +380,43 @@ def test_create_token_api_memory_access(authed_client) -> None:
     assert upd.json()["token"]["memory_access"] == "all"
 
     bad = authed_client.patch(f"/api/tokens/{tid}", json={"memory_access": "bogus"})
+    assert bad.json()["ok"] is False
+
+
+def test_create_token_api_allowlists(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens",
+        json={
+            "name": "limited",
+            "preset": "read_write",
+            "allowed_projects": ["memory"],
+            "allowed_tags": ["cloud"],
+            "allowed_memory_scopes": ["project"],
+        },
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    assert tok["allowed_projects"] == ["memory"]
+    assert tok["allowed_tags"] == ["cloud"]
+    assert tok["allowed_memory_scopes"] == ["project"]
+    tid = tok["id"]
+
+    listed = authed_client.get("/api/tokens").json()["tokens"]
+    saved = next(row for row in listed if row["id"] == tid)
+    assert saved["allowed_projects"] == ["memory"]
+
+    upd = authed_client.patch(f"/api/tokens/{tid}", json={"allowed_projects": []})
+    assert upd.json()["token"]["allowed_projects"] == []
+    assert upd.json()["token"]["allowed_tags"] == ["cloud"]
+
+    bad = authed_client.post(
+        "/api/tokens",
+        json={
+            "name": "bad",
+            "preset": "read",
+            "allowed_memory_scopes": ["nope"],
+        },
+    )
     assert bad.json()["ok"] is False
 
 

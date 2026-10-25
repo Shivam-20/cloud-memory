@@ -1079,6 +1079,13 @@ function tokenRowEl(t) {
     .join(" ");
   const accessLabel = t.memory_access === "own" ? "own memories" : "all memories";
   const accessCls = t.memory_access === "own" ? "" : " tokv-access-badge--all";
+  const limitBits = [];
+  if ((t.allowed_projects || []).length) limitBits.push("projects: " + t.allowed_projects.join(", "));
+  if ((t.allowed_tags || []).length) limitBits.push("tags: " + t.allowed_tags.join(", "));
+  if ((t.allowed_memory_scopes || []).length) limitBits.push("scopes: " + t.allowed_memory_scopes.join(", "));
+  const limitLabel = limitBits.length
+    ? `<span title="Extra token limits">${escapeHtml(limitBits.join(" · "))}</span>`
+    : "";
   const badge =
     t.status === "active"
       ? `<span class="tokv-badge tokv-badge--ok">active</span>`
@@ -1094,6 +1101,7 @@ function tokenRowEl(t) {
     </div>
     <div class="tokv-row-meta muted small">
       <span class="${info.cls}">${escapeHtml(info.label)}</span>
+      ${limitLabel}
       <span>used ${escapeHtml(tokenLastUsed(t))}</span>
       <span>${(tokUsage[t.id] || 0).toLocaleString()} req/30d</span>
     </div>
@@ -1369,6 +1377,12 @@ async function onCreateToken(e) {
   }
   const access = $("#tok-access") ? $("#tok-access").value : "own";
   if (access) body.memory_access = access;
+  const projects = parseNameList(($("#tok-projects") || {}).value);
+  const tags = parseNameList(($("#tok-tags") || {}).value);
+  const memScopes = parseNameList(($("#tok-mem-scopes") || {}).value);
+  if (projects.length) body.allowed_projects = projects;
+  if (tags.length) body.allowed_tags = tags;
+  if (memScopes.length) body.allowed_memory_scopes = memScopes;
   if (expVal === "custom") {
     const d = parseInt(($("#tok-expiry-days") || {}).value || "30", 10);
     if (d > 0) body.expires_in_days = d;
@@ -1388,10 +1402,20 @@ async function onCreateToken(e) {
   showToast("Token created — copy the secret now", "ok");
   $("#tok-name").value = "";
   $("#tok-ips").value = "";
+  if ($("#tok-projects")) $("#tok-projects").value = "";
+  if ($("#tok-tags")) $("#tok-tags").value = "";
+  if ($("#tok-mem-scopes")) $("#tok-mem-scopes").value = "";
   cacheTokenSecret(data.token.id, data.token.token);
   showTokenSecret(data.token.token, data.token.id);
   tokPage = 1;
   loadTokens();
+}
+
+function parseNameList(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function tokenSnippets(token) {
@@ -1511,6 +1535,9 @@ function openEditToken(t) {
   set("#tok-edit-access", t.memory_access === "all" ? "all" : "own");
   set("#tok-edit-expiry", "keep");
   set("#tok-edit-ips", (t.allowed_ips || []).join("\n"));
+  set("#tok-edit-projects", (t.allowed_projects || []).join(", "));
+  set("#tok-edit-tags", (t.allowed_tags || []).join(", "));
+  set("#tok-edit-mem-scopes", (t.allowed_memory_scopes || []).join(", "));
   const scopes = new Set((t.scopes || []).filter((s) => s !== "admin"));
   $$(".tok-edit-scope").forEach((c) => { c.checked = scopes.has(c.value); });
   const st = $("#tok-edit-status");
@@ -1530,7 +1557,14 @@ async function onSaveEditToken() {
   const expSel = ($("#tok-edit-expiry") || {}).value || "keep";
   const ips = parseIpList($("#tok-edit-ips").value);
   const scopes = $$(".tok-edit-scope").filter((c) => c.checked).map((c) => c.value);
-  const body = { name, memory_access: access, allowed_ips: ips };
+  const body = {
+    name,
+    memory_access: access,
+    allowed_ips: ips,
+    allowed_projects: parseNameList(($("#tok-edit-projects") || {}).value),
+    allowed_tags: parseNameList(($("#tok-edit-tags") || {}).value),
+    allowed_memory_scopes: parseNameList(($("#tok-edit-mem-scopes") || {}).value),
+  };
   if (scopes.length) body.scopes = scopes;
   if (expSel === "never") body.clear_expiry = true;
   else if (expSel !== "keep") {
@@ -1957,6 +1991,15 @@ function buildCfgCard(section, fields, testTarget) {
     btn.textContent = testTarget === "mongo" ? "Test MongoDB" : "Test R2";
     card.appendChild(btn);
   }
+  if (section === "Semantic search") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cfgv-test btn btn--ghost btn--xs";
+    btn.id = "from-wrangler";
+    btn.textContent = "Use Wrangler login";
+    btn.title = "Fill Workers AI account from wrangler login. Ignores CF_API_TOKEN (R2 dashboard tokens hijack Wrangler).";
+    card.appendChild(btn);
+  }
   return card;
 }
 
@@ -2159,6 +2202,32 @@ async function onTestEmbeddings() {
   }
   setStatus(`✓ Saved to ${save.data.path}\n\nTesting embeddings…`, "ok");
   runTest("embedding", { alreadySaved: true });
+}
+
+async function onFromWrangler() {
+  setStatus("Discovering Cloudflare login via Wrangler…", "info");
+  const { ok, data, error } = await api("/api/config/from-wrangler", { method: "POST", body: {} });
+  if (!ok) {
+    setStatus(`✗ Wrangler: ${error}`, "err");
+    showToast(error || "Wrangler discovery failed", "err");
+    return;
+  }
+  const w = data.wrangler || {};
+  const lines = [
+    `✓ Workers AI account ${data.cf_account_id || "(none)"} from Wrangler (${w.email || "logged in"}).`,
+    `embedding_provider=${data.embedding_provider}`,
+  ];
+  if ((w.env_overrides || []).length) {
+    lines.push(`Ignored ${w.env_overrides.join(", ")} so discovery uses wrangler login, not an R2 dashboard token.`);
+  }
+  (w.accounts || []).forEach((a) => {
+    const ai = a.ai_status + (a.ai_dims ? ` ${a.ai_dims}d` : "");
+    lines.push(`${a.name || a.id}: AI=${ai} · R2=${a.r2_status}`);
+  });
+  lines.push("OAuth token not saved — embeddings call `wrangler auth token` at runtime.");
+  setStatus(lines.join("\n"), "ok");
+  showToast("Filled Workers AI from Wrangler", "ok");
+  await loadCredsValues();
 }
 
 async function onCopyField(attr) {
@@ -3846,6 +3915,10 @@ async function boot() {
   $("#creds-form").addEventListener("submit", onSave);
   $("#save-and-test").addEventListener("click", onSaveAndTest);
   if ($("#test-embeddings")) $("#test-embeddings").addEventListener("click", onTestEmbeddings);
+  ["from-wrangler", "from-wrangler-footer"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", onFromWrangler);
+  });
   $("#reload-creds").addEventListener("click", loadCredsValues);
   $("#show-secrets").addEventListener("change", (e) => setAllSecrets(e.target.checked));
   const copyCfgPath = $("#copy-config-path");

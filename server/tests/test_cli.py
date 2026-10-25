@@ -31,7 +31,50 @@ def test_config_path_prints_path(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     result = runner.invoke(app, ["config", "path"])
     assert result.exit_code == 0
-    assert str(tmp_path) in result.stdout
+    # Typer/Rich may wrap a long tmp path across lines.
+    assert str(tmp_path) in result.stdout.replace("\n", "")
+
+
+def test_config_wrangler_reports_without_secrets(tmp_path, monkeypatch):
+    from memory_mcp.wrangler_creds import WranglerAccount, WranglerDiscovery
+
+    disc = WranglerDiscovery(
+        logged_in=True,
+        email="devs@example.com",
+        auth_type="OAuth Token",
+        token="cfoat_secret_must_not_print",
+        env_overrides=["CF_API_TOKEN"],
+        env_token_kind="account_token",
+        used_clean_env=True,
+        accounts=[WranglerAccount(id="aiacct", name="AI", ai_status="ok", ai_dims=768)],
+    )
+    monkeypatch.setattr("memory_mcp.wrangler_creds.discover", lambda **k: disc)
+    result = runner.invoke(app, ["config", "wrangler"])
+    assert result.exit_code == 0
+    assert "devs@example.com" in result.stdout
+    assert "cfoat_secret_must_not_print" not in result.stdout
+    assert "CF_API_TOKEN" in result.stdout
+
+
+def test_config_from_wrangler_saves_account_not_token(tmp_path, monkeypatch):
+    from memory_mcp.config import Config
+    from memory_mcp.wrangler_creds import WranglerAccount, WranglerDiscovery
+
+    disc = WranglerDiscovery(
+        logged_in=True,
+        token="cfoat_secret",
+        accounts=[
+            WranglerAccount(id="aiacct", name="AI", ai_status="ok", ai_dims=768)
+        ],
+    )
+    monkeypatch.setattr("memory_mcp.wrangler_creds.discover", lambda **k: disc)
+    result = runner.invoke(app, ["config", "from-wrangler"])
+    assert result.exit_code == 0
+    cfg = Config.load(allow_partial=True)
+    assert cfg.cf_account_id == "aiacct"
+    assert cfg.embedding_provider == "cloudflare"
+    assert cfg.cf_api_token == ""
+    assert "not saved" in result.stdout.lower()
 
 
 def test_config_show_when_unconfigured(tmp_path, monkeypatch):

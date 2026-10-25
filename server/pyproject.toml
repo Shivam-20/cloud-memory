@@ -17,8 +17,8 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    # MCP server
-    "mcp>=1.0.0",
+    # MCP server (2.x renamed FastMCP -> MCPServer)
+    "mcp>=2,<3",
     # MongoDB Atlas (search index)
     "pymongo>=4.6",
     # Cloudflare R2 (S3-compatible content store)

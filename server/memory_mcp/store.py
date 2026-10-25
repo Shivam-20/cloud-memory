@@ -21,6 +21,7 @@ JSON-safe for both the MCP server and the typer CLI.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -61,8 +62,25 @@ class NotFound(Exception):
     """Raised when a memory id does not exist."""
 
 
+class Conflict(StoreError):
+    """Raised when a conditional update (version / ETag) does not match."""
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _doc_version(doc: Dict[str, Any]) -> int:
+    raw = doc.get("version")
+    try:
+        return int(raw) if raw is not None else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _md5_etag(body: str) -> str:
+    """The etag R2/S3 reports for a single-part upload of ``body``."""
+    return hashlib.md5(body.encode("utf-8")).hexdigest()
 
 
 def _new_id() -> str:
@@ -265,6 +283,11 @@ class MemoryStore:
             return None
 
     # ── Store ────────────────────────────────────────────────────────
+    @property
+    def default_scope(self) -> str:
+        """Scope applied when a store() call omits one."""
+        return self._cfg.default_scope or schema.DEFAULT_SCOPE
+
     def store(
         self,
         *,
@@ -291,7 +314,7 @@ class MemoryStore:
 
         if not schema.is_valid_type(type):
             raise StoreError(f"invalid type: {type!r}")
-        scope = scope or self._cfg.default_scope or schema.DEFAULT_SCOPE
+        scope = scope or self.default_scope
         if not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
 
@@ -414,7 +437,7 @@ class MemoryStore:
         return out
 
     def _semantic_search(
-        self, q: str, base_filt: Dict[str, Any], limit_n: int
+        self, q: str, base_filt: Dict[str, Any], limit_n: int, skip_n: int = 0
     ) -> List[Dict[str, Any]]:
         if self._embedder is None:
             return []
@@ -428,8 +451,10 @@ class MemoryStore:
                 continue
             ranked.append((cosine(qv, emb), doc))
         ranked.sort(key=lambda t: -t[0])
+        start = max(0, int(skip_n))
+        sliced = ranked[start : start + limit_n]
         out: List[Dict[str, Any]] = []
-        for score, doc in ranked[:limit_n]:
+        for score, doc in sliced:
             row = self._preview(doc)
             row["score"] = round(float(score), 4)
             out.append(row)
@@ -471,34 +496,40 @@ class MemoryStore:
         owner: Optional[str] = None,
         status: str = "active",
         mode: str = "hybrid",
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Search memories — ``mode`` = keyword | semantic | hybrid (default).
 
         Hybrid fuses keyword ($text/regex) and vector cosine via RRF. Falls back
         to keyword when semantic search isn't configured or the query embed fails.
-        ``skip`` applies to the keyword path (offset pagination).
+        ``skip`` applies to keyword, semantic, and hybrid result lists.
         """
         self.ensure_indexes()
         q = (query or "").strip()
         limit_n = max(1, min(int(limit), 200))
         skip_n = max(0, int(skip))
-        base_filt = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent,
-            since=since, owner=owner, status=status,
+        base_filt = _with_constraint(
+            _build_filter(
+                tags=tags, scope=scope, project=project, type=type, agent=agent,
+                since=since, owner=owner, status=status,
+            ),
+            constraint,
         )
         if not q:
             return self._filtered_previews(base_filt, limit_n, skip_n)
-        keyword = self._keyword_search(q, base_filt, limit_n, skip_n)
         if mode == "keyword" or self._embedder is None:
-            return keyword
+            return self._keyword_search(q, base_filt, limit_n, skip_n)
         try:
-            vector = self._semantic_search(q, base_filt, limit_n)
+            if mode == "semantic":
+                return self._semantic_search(q, base_filt, limit_n, skip_n)
+            window = skip_n + limit_n
+            keyword = self._keyword_search(q, base_filt, window, 0)
+            vector = self._semantic_search(q, base_filt, window, 0)
+            fused = self._rrf(keyword, vector, window)
+            return fused[skip_n : skip_n + limit_n]
         except Exception:  # noqa: BLE001 — never fail a search on embeddings
             log.warning("semantic search failed", exc_info=True)
-            return keyword
-        if mode == "semantic":
-            return vector[:limit_n]
-        return self._rrf(keyword, vector, limit_n)
+            return self._keyword_search(q, base_filt, limit_n, skip_n)
 
     # ── Embeddings (semantic search) ─────────────────────────────────
     def embed_backfill(self, *, limit: Optional[int] = None) -> Dict[str, int]:
@@ -528,13 +559,19 @@ class MemoryStore:
 
     # ── Dedup / merge ────────────────────────────────────────────────
     def duplicates(
-        self, *, threshold: float = 0.9, limit: int = 50, owner: Optional[str] = None
+        self,
+        *,
+        threshold: float = 0.9,
+        limit: int = 50,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Groups of near-duplicate active memories (cosine >= threshold)."""
         self.ensure_indexes()
         q: Dict[str, Any] = {"archived_at": None, "embedding": {"$ne": None}}
         if owner is not None:
             q["owner"] = owner
+        q = _with_constraint(q, constraint)
         docs = list(self._coll.find(q, {"title": 1, "type": 1, "embedding": 1}))
         n = len(docs)
         parent = list(range(n))
@@ -611,13 +648,17 @@ class MemoryStore:
         since: Optional[datetime] = None,
         owner: Optional[str] = None,
         status: str = "active",
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> int:
         """Count memories matching the same filters as list/search."""
         self.ensure_indexes()
         q = (query or "").strip()
-        base = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent,
-            since=since, owner=owner, status=status,
+        base = _with_constraint(
+            _build_filter(
+                tags=tags, scope=scope, project=project, type=type, agent=agent,
+                since=since, owner=owner, status=status,
+            ),
+            constraint,
         )
 
         if q:
@@ -685,10 +726,23 @@ class MemoryStore:
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
+        expected_version: Optional[int] = None,
+        expected_etag: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Update an existing memory: rewrite R2 .md, then update Mongo."""
+        """Update an existing memory: rewrite R2 .md, then update Mongo.
+
+        When ``expected_version`` or ``expected_etag`` is set, fail with
+        ``Conflict`` if the stored document does not match (compare-and-swap).
+        """
         doc = self._require(memory_id)
         now = _now()
+        current_ver = _doc_version(doc)
+        if expected_version is not None and int(expected_version) != current_ver:
+            raise Conflict(
+                f"version mismatch: expected {expected_version}, current {current_ver}"
+            )
+        if expected_etag is not None and expected_etag != (doc.get("r2_etag") or ""):
+            raise Conflict("etag mismatch")
 
         if type is not None and not schema.is_valid_type(type):
             raise StoreError(f"invalid type: {type}")
@@ -765,27 +819,70 @@ class MemoryStore:
         if vec is not None:
             update_set["embedding"] = vec
             update_set["embedding_model"] = self._cfg.embedding_model
+        # Legacy docs (created before versioning) count as version 1, so the
+        # first PATCH moves them to 2 — clients that saw 1 get a strict increment.
+        update_set["version"] = current_ver + 1
+
+        mongo_filt: Dict[str, Any] = {"_id": memory_id}
+        if expected_version is not None or expected_etag is not None:
+            if doc.get("version") is None:
+                mongo_filt["version"] = {"$exists": False}
+            else:
+                mongo_filt["version"] = current_ver
+            if expected_etag is not None:
+                mongo_filt["r2_etag"] = expected_etag
 
         try:
             updated = self._coll.find_one_and_update(
-                {"_id": memory_id},
+                mongo_filt,
                 {"$set": update_set},
                 return_document=pymongo.ReturnDocument.AFTER,
             )
         except Exception:
             log.exception("update: Mongo update failed for %s", memory_id)
-            if prev_md is not None:
-                try:
-                    self._r2.put_md(doc["r2_key"], prev_md)
-                except R2Error:
-                    log.warning(
-                        "update: could not restore previous R2 body for %s", memory_id
-                    )
+            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
-            # Vanished between _require and now — extremely unlikely.
+            if expected_version is not None or expected_etag is not None:
+                self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+                raise Conflict("version mismatch")
             raise NotFound(memory_id)
         return schema.public_view(updated)
+
+    def _restore_r2_snapshot(
+        self, memory_id: str, r2_key: str, prev_md: Optional[str]
+    ) -> None:
+        """Best-effort R2 rollback after a failed Mongo update.
+
+        Only restores when the snapshot is still the authoritative body:
+        a concurrent writer may have committed a newer R2 body between our
+        snapshot and our failed update, and restoring a stale snapshot would
+        clobber it. Authority = the current index ``r2_etag`` matching the
+        snapshot's md5 etag (R2 reports md5 for single-part uploads). When
+        the memory is gone there is nothing to protect, so the snapshot wins.
+        """
+        if prev_md is None:
+            return
+        try:
+            current = self._coll.find_one({"_id": memory_id}, {"r2_etag": 1})
+        except Exception:  # noqa: BLE001 — restore is best-effort
+            log.exception("update: could not re-read index for %s", memory_id)
+            current = None
+        if current is not None:
+            winner = (current.get("r2_etag") or "").strip('"')
+            if winner != _md5_etag(prev_md):
+                log.error(
+                    "update: %s lost a write race (index etag %s, snapshot %s); "
+                    "leaving the winner's R2 body in place",
+                    memory_id,
+                    winner or "(none)",
+                    _md5_etag(prev_md),
+                )
+                return
+        try:
+            self._r2.put_md(r2_key, prev_md)
+        except R2Error:
+            log.warning("update: could not restore previous R2 body for %s", memory_id)
 
     # ── Delete ───────────────────────────────────────────────────────
     def delete(self, memory_id: str) -> Dict[str, Any]:
@@ -835,6 +932,7 @@ class MemoryStore:
         *,
         before: Optional[datetime] = None,
         owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> int:
         """Hard-delete archived memories (optionally archived before ``before``).
 
@@ -849,6 +947,7 @@ class MemoryStore:
             filt["owner"] = owner
         if before is not None:
             filt["archived_at"] = {"$ne": None, "$lt": before}
+        filt = _with_constraint(filt, constraint)
         removed = 0
         for doc in self._coll.find(filt, {"r2_key": 1}):
             mid = str(doc["_id"])
@@ -866,12 +965,15 @@ class MemoryStore:
         return removed
 
     # ── Tags ─────────────────────────────────────────────────────────
-    def list_tags(self, *, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_tags(
+        self, *, owner: Optional[str] = None, constraint: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
         """Distinct tags with counts across active memories."""
         self.ensure_indexes()
         match: Dict[str, Any] = {"archived_at": None}
         if owner is not None:
             match["owner"] = owner
+        match = _with_constraint(match, constraint)
         pipeline = [
             {"$match": match},
             {"$unwind": "$tags"},
@@ -887,18 +989,32 @@ class MemoryStore:
         except Exception:  # noqa: BLE001 — best-effort aggregation
             return []
 
-    def rename_tag(self, old: str, new: str, *, owner: Optional[str] = None) -> int:
+    def rename_tag(
+        self,
+        old: str,
+        new: str,
+        *,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+    ) -> int:
         """Rename (merge) a tag across memories; rewrites Mongo + R2 frontmatter."""
         if not (new or "").strip():
             raise StoreError("new tag name is required")
-        return self._retag([old], (new or "").strip(), owner=owner)
+        return self._retag([old], (new or "").strip(), owner=owner, constraint=constraint)
 
-    def delete_tag(self, tag: str, *, owner: Optional[str] = None) -> int:
+    def delete_tag(
+        self, tag: str, *, owner: Optional[str] = None, constraint: Optional[Dict[str, Any]] = None
+    ) -> int:
         """Remove a tag from every memory."""
-        return self._retag([tag], None, owner=owner)
+        return self._retag([tag], None, owner=owner, constraint=constraint)
 
     def _retag(
-        self, sources: List[str], dest: Optional[str], *, owner: Optional[str] = None
+        self,
+        sources: List[str],
+        dest: Optional[str],
+        *,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> int:
         sources = {(s or "").strip() for s in sources if (s or "").strip()}
         if not sources:
@@ -907,6 +1023,7 @@ class MemoryStore:
         filt: Dict[str, Any] = {"tags": {"$in": list(sources)}}
         if owner is not None:
             filt["owner"] = owner
+        filt = _with_constraint(filt, constraint)
         changed = 0
         for doc in self._coll.find(filt):
             tags = list(doc.get("tags") or [])
@@ -1109,12 +1226,19 @@ class MemoryStore:
             out.append(view)
         return out
 
-    def graph(self, *, limit: int = 500, owner: Optional[str] = None) -> Dict[str, Any]:
+    def graph(
+        self,
+        *,
+        limit: int = 500,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Nodes + edges (from related_ids) across active memories."""
         self.ensure_indexes()
         q: Dict[str, Any] = {"archived_at": None}
         if owner is not None:
             q["owner"] = owner
+        q = _with_constraint(q, constraint)
         nodes: List[Dict[str, Any]] = []
         edges: List[Dict[str, str]] = []
         cursor = self._coll.find(
@@ -1144,6 +1268,7 @@ class MemoryStore:
         after: Optional[str] = None,
         owner: Optional[str] = None,
         status: str = "active",
+        constraint: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Filtered listing (no full-text). Returns previews.
 
@@ -1151,9 +1276,12 @@ class MemoryStore:
         page (``created_at`` + id), preferred for large sets.
         """
         self.ensure_indexes()
-        filt = _build_filter(
-            tags=tags, scope=scope, project=project, type=type, agent=agent,
-            since=since, owner=owner, status=status,
+        filt = _with_constraint(
+            _build_filter(
+                tags=tags, scope=scope, project=project, type=type, agent=agent,
+                since=since, owner=owner, status=status,
+            ),
+            constraint,
         )
         cursor_filt = _cursor_filter(after)
         if cursor_filt:
@@ -1174,7 +1302,12 @@ class MemoryStore:
             out.append(view)
         return out
 
-    def stats(self, *, owner: Optional[str] = None) -> Dict[str, Any]:
+    def stats(
+        self,
+        *,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Aggregate counts by type / scope / project (active memories only).
 
         Pass ``owner`` to scope the counts to a single owner (own-only tokens).
@@ -1183,6 +1316,7 @@ class MemoryStore:
         match: Dict[str, Any] = {"archived_at": None}
         if owner is not None:
             match["owner"] = owner
+        match = _with_constraint(match, constraint)
         total = self._coll.count_documents(match)
         by_type = _group_counts(self._coll, "$type", match)
         by_scope = _group_counts(self._coll, "$scope", match)
@@ -1228,6 +1362,17 @@ def _group_counts(
         }
     except Exception:  # noqa: BLE001 — best-effort stats aggregation
         return {}
+
+
+def _with_constraint(
+    filt: Dict[str, Any], constraint: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """AND a token allowlist (or other extra match) onto a filter."""
+    if not constraint:
+        return filt
+    if not filt:
+        return dict(constraint)
+    return {"$and": [filt, dict(constraint)]}
 
 
 def _build_filter(

@@ -114,3 +114,8 @@ data/
 *.html.backup2
 .kilo/
 .zcode/
+
+# Editor / tool state
+.cursor/
+.omo/
+.wrangler/

@@ -83,6 +83,15 @@ CREDENTIAL_KEYS = frozenset(
     }
 )
 
+# URIs used by unit tests. Config.save() refuses to persist these into the
+# live ~/.config/memory directory (pytest fixtures used to clobber production).
+_TEST_MONGO_URIS = frozenset(
+    {
+        "mongodb://test",
+        "mongodb://test/example",
+    }
+)
+
 # Default values used when neither env nor config provides a value.
 DEFAULTS: Dict[str, Any] = {
     "mongodb_db": "llm_memory",
@@ -116,6 +125,7 @@ ENV_MAP: Dict[str, str] = {
     "MEMORY_EMBEDDING_DIMS": "embedding_dims",
     "CF_ACCOUNT_ID": "cf_account_id",
     "CF_API_TOKEN": "cf_api_token",
+    "CF_AI_RUN_URL": "cf_ai_run_url",
     "TELEGRAM_GATEWAY_URL": "telegram_gateway_url",
     "TELEGRAM_GATEWAY_API_TOKEN": "telegram_gateway_token",
     "TELEGRAM_ALLOW_CHAT_IDS": "telegram_allow_chat_ids",
@@ -232,6 +242,9 @@ class Config:
     embedding_dims: int = DEFAULTS["embedding_dims"]
     cf_account_id: str = ""
     cf_api_token: str = ""
+    # Optional override for Workers AI run URL (dedicated embed Worker). Empty
+    # uses https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/{model}.
+    cf_ai_run_url: str = ""
 
     # Phase 5 — Telegram capture, API workers, rate limit
     telegram_gateway_url: str = DEFAULTS["telegram_gateway_url"]
@@ -330,10 +343,21 @@ class Config:
             )
         return cfg
 
-    def save(self, path: Optional[Path] = None) -> Path:
+    def save(self, path: Optional[Path] = None, *, credentials: bool = True) -> Path:
         """Write config to disk with secure permissions (0600). Returns the
-        TOML path; credentials are written to the SQLite store alongside it."""
+        TOML path; credentials are written to the SQLite store alongside it.
+
+        ``credentials=False`` updates TOML settings only (used by Wrangler
+        import so a leftover pytest Mongo URI cannot clobber live creds).
+        """
         path = path or config_path()
+        uri = (self.mongodb_uri or "").strip().rstrip("/")
+        isolated = bool(os.environ.get("MEMORY_CONFIG_DIR"))
+        if credentials and not isolated and uri in _TEST_MONGO_URIS:
+            raise ConfigError(
+                "Refusing to write a test Mongo URI to the live config directory "
+                f"({path}). Set MEMORY_CONFIG_DIR to a temp dir first."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         # Restrict directory.
         try:
@@ -347,11 +371,12 @@ class Config:
         cred_values = {k: data[k] for k in CREDENTIAL_KEYS if k in data}
         toml_data = {k: v for k, v in data.items() if k not in CREDENTIAL_KEYS}
 
-        store = CredentialStore()
-        store.write(cred_values)
-        cleared = [k for k in CREDENTIAL_KEYS if k not in data]
-        if cleared:
-            store.remove(*cleared)
+        if credentials:
+            store = CredentialStore()
+            store.write(cred_values)
+            cleared = [k for k in CREDENTIAL_KEYS if k not in data]
+            if cleared:
+                store.remove(*cleared)
 
         # tomli_w only writes dicts.
         with open(path, "wb") as f:

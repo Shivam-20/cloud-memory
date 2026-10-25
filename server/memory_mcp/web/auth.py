@@ -18,6 +18,8 @@ COOKIE_NAME = "memory_session"
 SESSION_TTL = 60 * 60 * 24 * 2
 LOGIN_WINDOW_SEC = 15 * 60
 LOGIN_MAX_FAILURES = 5
+# Mutating /api/memories* methods that are not in the write/delete map.
+UNKNOWN_ROUTE_SCOPE = "__unknown_route__"
 
 PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me", "/metrics"}
 OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
@@ -183,12 +185,15 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if m == "GET":
             return "memory:read"
         p = path.rstrip("/")
+        if m == "POST" and p == "/api/memories/batch":
+            return "memory:read"
         if m == "POST" and p.endswith("bulk-delete"):
             return "memory:delete"
         if m == "POST" and p.endswith("purge-archived"):
             return "memory:delete"
         if m == "POST" and (
             p == "/api/memories"
+            or p == "/api/memories/merge"
             or p.endswith("/archive")
             or p.endswith("/unarchive")
             or p.endswith("bulk-archive")
@@ -203,7 +208,7 @@ def required_scope(method: str, path: str) -> Optional[str]:
             return "memory:write"
         if m == "DELETE":
             return "memory:delete"
-        return "memory:read"
+        return UNKNOWN_ROUTE_SCOPE
     if path == "/api/graph" and m == "GET":
         return "memory:read"
     if path == "/api/tags" and m == "GET":
@@ -231,6 +236,9 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     scopes=list(rec.scopes),
                     token_id=rec.id,
                     memory_access=rec.memory_access,
+                    allowed_projects=list(rec.allowed_projects or []),
+                    allowed_tags=list(rec.allowed_tags or []),
+                    allowed_memory_scopes=list(rec.allowed_memory_scopes or []),
                 ),
                 None,
             )
@@ -263,6 +271,8 @@ def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[st
     path = request.url.path
     method = request.method
     scope = required_scope(method, path)
+    if scope == UNKNOWN_ROUTE_SCOPE:
+        return None, "Unknown API route", 400
     if scope is None and (
         path in PUBLIC_API_PATHS
         or (path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled())

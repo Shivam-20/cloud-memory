@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from memory_mcp.store import NotFound, StoreError
+from memory_mcp.store import Conflict, NotFound, StoreError
 
 
 def test_store_and_get_roundtrip(store):
@@ -140,6 +140,52 @@ def test_update_rewrites_r2_and_index(store):
     md = fake_r2.get_md(key)
     assert "new body" in md
     assert "new title" in md
+    assert created["version"] == 1
+    assert updated["version"] == 2
+
+
+def test_update_version_conflict(store):
+    s, _ = store
+    created = s.store(content="one", title="v")
+    mid = created["id"]
+    s.update(mid, content="two", expected_version=1)
+    with pytest.raises(Conflict, match="version mismatch"):
+        s.update(mid, content="three", expected_version=1)
+    got = s.get(mid)
+    assert "two" in got["content"]
+    assert got["version"] == 2
+
+
+def test_conflict_restore_is_etag_guarded(store, monkeypatch):
+    """A lost CAS race must not clobber the concurrent winner's R2 body."""
+    s, fake_r2 = store
+
+    def lose_cas_race(mid, key, winner_body):
+        def racing_update(filt, update, return_document=None):
+            # The concurrent winner commits just before our conditional update.
+            etag, _ = fake_r2.put_md(key, winner_body)
+            s._coll.update_one({"_id": mid}, {"$set": {"version": 9, "r2_etag": etag}})
+            return None  # our compare-and-swap loses
+
+        monkeypatch.setattr(s._coll, "find_one_and_update", racing_update)
+
+    # Stale snapshot: the winner wrote a body we never saw → leave it alone.
+    a = s.store(content="one", title="stale")
+    key_a = a["r2_key"]
+    lose_cas_race(a["id"], key_a, "winner body\n")
+    with pytest.raises(Conflict, match="version mismatch"):
+        s.update(a["id"], content="our losing body", expected_version=1)
+    assert "winner body" in fake_r2.get_md(key_a)
+    assert "our losing body" not in fake_r2.get_md(key_a)
+
+    # Current snapshot: winner committed the body we snapshotted → restore it.
+    b = s.store(content="two", title="fresh")
+    key_b = b["r2_key"]
+    snapshot = fake_r2.get_md(key_b)
+    lose_cas_race(b["id"], key_b, snapshot)
+    with pytest.raises(Conflict, match="version mismatch"):
+        s.update(b["id"], content="our losing body 2", expected_version=1)
+    assert fake_r2.get_md(key_b) == snapshot
 
 
 def test_get_nonexistent_raises(store):

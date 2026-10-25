@@ -1,0 +1,7 @@
+name = "memory-embed"
+main = "src/index.js"
+compatibility_date = "2026-10-20"
+account_id = "876952dffd97168515448bd832fc2fec"
+
+[ai]
+binding = "AI"

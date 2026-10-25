@@ -16,6 +16,38 @@ from typing import Dict
 
 import pytest
 
+# Never let tests read or write the developer's (or production host's)
+# ~/.config/memory. The web_with_store / audit_web fixtures used to call
+# Config.save() without this, which overwrote live Mongo/R2 credentials.
+_BACKEND_ENV = (
+    "MONGODB_URI",
+    "MONGODB_DB",
+    "R2_ACCOUNT_ID",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "R2_BUCKET",
+    "R2_ENDPOINT",
+    "CF_API_TOKEN",
+    "CLOUDFLARE_API_TOKEN",
+    "CF_ACCOUNT_ID",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_memory_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    for key in _BACKEND_ENV:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_wrangler(monkeypatch):
+    """Unit tests must not call the real Wrangler CLI or Cloudflare APIs."""
+    import memory_mcp.wrangler_creds as wc
+
+    monkeypatch.setattr(wc, "find_wrangler", lambda: "")
+    wc.clear_cache()
+
 # Make the package importable when running from server/.
 sys.path.insert(0, ".")
 
@@ -65,10 +97,9 @@ class FakeR2:
         import hashlib
         data = body.encode("utf-8")
         self.objects[key] = data
-        # Use a content-derived hash so distinct uploads get distinct etags
-        # (real R2/S3 uses an MD5-based etag; a length-only scheme collides).
-        digest = hashlib.md5(data).hexdigest()[:8]
-        return f"etag-{digest}", len(data)
+        # Real R2/S3 reports the bare MD5 hex for single-part uploads; the
+        # store's etag-guarded restore compares against exactly that.
+        return hashlib.md5(data).hexdigest(), len(data)
 
     def get_md(self, key: str) -> str:
         if key not in self.objects:
@@ -84,8 +115,7 @@ class FakeR2:
         if key not in self.objects:
             return None
         data = self.objects[key]
-        digest = hashlib.md5(data).hexdigest()[:8]
-        return {"etag": f"etag-{digest}", "bytes": len(data), "content_type": "text/markdown"}
+        return {"etag": hashlib.md5(data).hexdigest(), "bytes": len(data), "content_type": "text/markdown"}
 
     def presign(self, key: str, expires_in=None) -> str:
         return f"https://r2.example/{key}?presigned"

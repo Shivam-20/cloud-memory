@@ -63,6 +63,27 @@ def test_env_overrides_file(monkeypatch, tmp_path):
     assert cfg.is_complete()
 
 
+def test_save_refuses_test_uri_without_isolated_config_dir(monkeypatch, tmp_path):
+    """Pytest used to persist mongodb://test/example into ~/.config/memory."""
+    monkeypatch.delenv("MEMORY_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        "memory_mcp.config.DEFAULT_CONFIG_DIR", tmp_path / "live-config"
+    )
+    cfg = Config(
+        mongodb_uri="mongodb://test/example",
+        mongodb_db="test_memory",
+        r2_account_id="acct",
+        r2_access_key_id="key",
+        r2_secret_access_key="secret",
+        r2_bucket="test-bucket",
+    )
+    with pytest.raises(ConfigError, match="live config directory"):
+        cfg.save()
+    live = tmp_path / "live-config"
+    assert not (live / "config.toml").exists()
+    assert not (live / "creds.db").exists()
+
+
 def test_save_round_trip(monkeypatch, tmp_path):
     monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
     cfg = Config(

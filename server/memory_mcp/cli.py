@@ -182,6 +182,96 @@ def config_path_cmd() -> None:
     console.print(str(config_path()))
 
 
+@config_app.command("wrangler")
+def config_wrangler() -> None:
+    """Discover Cloudflare accounts/tokens from `wrangler login` (no secrets)."""
+    from .wrangler_creds import discover
+
+    disc = discover()
+    info = disc.public_dict()
+    if disc.error:
+        console.print(f"[red]{disc.error}[/red]")
+    else:
+        console.print(
+            f"[green]Wrangler[/green] {info['email'] or '(logged in)'} "
+            f"auth={info['auth_type'] or info['token_type']} "
+            f"clean_env={info['used_clean_env']}"
+        )
+    if info["env_overrides"]:
+        kind = info.get("env_token_kind") or "unknown"
+        console.print(
+            "[yellow]Env override[/yellow] "
+            + ", ".join(info["env_overrides"])
+            + f" (kind={kind}) — ignored for discovery (R2 dashboard tokens hijack Wrangler)."
+        )
+    table = Table(title="Wrangler accounts")
+    table.add_column("account")
+    table.add_column("id")
+    table.add_column("Workers AI")
+    table.add_column("R2")
+    for a in info["accounts"]:
+        table.add_row(
+            a["name"] or "—",
+            a["id"],
+            a["ai_status"] + (f" {a['ai_dims']}d" if a.get("ai_dims") else ""),
+            a["r2_status"]
+            + (f" {len(a['r2_buckets'])} buckets" if a.get("r2_buckets") else ""),
+        )
+    if info["accounts"]:
+        console.print(table)
+    if not disc.account_with_r2():
+        console.print(
+            "[dim]R2 S3 keys are not taken from Wrangler OAuth. "
+            "Keep R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY from an R2 API token "
+            "with Object Read & Write.[/dim]"
+        )
+    if disc.error and not disc.logged_in:
+        raise typer.Exit(code=1)
+
+
+@config_app.command("from-wrangler")
+def config_from_wrangler(
+    save_token: bool = typer.Option(
+        False,
+        "--save-token",
+        help="Persist the Wrangler OAuth token (it expires; default is runtime lookup).",
+    ),
+    fill_r2: bool = typer.Option(
+        False,
+        "--fill-r2",
+        help="Copy R2 account/bucket from Wrangler if R2 API works (never copies S3 keys).",
+    ),
+) -> None:
+    """Set Workers AI account from Wrangler. Does not overwrite Mongo or R2 S3 keys."""
+    from .wrangler_creds import apply_to_config, discover
+
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    disc = discover()
+    if not disc.ok:
+        console.print(f"[red]{disc.error or 'wrangler discovery failed'}[/red]")
+        raise typer.Exit(code=1)
+    new_cfg = apply_to_config(cfg, disc, save_token=save_token, fill_r2=fill_r2)
+    try:
+        path = new_cfg.save(credentials=save_token)
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    ai = disc.account_with_ai()
+    console.print(f"[green]Saved[/green] {path}")
+    console.print(f"  cf_account_id={new_cfg.cf_account_id}")
+    console.print(f"  embedding_provider={new_cfg.embedding_provider}")
+    if ai:
+        console.print(f"  Workers AI probe: {ai.ai_status} dims={ai.ai_dims}")
+    if save_token:
+        console.print("  cf_api_token: saved (OAuth tokens expire; prefer runtime lookup)")
+    else:
+        console.print("  cf_api_token: not saved — embeddings will call `wrangler auth token`")
+
+
 # ── shared loader ───────────────────────────────────────────────────────
 def _store() -> MemoryStore:
     try:
