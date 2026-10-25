@@ -1190,19 +1190,52 @@ async function loadTokens() {
 }
 
 // ── Webhooks ─────────────────────────────────────────────────────────────
+function setWhStatus(text, kind = "muted") {
+  const el = $("#wh-managed-status");
+  if (el) {
+    el.textContent = text;
+    el.className = `mem-status small ${kind}`;
+  }
+}
+
 async function loadWebhooks() {
   const st = $("#wh-status");
   const log = $("#wh-log");
+  const managed = $("#wh-managed");
   if (!st) return;
   const { ok, data, error } = await api("/api/webhooks");
   if (!ok) {
     st.textContent = `✗ ${error || "Failed"}`;
     if (log) log.innerHTML = "";
+    if (managed) managed.innerHTML = "";
     return;
   }
-  st.textContent = data.configured
-    ? "Configured via MEMORY_WEBHOOK_URL."
-    : "Not configured — set MEMORY_WEBHOOK_URL on the host to enable deliveries.";
+  const hooks = data.managed || [];
+  const bits = [];
+  bits.push(
+    data.env_url_set
+      ? "host URL on (MEMORY_WEBHOOK_URL)"
+      : "no MEMORY_WEBHOOK_URL"
+  );
+  bits.push(`${hooks.filter((h) => h.enabled).length}/${hooks.length} managed active`);
+  st.textContent = bits.join(" · ") + ".";
+  if (managed) {
+    managed.innerHTML = hooks.length
+      ? hooks
+          .map(
+            (h) =>
+              `<div class="tags-manage-item" data-wh-id="${escapeHtml(h.id)}">` +
+              `<label class="chk" style="gap:6px;align-items:center;">` +
+              `<input type="checkbox" data-wh-toggle ${h.enabled ? "checked" : ""} aria-label="Enabled" /> ` +
+              `<code>${escapeHtml(h.url)}</code></label>` +
+              `<span class="muted small">${h.events && h.events.length ? escapeHtml(h.events.join(", ")) : "all events"}</span> ` +
+              `<button type="button" class="btn btn--ghost btn--xs" data-wh-test>Test</button> ` +
+              `<button type="button" class="btn btn--ghost btn--xs danger" data-wh-del>Delete</button>` +
+              `</div>`
+          )
+          .join("")
+      : `<p class="muted small">No managed webhooks — add one below, or set MEMORY_WEBHOOK_URL on the host.</p>`;
+  }
   const rows = data.recent || [];
   if (log) {
     log.innerHTML = rows.length
@@ -1211,11 +1244,66 @@ async function loadWebhooks() {
             (e) =>
               `<div class="wh-row"><code>${escapeHtml(e.event)}</code> ` +
               `<span class="${e.ok ? "wh-ok" : "wh-fail"}">${e.ok ? "✓ delivered" : e.skipped ? "skipped" : "✗ failed"}</span> ` +
+              `${e.webhook_id ? `<span class="muted small">${escapeHtml(e.webhook_id)}</span> ` : ""}` +
               `<span class="muted small">${escapeHtml(fmtTs(e.ts))}</span></div>`
           )
           .join("")
       : `<p class="muted small">No deliveries yet.</p>`;
   }
+}
+
+async function onAddWebhook() {
+  const url = ($("#wh-new-url")?.value || "").trim();
+  const events = ($("#wh-new-events")?.value || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!url) return setWhStatus("URL is required", "warn");
+  const { ok, data, error } = await api("/api/webhooks", {
+    method: "POST",
+    body: JSON.stringify({ url, events }),
+  });
+  if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+  $("#wh-new-url").value = "";
+  $("#wh-new-events").value = "";
+  setWhStatus(`Added ${data.webhook.id}`, "ok");
+  loadWebhooks();
+}
+
+async function onWebhooksPanelClick(e) {
+  const btn = e.target.closest("button[data-wh-test], button[data-wh-del]");
+  if (!btn) return;
+  const item = btn.closest("[data-wh-id]");
+  const id = item?.dataset.whId;
+  if (!id) return;
+  if (btn.hasAttribute("data-wh-del")) {
+    if (!confirm("Delete this webhook?")) return;
+    const { ok, error } = await api(`/api/webhooks/${id}`, { method: "DELETE" });
+    if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+    setWhStatus("Deleted", "ok");
+  } else {
+    const { ok, data, error } = await api(`/api/webhooks/${id}/test`, { method: "POST" });
+    if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+    const d = (data.deliveries || [])[0] || {};
+    showToast(d.ok ? "Test delivered" : "Test failed", d.ok ? "ok" : "warn");
+  }
+  loadWebhooks();
+}
+
+async function onWebhookToggle(e) {
+  const item = e.target.closest("[data-wh-id]");
+  const id = item?.dataset.whId;
+  if (!id) return;
+  const { ok, error } = await api(`/api/webhooks/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled: e.target.checked }),
+  });
+  if (!ok) {
+    e.target.checked = !e.target.checked;
+    return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+  }
+  setWhStatus(e.target.checked ? "Enabled" : "Disabled", "ok");
+  loadWebhooks();
 }
 
 async function onTestWebhook() {
@@ -1226,11 +1314,13 @@ async function onTestWebhook() {
     if (st) st.textContent = `✗ ${error || "Failed"}`;
     return;
   }
-  const d = data.delivery || {};
-  showToast(
-    d.ok ? "Webhook delivered" : d.skipped ? "No webhook URL configured" : "Webhook failed",
-    d.ok ? "ok" : "warn"
-  );
+  const results = data.deliveries || [];
+  const good = results.filter((d) => d.ok).length;
+  if (!results.length || results[0].skipped) {
+    showToast("No webhook targets configured", "warn");
+  } else {
+    showToast(`${good}/${results.length} delivered`, good ? "ok" : "warn");
+  }
   loadWebhooks();
 }
 
@@ -4104,6 +4194,11 @@ async function boot() {
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
   if ($("#wh-test")) $("#wh-test").addEventListener("click", onTestWebhook);
+  if ($("#wh-add")) $("#wh-add").addEventListener("click", onAddWebhook);
+  if ($("#wh-managed")) {
+    $("#wh-managed").addEventListener("click", onWebhooksPanelClick);
+    $("#wh-managed").addEventListener("change", onWebhookToggle);
+  }
   if ($("#user-add")) $("#user-add").addEventListener("click", onAddUser);
   if ($("#tok-filter")) {
     $("#tok-filter").addEventListener(

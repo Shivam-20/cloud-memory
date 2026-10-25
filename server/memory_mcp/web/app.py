@@ -1387,20 +1387,122 @@ def _fire_webhook(event: str, payload: Dict[str, Any]) -> None:
 
 @app.get("/api/webhooks", tags=["meta"], summary="Webhook status + recent deliveries")
 def webhooks_status() -> Dict[str, Any]:
-    """Whether a webhook is configured, and the recent delivery log."""
+    """Configured webhook targets and the recent delivery log."""
     from .. import webhooks
 
-    return _ok(configured=bool(webhooks.webhook_url()), recent=webhooks.recent(20))
+    return _ok(
+        configured=bool(webhooks.webhook_url()),
+        env_url_set=bool(webhooks.webhook_url()),
+        managed=webhooks.WebhookStore().list(),
+        events=list(webhooks.WEBHOOK_EVENTS),
+        recent=webhooks.recent(20),
+    )
+
+
+class WebhookCreateBody(BaseModel):
+    url: str
+    events: Optional[List[str]] = None  # empty/omit = all events
+    enabled: bool = True
+
+
+class WebhookUpdateBody(BaseModel):
+    url: Optional[str] = None
+    events: Optional[List[str]] = None
+    enabled: Optional[bool] = None
+
+
+@app.post("/api/webhooks", tags=["meta"], summary="Add a managed webhook")
+def webhooks_add(body: WebhookCreateBody, request: Request) -> Dict[str, Any]:
+    """Register a webhook URL deliveries are fanned out to (admin only)."""
+    from .. import webhooks
+
+    try:
+        hook = webhooks.WebhookStore().add(
+            body.url, events=body.events, enabled=body.enabled
+        )
+    except ValueError as exc:
+        return _bad_request(str(exc))
+    _record_audit(
+        request,
+        action="webhook.created",
+        resource_type="webhook",
+        resource_id=hook["id"],
+        details={"url": hook["url"], "events": hook["events"]},
+    )
+    return _ok(webhook=hook)
+
+
+@app.patch("/api/webhooks/{hook_id}", tags=["meta"], summary="Edit a managed webhook")
+def webhooks_update(hook_id: str, body: WebhookUpdateBody, request: Request) -> Dict[str, Any]:
+    """Change URL / event filter / enabled flag (admin only)."""
+    from .. import webhooks
+
+    try:
+        hook = webhooks.WebhookStore().update(
+            hook_id, url=body.url, events=body.events, enabled=body.enabled
+        )
+    except ValueError as exc:
+        return _bad_request(str(exc))
+    if hook is None:
+        return _err(f"Not found: webhook {hook_id}")
+    _record_audit(
+        request,
+        action="webhook.updated",
+        resource_type="webhook",
+        resource_id=hook_id,
+        details={"enabled": hook["enabled"], "events": hook["events"]},
+    )
+    return _ok(webhook=hook)
+
+
+@app.delete("/api/webhooks/{hook_id}", tags=["meta"], summary="Delete a managed webhook")
+def webhooks_delete(hook_id: str, request: Request) -> Dict[str, Any]:
+    from .. import webhooks
+
+    if not webhooks.WebhookStore().delete(hook_id):
+        return _err(f"Not found: webhook {hook_id}")
+    _record_audit(
+        request, action="webhook.deleted", resource_type="webhook", resource_id=hook_id
+    )
+    return _ok(deleted=True, id=hook_id)
 
 
 @app.post("/api/webhooks/test", tags=["meta"], summary="Send a test webhook")
 def webhooks_test(request: Request) -> Dict[str, Any]:
-    """Fire a test event now and return the delivery result."""
+    """Fire a test event to every target and return the delivery results."""
     from .. import webhooks
 
-    result = webhooks.fire("test", {"message": "memory webhook test"})
-    _record_audit(request, action="webhook.test", resource_type="webhook", details={"ok": result.get("ok")})
-    return _ok(delivery=result)
+    results = webhooks.fire("test", {"message": "memory webhook test"})
+    _record_audit(
+        request,
+        action="webhook.test",
+        resource_type="webhook",
+        details={"ok": all(r.get("ok") for r in results)},
+    )
+    return _ok(deliveries=results)
+
+
+@app.post(
+    "/api/webhooks/{hook_id}/test", tags=["meta"], summary="Test one managed webhook"
+)
+def webhooks_test_one(hook_id: str, request: Request) -> Dict[str, Any]:
+    """Fire a test event to this webhook only (admin only)."""
+    from .. import webhooks
+
+    hook = webhooks.WebhookStore().get(hook_id)
+    if hook is None:
+        return _err(f"Not found: webhook {hook_id}")
+    results = webhooks.fire(
+        "test", {"message": "memory webhook test"}, only=[{**hook, "source": "db"}]
+    )
+    _record_audit(
+        request,
+        action="webhook.test",
+        resource_type="webhook",
+        resource_id=hook_id,
+        details={"ok": results[0].get("ok") if results else False},
+    )
+    return _ok(deliveries=results)
 
 
 @app.get(

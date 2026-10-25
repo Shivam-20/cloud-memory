@@ -497,9 +497,16 @@
       <section class="tokv-usage" id="webhooks-panel">
         <div class="tokv-usage-head">
           <h3 class="tokv-card-title">Webhooks</h3>
-          <button type="button" class="btn btn--ghost btn--xs" id="wh-test">Send test</button>
+          <button type="button" class="btn btn--ghost btn--xs" id="wh-test">Send test to all</button>
         </div>
         <p class="muted small" id="wh-status">Loading…</p>
+        <div id="wh-managed" class="tags-manage-list" style="margin: 8px 0;"><p class="muted small">Loading…</p></div>
+        <div class="user-add-row">
+          <input class="input" id="wh-new-url" placeholder="https://example.com/hook" aria-label="Webhook URL" />
+          <input class="input" id="wh-new-events" placeholder="events (blank = all) — e.g. memory.stored, memory.deleted" aria-label="Webhook events" />
+          <button type="button" class="btn btn--accent btn--xs" id="wh-add">Add webhook</button>
+        </div>
+        <p id="wh-managed-status" class="mem-status muted small" aria-live="polite"></p>
         <div id="wh-log" class="wh-log"></div>
       </section>
 

@@ -36,10 +36,12 @@ Prereqs: none. Deps: none.
 | Token usage analytics | `token_usage` counter bumped in `TokenStore.touch()`; `usage_totals`/`usage_series`; `GET /api/tokens/usage`; `memory token-usage`; per-token "N req/30d" in the UI | ✅ shipped |
 | Export / import / backup | `memory_mcp/backup.py` (zip: `manifest.json` + `index.json` + `memories/<id>.md`); `GET /api/export`, `POST /api/import`; `memory export/import`; UI "Export backup" link | ✅ shipped |
 | Webhooks log + test | `memory_mcp/webhooks.py` (bounded delivery log); `GET /api/webhooks`, `POST /api/webhooks/test`; Tokens-tab Webhooks panel | ✅ shipped |
+| Webhook management | Admin-managed webhook targets (SQLite `webhooks` table) with per-hook event filters + enable toggle; CRUD + per-hook test under `/api/webhooks` (admin cookie); fan-out alongside `MEMORY_WEBHOOK_URL` | ✅ shipped |
 
 Note: usage is counted at the token layer (`touch` on every authenticated
-request). The webhook URL stays `MEMORY_WEBHOOK_URL` (env, host-only); the UI
-shows status + recent deliveries and can send a test.
+request). Webhook targets = `MEMORY_WEBHOOK_URL` (env, host-level, always on
+when set) **plus** webhooks added in the Tokens-tab Webhooks panel; the UI
+shows status, managed targets, recent deliveries, and can send tests.
 
 ## Phase 2 — Semantic search  *(✅ shipped)*
 
