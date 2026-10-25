@@ -68,6 +68,19 @@ MEMORY_ACCESS_DOC = [
     },
 ]
 
+# Extra allowlists on a token. Empty means no extra limit. They AND with memory_access.
+TOKEN_LIMITS_DOC = {
+    "allowed_projects": "Optional project names. The token only sees and writes those projects.",
+    "allowed_tags": "Optional tags. A memory matches if it has any listed tag (OR).",
+    "allowed_memory_scopes": "Optional memory scopes: global, project, agent, user.",
+    "empty": "Omit or send [] for no extra limit. Admin cookie sessions are not limited.",
+    "forbidden": (
+        "Asking for a project, scope, or tag outside the allowlist is HTTP 403. "
+        "Storing or updating into a disallowed project, scope, or tag set is HTTP 403. "
+        "Get, batch, delete, and archive of a memory outside the allowlist is HTTP 403."
+    ),
+}
+
 MCP_SERVER = {
     "name": "memory",
     "transport": "stdio",
@@ -80,7 +93,7 @@ MCP_TOOLS = [
     {
         "name": "memory_store",
         "cli": "memory store",
-        "purpose": "Write a .md file to R2 and index it in MongoDB.",
+        "purpose": "Write a memory (markdown document + searchable index). Optional index-only `metadata` object.",
         "when": "User says remember/save, or you learn a durable fact/decision/preference.",
     },
     {
@@ -92,19 +105,19 @@ MCP_TOOLS = [
     {
         "name": "memory_get",
         "cli": "memory get <id>",
-        "purpose": "Fetch one memory's full markdown body from R2.",
+        "purpose": "Fetch one memory's full markdown body.",
         "when": "A search preview matches — do not fetch every result.",
     },
     {
         "name": "memory_update",
         "cli": "memory update <id>",
-        "purpose": "Patch fields on an existing memory (R2 + Mongo).",
+        "purpose": "Patch fields on an existing memory, incl. `metadata`.",
         "when": "Correcting or extending an existing memory — prefer over duplicate POST/store.",
     },
     {
         "name": "memory_delete",
         "cli": "memory delete <id>",
-        "purpose": "Remove from Mongo and R2.",
+        "purpose": "Remove a memory permanently.",
         "when": "User asks to forget/remove, or content is obsolete.",
     },
     {
@@ -204,7 +217,7 @@ def _llm_quickstart_block(base: str) -> Dict[str, Any]:
     return {
         "summary": (
             "Two ways to use memory: (A) local MCP tools in your IDE/agent, or "
-            "(B) remote HTTP API with a Bearer token. Both talk to the same Mongo + R2 store."
+            "(B) remote HTTP API with a Bearer token. Both talk to the same memory service."
         ),
         "choose": {
             "use_mcp_when": [
@@ -257,8 +270,8 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
         "version": "1",
         "base_url": base,
         "description": (
-            "Global searchable memory for LLMs. Content lives in Cloudflare R2 "
-            "(.md files); MongoDB Atlas provides full-text search. Clients "
+            "Global searchable memory for LLMs. Memories are markdown documents "
+            "with a searchable index. Clients "
             "authenticate with a Bearer API token issued in the admin UI."
         ),
         "auth": {
@@ -273,7 +286,10 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
             "scopes": SCOPES_DOC,
             "errors": {
                 "401": "Missing/invalid/expired/revoked token",
-                "403": "Valid token but missing required scope, or admin-only route",
+                "403": (
+                    "Valid token but missing required scope, admin-only route, "
+                    "or a project/tag/memory-scope outside the token allowlist"
+                ),
             },
             "admin_only": [
                 "/api/config*",
@@ -301,6 +317,7 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
         "memory_types": MEMORY_TYPES,
         "memory_scopes": MEMORY_SCOPES,
         "memory_access": MEMORY_ACCESS_DOC,
+        "token_limits": TOKEN_LIMITS_DOC,
         "llm_quickstart": _llm_quickstart_block(base),
         "mcp": _mcp_setup_block(),
         "openapi": f"{base}/openapi.json",
@@ -378,7 +395,9 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "auth": "memory:read",
             "use": (
                 "List or search memories. Empty q = recent list; non-empty q = search. "
-                "mode=hybrid (default) | semantic | keyword. Paginated."
+                "mode=hybrid (default) | semantic | keyword. Paginated. "
+                "tag (repeatable, OR) and project are exact filters. "
+                "Invalid type/scope/status/mode/tag/project → HTTP 400."
             ),
             "request": {
                 "query": {
@@ -386,6 +405,9 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "mode": "hybrid (default) | semantic | keyword",
                     "type": f"optional one of {MEMORY_TYPES}",
                     "scope": f"optional one of {MEMORY_SCOPES}",
+                    "tag": "optional; repeatable; OR match on tags",
+                    "project": "optional exact project name",
+                    "status": "active (default) | archived | all",
                     "limit": "page size 1–200 (default 20)",
                     "page": "1-based page number (default 1)",
                     "skip": "optional absolute offset (overrides page)",
@@ -415,13 +437,30 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 "has_prev": False,
                 "has_next": True,
             },
-            "example": f'GET {b}/api/memories?q=auth&mode=semantic&limit=10&page=1',
+            "example": f'GET {b}/api/memories?q=auth&mode=semantic&tag=todo&project=memory&limit=10&page=1',
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/batch",
+            "auth": "memory:read",
+            "use": "Fetch up to 50 memories by id in one request. Missing/forbidden ids are listed in errors[].",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"ids": ["hex-id-1", "hex-id-2"]},
+            },
+            "response_ok": {
+                "ok": True,
+                "memories": [{"id": "hex", "content": "...", "version": 1}],
+                "errors": [{"id": "missing", "error": "not found"}],
+                "count": 1,
+            },
+            "example": f"POST {b}/api/memories/batch",
         },
         {
             "method": "POST",
             "path": "/api/memories",
             "auth": "memory:write",
-            "use": "Store a new memory (writes R2 .md + Mongo index).",
+            "use": "Store a new memory.",
             "request": {
                 "headers": {
                     "Authorization": "Bearer <token>",
@@ -433,6 +472,9 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "type": f"optional, default note; one of {MEMORY_TYPES}",
                     "scope": f"optional, default global; one of {MEMORY_SCOPES}",
                     "tags": ["optional", "string array"],
+                    "project": "optional",
+                    "agent": "optional",
+                    "metadata": "optional object; index-only key/value (not written into the markdown body)",
                 },
             },
             "response_ok": {
@@ -458,7 +500,7 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "method": "GET",
             "path": "/api/memories/{memory_id}",
             "auth": "memory:read",
-            "use": "Fetch one memory including full content from R2.",
+            "use": "Fetch one memory including full content.",
             "request": {
                 "path_params": {"memory_id": "memory id from list/search"},
                 "headers": {"Authorization": "Bearer <token>"},
@@ -482,13 +524,16 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "auth": "memory:write",
             "use": (
                 "Update an existing memory. Only provided fields change; omit "
-                "fields you do not want to modify."
+                "fields you do not want to modify. Optional If-Match (version "
+                "or document ETag) / expected_version for compare-and-swap; mismatch "
+                "is HTTP 412."
             ),
             "request": {
                 "path_params": {"memory_id": "hex id"},
                 "headers": {
                     "Authorization": "Bearer <token>",
                     "Content-Type": "application/json",
+                    "If-Match": "optional version integer or ETag",
                 },
                 "body": {
                     "content": "optional markdown body",
@@ -498,6 +543,8 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "tags": ["optional", "string array (replaces tags when set)"],
                     "agent": "optional",
                     "project": "optional",
+                    "expected_version": "optional int; compare-and-swap",
+                    "metadata": "optional object; replaces metadata when set. Omit to leave it unchanged.",
                 },
             },
             "response_ok": {
@@ -520,7 +567,7 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "method": "DELETE",
             "path": "/api/memories/{memory_id}",
             "auth": "memory:delete",
-            "use": "Delete memory from Mongo + R2.",
+            "use": "Delete a memory permanently.",
             "request": {
                 "path_params": {"memory_id": "hex id"},
                 "headers": {"Authorization": "Bearer <token>"},
@@ -712,7 +759,7 @@ Use global memory on **every** session. Do **not** wait for the user to ask.
 | **HTTP API** | Hosted server at `{base}` | `curl` / `fetch` with `Authorization: Bearer …` |
 | **Local MCP** | Package on your machine + MCP-capable agent | Tool calls: `memory_store`, `memory_search`, … |
 
-Both modes use the same MongoDB + R2 backend. You can use one or both.
+Both modes use the same memory service and data. You can use one or both.
 
 ### Path A — HTTP API (this hosted server)
 
@@ -784,6 +831,8 @@ codex mcp add memory -- python -m memory_mcp.server
 
 **MCP workflow:** `memory_search(query="…", mode="hybrid")` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
 
+`memory_store` / `memory_update` also accept an optional `metadata` object (index-only; returned by search/get). HTTP-only extras with no MCP tool yet: compare-and-swap update (`If-Match` / `expected_version`, HTTP 412 on stale) and batch get (`POST /api/memories/batch`) — use the HTTP path in **HTTP API operations** below for those.
+
 **Search modes** (default `hybrid`):
 - HTTP: `GET /api/memories?q=…&mode=hybrid|semantic|keyword`
 - CLI: `memory search "…" --mode semantic`
@@ -843,11 +892,12 @@ Default scope **`global`** unless clearly project-specific. **Do not** store eph
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&limit=20&page=1
+GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&tag={{optional}}&project={{optional}}&limit=20&page=1
 Authorization: Bearer ${{{token_env}}}
 ```
 
 - `mode`: `hybrid` (default) | `semantic` | `keyword`. Use `semantic` for meaning, `keyword` for exact terms.
+- `tag` (repeatable, OR) and `project` (exact) filter the index. Invalid type/scope/status/mode/empty tag or project → HTTP 400.
 - Omit `q` → newest first. Pagination: `page` (1-based), `limit` (1–200).
 - Response: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
 
@@ -858,7 +908,19 @@ GET {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 ```
 
-Returns `memory` with full `content` (markdown).
+Returns `memory` with full `content` (markdown) and `version`.
+
+### 2b. Batch get (`memory:read`)
+
+```http
+POST {base}/api/memories/batch
+Authorization: Bearer ${{{token_env}}}
+Content-Type: application/json
+
+{{ "ids": ["id-1", "id-2"] }}
+```
+
+Up to 50 ids. Response: `memories[]` plus `errors[]` for missing or forbidden ids.
 
 ### 3. Store (`memory:write`)
 
@@ -872,9 +934,13 @@ Content-Type: application/json
   "title": "optional",
   "type": "note|fact|decision|task|preference|reference|code|conversation",
   "scope": "global|project|agent|user",
-  "tags": ["optional"]
+  "tags": ["optional"],
+  "project": "optional",
+  "metadata": {{"source": "optional object, index-only"}}
 }}
 ```
+
+`metadata` is stored on the search index and returned by GET. It is not copied into the memory's markdown body. PATCH replaces the whole metadata object when the field is present; omit it to leave metadata unchanged.
 
 ### 4. Update (`memory:write`)
 
@@ -882,11 +948,14 @@ Content-Type: application/json
 PATCH {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 Content-Type: application/json
+If-Match: 1
 
-{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"] }}
+{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "metadata": {{"k": "v"}}, "expected_version": 1 }}
 ```
 
-Only send fields that change. Prefer `PATCH` over duplicate `POST`.
+Only send fields that change. Prefer `PATCH` over duplicate `POST`. `If-Match` may be a version integer or the document's ETag; stale values return HTTP 412. Omit the precondition for last-write-wins.
+
+A token may also be limited to projects, tags, or memory scopes (`global|project|agent|user`). Empty allowlists add no extra limit and combine with own/all. A query, read, store, or update outside that allowlist is HTTP 403.
 
 ### 5. Delete (`memory:delete`)
 

@@ -20,7 +20,7 @@ Use global memory on **every** session. Do **not** wait for the user to ask.
 | **HTTP API** | Hosted server at `https://llmcontext.duckdns.org` | `curl` / `fetch` with `Authorization: Bearer …` |
 | **Local MCP** | Package on your machine + MCP-capable agent | Tool calls: `memory_store`, `memory_search`, … |
 
-Both modes use the same MongoDB + R2 backend. You can use one or both.
+Both modes use the same memory service and data. You can use one or both.
 
 ### Path A — HTTP API (this hosted server)
 
@@ -88,11 +88,11 @@ codex mcp add memory -- python -m memory_mcp.server
 
 | Tool | Purpose | When to use |
 |------|---------|-------------|
-| `memory_store` | Write a .md file to R2 and index it in MongoDB. | User says remember/save, or you learn a durable fact/decision/preference. |
+| `memory_store` | Write a memory (markdown document + searchable index). Optional index-only `metadata` object. | User says remember/save, or you learn a durable fact/decision/preference. |
 | `memory_search` | Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews. | Session start, recall questions, before storing duplicates. Use mode=semantic when the query is natural language. |
-| `memory_get` | Fetch one memory's full markdown body from R2. | A search preview matches — do not fetch every result. |
-| `memory_update` | Patch fields on an existing memory (R2 + Mongo). | Correcting or extending an existing memory — prefer over duplicate POST/store. |
-| `memory_delete` | Remove from Mongo and R2. | User asks to forget/remove, or content is obsolete. |
+| `memory_get` | Fetch one memory's full markdown body. | A search preview matches — do not fetch every result. |
+| `memory_update` | Patch fields on an existing memory, incl. `metadata`. | Correcting or extending an existing memory — prefer over duplicate POST/store. |
+| `memory_delete` | Remove a memory permanently. | User asks to forget/remove, or content is obsolete. |
 | `memory_archive` | Soft-delete: hide from default list/search; content kept. | User wants a memory out of the way but possibly recoverable. |
 | `memory_unarchive` | Restore an archived memory to the active set. | Recalling or reviving a previously archived memory. |
 | `memory_list` | Browse/filter without full-text search. | Empty query browse by type, scope, or tags. |
@@ -100,6 +100,8 @@ codex mcp add memory -- python -m memory_mcp.server
 | `memory_download` | Download raw .md or presigned URL. | User wants the portable file outside the agent. |
 
 **MCP workflow:** `memory_search(query="…", mode="hybrid")` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
+
+`memory_store` / `memory_update` also accept an optional `metadata` object (index-only; returned by search/get). HTTP-only extras with no MCP tool yet: compare-and-swap update (`If-Match` / `expected_version`, HTTP 412 on stale) and batch get (`POST /api/memories/batch`) — use the HTTP path in **HTTP API operations** below for those.
 
 **Search modes** (default `hybrid`):
 - HTTP: `GET /api/memories?q=…&mode=hybrid|semantic|keyword`
@@ -160,11 +162,12 @@ Default scope **`global`** unless clearly project-specific. **Do not** store eph
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET https://llmcontext.duckdns.org/api/memories?q={query}&mode=hybrid&type={optional}&scope={optional}&limit=20&page=1
+GET https://llmcontext.duckdns.org/api/memories?q={query}&mode=hybrid&type={optional}&scope={optional}&tag={optional}&project={optional}&limit=20&page=1
 Authorization: Bearer ${MEMORY_API_TOKEN}
 ```
 
 - `mode`: `hybrid` (default) | `semantic` | `keyword`. Use `semantic` for meaning, `keyword` for exact terms.
+- `tag` (repeatable, OR) and `project` (exact) filter the index. Invalid type/scope/status/mode/empty tag or project → HTTP 400.
 - Omit `q` → newest first. Pagination: `page` (1-based), `limit` (1–200).
 - Response: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
 
@@ -175,7 +178,19 @@ GET https://llmcontext.duckdns.org/api/memories/{id}
 Authorization: Bearer ${MEMORY_API_TOKEN}
 ```
 
-Returns `memory` with full `content` (markdown).
+Returns `memory` with full `content` (markdown) and `version`.
+
+### 2b. Batch get (`memory:read`)
+
+```http
+POST https://llmcontext.duckdns.org/api/memories/batch
+Authorization: Bearer ${MEMORY_API_TOKEN}
+Content-Type: application/json
+
+{ "ids": ["id-1", "id-2"] }
+```
+
+Up to 50 ids. Response: `memories[]` plus `errors[]` for missing or forbidden ids.
 
 ### 3. Store (`memory:write`)
 
@@ -189,9 +204,13 @@ Content-Type: application/json
   "title": "optional",
   "type": "note|fact|decision|task|preference|reference|code|conversation",
   "scope": "global|project|agent|user",
-  "tags": ["optional"]
+  "tags": ["optional"],
+  "project": "optional",
+  "metadata": {"source": "optional object, index-only"}
 }
 ```
+
+`metadata` is stored on the search index and returned by GET. It is not copied into the memory's markdown body. PATCH replaces the whole metadata object when the field is present; omit it to leave metadata unchanged.
 
 ### 4. Update (`memory:write`)
 
@@ -199,11 +218,14 @@ Content-Type: application/json
 PATCH https://llmcontext.duckdns.org/api/memories/{id}
 Authorization: Bearer ${MEMORY_API_TOKEN}
 Content-Type: application/json
+If-Match: 1
 
-{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"] }
+{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "metadata": {"k": "v"}, "expected_version": 1 }
 ```
 
-Only send fields that change. Prefer `PATCH` over duplicate `POST`.
+Only send fields that change. Prefer `PATCH` over duplicate `POST`. `If-Match` may be a version integer or the document's ETag; stale values return HTTP 412. Omit the precondition for last-write-wins.
+
+A token may also be limited to projects, tags, or memory scopes (`global|project|agent|user`). Empty allowlists add no extra limit and combine with own/all. A query, read, store, or update outside that allowlist is HTTP 403.
 
 ### 5. Delete (`memory:delete`)
 
