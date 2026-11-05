@@ -145,10 +145,10 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="memory HTTP API",
     description=(
-        "Global searchable memory for LLMs (MongoDB Atlas + Cloudflare R2). "
+        "Global searchable memory for LLMs. "
         "Machine clients use `Authorization: Bearer mem_tok_…` issued in the "
-        "admin UI. Human-friendly guide: `GET /api/guide`. "
-        "LLM skill install prompt: `GET /api/skill-prompt`."
+        "admin UI. Public surface: HTTP API (`/api/memories*`) and remote MCP "
+        "(`POST /api/mcp/`). Guide: `GET /api/guide`. Skill: `GET /api/skill-prompt`."
     ),
     version="1.0.0",
     docs_url="/docs",
@@ -586,8 +586,7 @@ def api_metrics() -> Dict[str, Any]:
 def api_guide(request: Request) -> Dict[str, Any]:
     """Open API guide: auth, scopes, endpoints, request/response examples.
 
-    Public (no auth). Prefer this for LLM tooling; OpenAPI is also at
-    ``/openapi.json`` and Swagger UI at ``/docs``.
+    Documents the hosted HTTP API and remote HTTP MCP only.
     """
     base = _request_base_url(request)
     return _ok(guide=build_api_guide(base))
@@ -615,8 +614,7 @@ def skill_prompt(
         prompt=prompt,
         base_url=base,
         token_env=token_env or "MEMORY_API_TOKEN",
-        openapi_url=f"{base}/openapi.json",
-        docs_url=f"{base}/docs",
+        mcp_url=f"{base}/api/mcp/",
         guide_url=f"{base}/api/guide",
     )
 
@@ -2576,21 +2574,19 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
     """ZIP with SKILL.md + .env.example for installing remote-memory in an LLM tool."""
     base = _request_base_url(request)
     prompt = build_skill_prompt(base)
-    skill_md = (
+    # build_skill_prompt already returns a complete SKILL.md with frontmatter.
+    skill_md = prompt if prompt.lstrip().startswith("---") else (
         "---\n"
         "name: remote-memory\n"
         "description: >-\n"
-        f"  Remote global memory via HTTPS at {base}. Use when the user wants to\n"
-        "  remember, recall, search, or persist knowledge across sessions.\n"
+        f"  Remote global memory via HTTPS at {base}.\n"
         "---\n\n"
         + prompt
     )
     env_example = (
-        f"# Remote memory HTTP API\n"
+        f"# Remote memory HTTP API + MCP\n"
         f"MEMORY_API_BASE={base}\n"
         f"MEMORY_API_TOKEN=mem_tok_REPLACE_ME\n"
-        f"# Optional: notify when memories change\n"
-        f"# MEMORY_WEBHOOK_URL=https://example.com/hooks/memory\n"
     )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -2600,20 +2596,18 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
             "remote-memory/README.txt",
             "remote-memory skill pack\n"
             "======================\n\n"
-            "HTTP API path (hosted server):\n"
+            "Hosted HTTP API:\n"
             "  1. Copy remote-memory/SKILL.md into your tool's skills directory.\n"
             "  2. Admin UI → API Tokens → Create token (memory:read + memory:write).\n"
             "  3. Copy .env.example → .env and set MEMORY_API_TOKEN (shown once).\n"
             "  4. Test: curl -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
             f"{base}/api/memories?limit=3\n\n"
-            "Local MCP path (same machine as agent):\n"
-            "  1. pip install -e <memory-repo>/server\n"
-            "  2. memory setup  (MongoDB Atlas + Cloudflare R2)\n"
-            "  3. memory mcp install  (Cursor, Claude Code, Codex, …)\n"
-            "  4. Verify: call memory_stats() from your agent\n\n"
+            "Remote HTTP MCP (same token):\n"
+            f"  URL: {base}/api/mcp/\n"
+            "  Header: Authorization: Bearer <token>\n"
+            "  Methods: initialize, tools/list, tools/call\n\n"
             f"Guide (JSON): {base}/api/guide\n"
-            f"Skill prompt: {base}/api/skill-prompt\n"
-            f"OpenAPI: {base}/openapi.json\n",
+            f"Skill prompt: {base}/api/skill-prompt\n",
         )
     buf.seek(0)
     return StreamingResponse(
