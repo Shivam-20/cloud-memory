@@ -215,6 +215,9 @@ def required_scope(method: str, path: str) -> Optional[str]:
         return "memory:read"
     if path.startswith("/api/tags/") and m == "POST":
         return "memory:write"
+    # Public client docs (Bearer). Still optionally public when MEMORY_PUBLIC_DOCS=1.
+    if path in {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"} or path.startswith("/api/skill-prompt"):
+        return "memory:read"
     # Remote Streamable HTTP MCP (Bearer). Initialize / tools/list need read;
     # tools/call may escalate via mcp_tool_scope() after the body is read.
     if path == "/api/mcp" or path.startswith("/api/mcp/"):

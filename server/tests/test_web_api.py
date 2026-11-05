@@ -312,8 +312,6 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert "ALWAYS-ON" in prompt
     assert "preference" in prompt.lower()
     assert "End-of-task" in prompt or "end of every substantial task" in prompt.lower()
-    assert "sync-remote-skill" in prompt
-    assert "skills-sync" in prompt
     assert prompt.lstrip().startswith("---")
     assert data["base_url"]
 
@@ -340,23 +338,29 @@ def test_api_guide_includes_mcp_and_llm_quickstart(client) -> None:
     r = client.get("/api/guide")
     guide = r.json()["guide"]
     assert "mcp" in guide
-    assert guide["mcp"]["install"]["auto_all_tools"] == "memory mcp install"
+    assert guide["mcp"]["transport"] == "http"
+    assert guide["mcp"]["url"].endswith("/api/mcp/")
     assert any(t["name"] == "memory_store" for t in guide["mcp"]["tools"])
     assert "llm_quickstart" in guide
-    assert "path_a_mcp" in guide["llm_quickstart"]
-    assert "path_b_http" in guide["llm_quickstart"]
+    assert "path_a_http_api" in guide["llm_quickstart"]
+    assert "path_b_remote_mcp" in guide["llm_quickstart"]
     assert "rows[]" in " ".join(guide["llm_quickstart"]["llm_rules"])
+    blob = str(guide).lower()
+    for leak in ("mongodb", "atlas", "cloudflare r2", "creds.db", "pip install", "/opt/memory"):
+        assert leak not in blob, leak
 
 
 def test_skill_prompt_includes_mcp_setup(client) -> None:
     prompt = client.get("/api/skill-prompt").json()["prompt"]
-    assert "memory mcp install" in prompt
+    assert "/api/mcp/" in prompt
     assert "memory_store" in prompt
     assert "memory_search" in prompt
     assert "START HERE" in prompt
-    assert "Path B" in prompt or "Local MCP" in prompt
+    assert "Remote HTTP MCP" in prompt or "Path B" in prompt
     assert "mode=semantic" in prompt
-    assert "--mode semantic" in prompt
+    low = prompt.lower()
+    for leak in ("mongodb atlas", "cloudflare r2", "creds.db", "pip install -e"):
+        assert leak not in low, leak
 
 
 def test_openapi_and_docs_available(client) -> None:
