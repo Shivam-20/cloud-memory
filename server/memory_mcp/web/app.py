@@ -239,9 +239,23 @@ async def auth_middleware(request: Request, call_next):
         or path.startswith("/redoc")
     )
     if docs_path and auth.is_enabled() and not auth.public_docs_enabled():
-        identity, err, status = auth.authorize_request(request)
-        if err:
-            return JSONResponse(status_code=status, content=_err(err))
+        # OpenAPI/Swagger include admin config schemas (Mongo/R2). Keep them
+        # admin-cookie only — public clients use /api/guide and /api/mcp/.
+        identity, err = auth.resolve_identity(request)
+        if err == "forbidden_ip":
+            return JSONResponse(
+                status_code=403,
+                content=_err("Forbidden: client IP not allowed for this token"),
+            )
+        if not identity or identity.kind != "admin":
+            return JSONResponse(
+                status_code=403 if identity else 401,
+                content=_err(
+                    "Forbidden: admin session required"
+                    if identity
+                    else "Unauthorized"
+                ),
+            )
         request.state.auth = identity
     if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
         identity, err, status = auth.authorize_request(request)

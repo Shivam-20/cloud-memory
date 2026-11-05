@@ -686,6 +686,31 @@ def test_docs_gated_when_auth_enabled(tmp_path, monkeypatch) -> None:
     assert c.get("/docs").status_code == 200
 
 
+def test_docs_reject_bearer_when_auth_enabled(tmp_path, monkeypatch) -> None:
+    """OpenAPI includes admin config schemas — Bearer must not open it."""
+    from memory_mcp.web import api_tokens
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    monkeypatch.setenv("MEMORY_ADMIN_USERNAME", "admin")
+    monkeypatch.delenv("MEMORY_PUBLIC_DOCS", raising=False)
+    # issue a full-scope API token via admin session
+    c = TestClient(app_mod.app)
+    c.post("/api/login", json={"username": "admin", "password": "secret-pw"})
+    created = c.post(
+        "/api/tokens",
+        json={"name": "agent", "scopes": ["memory:read", "memory:write", "memory:delete"], "memory_access": "all"},
+    ).json()
+    secret = created["token"]["token"]
+    # logout admin cookie
+    c.post("/api/logout")
+    headers = {"Authorization": f"Bearer {secret}"}
+    assert c.get("/openapi.json", headers=headers).status_code == 403
+    assert c.get("/docs", headers=headers).status_code == 403
+    # guide still works with Bearer
+    assert c.get("/api/guide", headers=headers).status_code == 200
+
+
 def test_request_base_url_ignores_x_forwarded_without_trust_proxy(
     tmp_path, monkeypatch
 ) -> None:
