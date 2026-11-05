@@ -102,6 +102,39 @@ def test_required_scope_map() -> None:
     assert auth_mod.required_scope("POST", "/api/test") == "__admin_cookie__"
     assert auth_mod.required_scope("GET", "/api/schema") == "memory:read"
     assert auth_mod.required_scope("GET", "/api/health") is None
+    # Remote MCP must accept Bearer (never fall through to admin-cookie).
+    assert auth_mod.required_scope("POST", "/api/mcp") == "memory:read"
+    assert auth_mod.required_scope("GET", "/api/mcp") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/mcp/") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/mcp/session") == "memory:read"
+
+
+def test_mcp_tool_scope_escalation() -> None:
+    assert auth_mod.mcp_tool_scope(b"") is None
+    assert (
+        auth_mod.mcp_tool_scope(
+            b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+        )
+        is None
+    )
+    assert (
+        auth_mod.mcp_tool_scope(
+            b'{"method":"tools/call","params":{"name":"memory_search"}}'
+        )
+        is None
+    )
+    assert (
+        auth_mod.mcp_tool_scope(
+            b'{"method":"tools/call","params":{"name":"memory_store"}}'
+        )
+        == "memory:write"
+    )
+    assert (
+        auth_mod.mcp_tool_scope(
+            b'{"method":"tools/call","params":{"name":"memory_delete"}}'
+        )
+        == "memory:delete"
+    )
 
 
 @pytest.fixture
@@ -532,3 +565,79 @@ def test_viewer_role_enforced(tmp_path, monkeypatch) -> None:
     assert client.post("/api/memories", json={"content": "x"}).status_code == 403  # write denied
     assert client.get("/api/config").status_code == 403  # admin-only
 
+
+
+_MCP_INIT = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "ops-test", "version": "0"},
+    },
+}
+
+
+def test_mcp_initialize_bearer_ok_unauth_401(authed_client) -> None:
+    """Valid Bearer gets JSON-RPC initialize; missing token stays 401."""
+    r_tok = authed_client.post(
+        "/api/tokens",
+        json={"name": "mcp-client", "preset": "full_memory"},
+    )
+    assert r_tok.status_code == 200
+    pt = r_tok.json()["token"]["token"]
+
+    # Lifespan starts the Streamable HTTP session manager.
+    with TestClient(app_mod.app) as bare:
+        unauth = bare.post(
+            "/api/mcp",
+            json=_MCP_INIT,
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        assert unauth.status_code == 401
+
+        ok = bare.post(
+            "/api/mcp",
+            json=_MCP_INIT,
+            headers={
+                "Authorization": f"Bearer {pt}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        assert ok.status_code == 200, ok.text
+        body = ok.json()
+        assert body.get("jsonrpc") == "2.0"
+        assert "result" in body
+        assert body["result"].get("serverInfo", {}).get("name") or body["result"].get(
+            "protocolVersion"
+        )
+
+
+def test_mcp_tools_call_write_requires_scope(authed_client) -> None:
+    r_tok = authed_client.post(
+        "/api/tokens",
+        json={"name": "ro-mcp", "preset": "read"},
+    )
+    pt = r_tok.json()["token"]["token"]
+    with TestClient(app_mod.app) as bare:
+        denied = bare.post(
+            "/api/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_store", "arguments": {"content": "x"}},
+            },
+            headers={
+                "Authorization": f"Bearer {pt}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        assert denied.status_code == 403
+        assert "memory:write" in denied.json()["error"]

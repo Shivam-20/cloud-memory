@@ -60,6 +60,7 @@ from ..metrics import observe_request, prometheus_text, snapshot as metrics_snap
 from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
 from ..schema import is_valid_scope, is_valid_type
+from ..server import create_server as create_mcp_server
 from ..store import Conflict, MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
 # (the /api/memories query param is `type`). Handlers use _type(exc) to report
@@ -84,6 +85,51 @@ def _record_audit(request: Request, **kwargs: Any) -> None:
         log.debug("audit: skipped", exc_info=True)
 
 
+class _McpHttpProxy:
+    """ASGI forwarder so each process boot can rebuild Streamable HTTP MCP.
+
+    ``StreamableHTTPSessionManager.run()`` may only be entered once per
+    manager instance; tests open multiple ``TestClient`` lifespans, and
+    production restarts need a fresh manager too.
+    """
+
+    def __init__(self) -> None:
+        self.server: Any = None
+        self.app: Any = None
+
+    def start(self) -> Any:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        self.server = create_mcp_server()
+        self.app = self.server.streamable_http_app(
+            streamable_http_path="/",
+            stateless_http=True,
+            json_response=True,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[
+                    "localhost",
+                    "localhost:*",
+                    "127.0.0.1",
+                    "127.0.0.1:*",
+                    "testserver",
+                    "testserver:*",
+                    "llmcontext.duckdns.org",
+                    "llmcontext.duckdns.org:*",
+                ],
+            ),
+        )
+        return self.server
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if self.app is None:
+            raise RuntimeError("MCP HTTP app not started (lifespan)")
+        await self.app(scope, receive, send)
+
+
+_mcp_proxy = _McpHttpProxy()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Create the audit TTL/query indexes once per boot (best-effort).
@@ -91,7 +137,9 @@ async def lifespan(_app: FastAPI):
         _audit().ensure_indexes()
     except Exception:  # noqa: BLE001
         log.debug("audit: index setup skipped at startup", exc_info=True)
-    yield
+    mcp_server = _mcp_proxy.start()
+    async with mcp_server.session_manager.run():
+        yield
 
 
 app = FastAPI(
@@ -111,6 +159,8 @@ app = FastAPI(
 # Expose static assets (index.html is served separately at "/" so we control
 # the exact root response; CSS/JS live under /static).
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Remote MCP (Streamable HTTP). Auth middleware still gates /api/mcp*.
+app.mount("/api/mcp", _mcp_proxy)
 
 
 def _request_base_url(request: Request) -> str:
@@ -197,6 +247,24 @@ async def auth_middleware(request: Request, call_next):
         identity, err, status = auth.authorize_request(request)
         if err:
             return JSONResponse(status_code=status, content=_err(err))
+        # MCP tools/call may need write/delete beyond the path-level read gate.
+        if (
+            identity is not None
+            and request.method.upper() == "POST"
+            and (path == "/api/mcp" or path.startswith("/api/mcp/"))
+        ):
+            body = await request.body()
+
+            async def _replay_receive() -> Dict[str, Any]:
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            request = Request(request.scope, _replay_receive)
+            needed = auth.mcp_tool_scope(body)
+            if needed and not identity.has_scope(needed):
+                return JSONResponse(
+                    status_code=403,
+                    content=_err(f"Forbidden: missing scope {needed}"),
+                )
         request.state.auth = identity
     limited = rate_limit_check(request)
     if limited is not None:

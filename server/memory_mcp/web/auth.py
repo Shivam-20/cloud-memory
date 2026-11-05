@@ -215,8 +215,54 @@ def required_scope(method: str, path: str) -> Optional[str]:
         return "memory:read"
     if path.startswith("/api/tags/") and m == "POST":
         return "memory:write"
+    # Remote Streamable HTTP MCP (Bearer). Initialize / tools/list need read;
+    # tools/call may escalate via mcp_tool_scope() after the body is read.
+    if path == "/api/mcp" or path.startswith("/api/mcp/"):
+        return "memory:read"
     if path.startswith("/api"):
         return "__admin_cookie__"
+    return None
+
+
+# MCP tools that mutate state — enforced on tools/call after memory:read gate.
+MCP_WRITE_TOOLS = frozenset(
+    {
+        "memory_store",
+        "memory_update",
+        "memory_archive",
+        "memory_unarchive",
+    }
+)
+MCP_DELETE_TOOLS = frozenset({"memory_delete"})
+
+
+def mcp_tool_scope(body: bytes) -> Optional[str]:
+    """Extra Bearer scope for an MCP JSON-RPC body, or None if read is enough.
+
+    ``initialize``, ``tools/list``, and read-only ``tools/call`` names stay at
+    ``memory:read`` (already required by ``required_scope`` for ``/api/mcp``).
+    Mutating tool calls escalate to ``memory:write`` / ``memory:delete``.
+    """
+    if not body:
+        return None
+    try:
+        import json
+
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001 — non-JSON MCP frames fall through to transport
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("method") != "tools/call":
+        return None
+    params = data.get("params") or {}
+    if not isinstance(params, dict):
+        return None
+    name = str(params.get("name") or "").strip()
+    if name in MCP_DELETE_TOOLS:
+        return "memory:delete"
+    if name in MCP_WRITE_TOOLS:
+        return "memory:write"
     return None
 
 
