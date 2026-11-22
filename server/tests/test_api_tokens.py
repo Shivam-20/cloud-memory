@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -135,6 +136,60 @@ def test_mcp_tool_scope_escalation() -> None:
         )
         == "memory:delete"
     )
+
+
+def test_mcp_tool_scope_batch_uses_strictest_scope() -> None:
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_search"},
+        },
+    ]
+    assert auth_mod.mcp_tool_scope(json.dumps(batch).encode()) is None
+
+    batch.append(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_store"},
+        }
+    )
+    assert auth_mod.mcp_tool_scope(json.dumps(batch).encode()) == "memory:write"
+
+    batch.append(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "memory_delete"},
+        }
+    )
+    assert auth_mod.mcp_tool_scope(json.dumps(batch).encode()) == "memory:delete"
+    assert auth_mod.mcp_tool_scope(b"[]") is None
+
+
+def test_mcp_allowed_hosts_is_configurable(monkeypatch) -> None:
+    monkeypatch.delenv("MEMORY_MCP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("MEMORY_PUBLIC_BASE_URL", raising=False)
+    defaults = app_mod.mcp_allowed_hosts()
+    assert "localhost" in defaults
+    assert "llmcontext.duckdns.org" in defaults
+
+    monkeypatch.setenv(
+        "MEMORY_MCP_ALLOWED_HOSTS",
+        "memory.example.com:8443,10.0.0.5,memory.example.com:8443",
+    )
+    monkeypatch.setenv("MEMORY_PUBLIC_BASE_URL", "https://memory.example.com")
+    hosts = app_mod.mcp_allowed_hosts()
+    assert "memory.example.com:8443" in hosts
+    assert hosts.count("memory.example.com:8443") == 1
+    assert "10.0.0.5" in hosts
+    assert "10.0.0.5:*" in hosts
+    assert "memory.example.com" in hosts
 
 
 @pytest.fixture
@@ -641,3 +696,32 @@ def test_mcp_tools_call_write_requires_scope(authed_client) -> None:
         )
         assert denied.status_code == 403
         assert "memory:write" in denied.json()["error"]
+
+
+def test_mcp_batch_delete_requires_delete_scope(authed_client) -> None:
+    r_tok = authed_client.post(
+        "/api/tokens",
+        json={"name": "ro-batch", "preset": "read"},
+    )
+    pt = r_tok.json()["token"]["token"]
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_delete", "arguments": {"memory_id": "x"}},
+        },
+    ]
+    with TestClient(app_mod.app) as bare:
+        denied = bare.post(
+            "/api/mcp",
+            json=batch,
+            headers={
+                "Authorization": f"Bearer {pt}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        assert denied.status_code == 403
+        assert "memory:delete" in denied.json()["error"]

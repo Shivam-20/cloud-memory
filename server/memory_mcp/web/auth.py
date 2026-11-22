@@ -238,27 +238,17 @@ MCP_WRITE_TOOLS = frozenset(
 )
 MCP_DELETE_TOOLS = frozenset({"memory_delete"})
 
+# Strictest scope wins when a JSON-RPC batch mixes several tool calls.
+_SCOPE_RANK = {"memory:write": 1, "memory:delete": 2}
 
-def mcp_tool_scope(body: bytes) -> Optional[str]:
-    """Extra Bearer scope for an MCP JSON-RPC body, or None if read is enough.
 
-    ``initialize``, ``tools/list``, and read-only ``tools/call`` names stay at
-    ``memory:read`` (already required by ``required_scope`` for ``/api/mcp``).
-    Mutating tool calls escalate to ``memory:write`` / ``memory:delete``.
-    """
-    if not body:
+def _single_mcp_tool_scope(frame: Any) -> Optional[str]:
+    """Extra scope for one JSON-RPC object, or None if it only reads."""
+    if not isinstance(frame, dict):
         return None
-    try:
-        import json
-
-        data = json.loads(body)
-    except Exception:  # noqa: BLE001 — non-JSON MCP frames fall through to transport
+    if frame.get("method") != "tools/call":
         return None
-    if not isinstance(data, dict):
-        return None
-    if data.get("method") != "tools/call":
-        return None
-    params = data.get("params") or {}
+    params = frame.get("params") or {}
     if not isinstance(params, dict):
         return None
     name = str(params.get("name") or "").strip()
@@ -267,6 +257,33 @@ def mcp_tool_scope(body: bytes) -> Optional[str]:
     if name in MCP_WRITE_TOOLS:
         return "memory:write"
     return None
+
+
+def mcp_tool_scope(body: bytes) -> Optional[str]:
+    """Extra Bearer scope for an MCP JSON-RPC body, or None if read is enough.
+
+    ``initialize``, ``tools/list``, and read-only ``tools/call`` names stay at
+    ``memory:read`` (already required by ``required_scope`` for ``/api/mcp``).
+    Mutating tool calls escalate to ``memory:write`` / ``memory:delete``.
+
+    A batch is an array of objects. It must be checked as a whole: if any
+    element calls a mutating tool, the strictest scope it needs applies to the
+    entire request. Otherwise a write/delete tool could hide inside a batch
+    that only looks like a read to the path-level gate.
+    """
+    if not body:
+        return None
+    try:
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001 — non-JSON MCP frames fall through to transport
+        return None
+    frames = data if isinstance(data, list) else [data]
+    needed: Optional[str] = None
+    for frame in frames:
+        scope = _single_mcp_tool_scope(frame)
+        if scope and _SCOPE_RANK.get(scope, 0) > _SCOPE_RANK.get(needed, 0):
+            needed = scope
+    return needed
 
 
 def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str]]:

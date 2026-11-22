@@ -176,6 +176,12 @@ When exposing the web UI (`memory ui --host 0.0.0.0`) or via a reverse proxy:
   control. `X-Forwarded-Host` / `X-Forwarded-Proto` are honoured only when it
   is set, so a spoofed header cannot redirect generated links to an attacker's
   origin. `MEMORY_PUBLIC_BASE_URL` overrides both.
+- **Remote MCP hosts:** the MCP transport rejects unknown `Host` headers (HTTP
+  421) to prevent DNS rebinding. Its allow-list is localhost, `testserver`, and
+  `llmcontext.duckdns.org` by default. For another domain, set
+  `MEMORY_MCP_ALLOWED_HOSTS=your.domain.com` (comma separated; a `:*` variant is
+  added for bare names). The host in `MEMORY_PUBLIC_BASE_URL` is allowed
+  automatically. Restart the server after changing either.
 - **Docs / OpenAPI:** by default `/docs`, `/redoc`, and `/openapi.json` require
   auth when `MEMORY_ADMIN_PASSWORD` is set. Set `MEMORY_PUBLIC_DOCS=1` to serve
   them to unauthenticated users (API-first public docs).
