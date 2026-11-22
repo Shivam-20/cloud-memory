@@ -312,8 +312,6 @@ def test_skill_prompt_json_and_text(client) -> None:
     assert "ALWAYS-ON" in prompt
     assert "preference" in prompt.lower()
     assert "End-of-task" in prompt or "end of every substantial task" in prompt.lower()
-    assert "sync-remote-skill" in prompt
-    assert "skills-sync" in prompt
     assert prompt.lstrip().startswith("---")
     assert data["base_url"]
 
@@ -340,23 +338,29 @@ def test_api_guide_includes_mcp_and_llm_quickstart(client) -> None:
     r = client.get("/api/guide")
     guide = r.json()["guide"]
     assert "mcp" in guide
-    assert guide["mcp"]["install"]["auto_all_tools"] == "memory mcp install"
+    assert guide["mcp"]["transport"] == "http"
+    assert guide["mcp"]["url"].endswith("/api/mcp/")
     assert any(t["name"] == "memory_store" for t in guide["mcp"]["tools"])
     assert "llm_quickstart" in guide
-    assert "path_a_mcp" in guide["llm_quickstart"]
-    assert "path_b_http" in guide["llm_quickstart"]
+    assert "path_a_http_api" in guide["llm_quickstart"]
+    assert "path_b_remote_mcp" in guide["llm_quickstart"]
     assert "rows[]" in " ".join(guide["llm_quickstart"]["llm_rules"])
+    blob = str(guide).lower()
+    for leak in ("mongodb", "atlas", "cloudflare r2", "creds.db", "pip install", "/opt/memory"):
+        assert leak not in blob, leak
 
 
 def test_skill_prompt_includes_mcp_setup(client) -> None:
     prompt = client.get("/api/skill-prompt").json()["prompt"]
-    assert "memory mcp install" in prompt
+    assert "/api/mcp/" in prompt
     assert "memory_store" in prompt
     assert "memory_search" in prompt
     assert "START HERE" in prompt
-    assert "Path B" in prompt or "Local MCP" in prompt
+    assert "Remote HTTP MCP" in prompt or "Path B" in prompt
     assert "mode=semantic" in prompt
-    assert "--mode semantic" in prompt
+    low = prompt.lower()
+    for leak in ("mongodb atlas", "cloudflare r2", "creds.db", "pip install -e"):
+        assert leak not in low, leak
 
 
 def test_openapi_and_docs_available(client) -> None:
@@ -680,6 +684,31 @@ def test_docs_gated_when_auth_enabled(tmp_path, monkeypatch) -> None:
     # Public docs opt-out keeps them open.
     monkeypatch.setenv("MEMORY_PUBLIC_DOCS", "1")
     assert c.get("/docs").status_code == 200
+
+
+def test_docs_reject_bearer_when_auth_enabled(tmp_path, monkeypatch) -> None:
+    """OpenAPI includes admin config schemas — Bearer must not open it."""
+    from memory_mcp.web import api_tokens
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "secret-pw")
+    monkeypatch.setenv("MEMORY_ADMIN_USERNAME", "admin")
+    monkeypatch.delenv("MEMORY_PUBLIC_DOCS", raising=False)
+    # issue a full-scope API token via admin session
+    c = TestClient(app_mod.app)
+    c.post("/api/login", json={"username": "admin", "password": "secret-pw"})
+    created = c.post(
+        "/api/tokens",
+        json={"name": "agent", "scopes": ["memory:read", "memory:write", "memory:delete"], "memory_access": "all"},
+    ).json()
+    secret = created["token"]["token"]
+    # logout admin cookie
+    c.post("/api/logout")
+    headers = {"Authorization": f"Bearer {secret}"}
+    assert c.get("/openapi.json", headers=headers).status_code == 403
+    assert c.get("/docs", headers=headers).status_code == 403
+    # guide still works with Bearer
+    assert c.get("/api/guide", headers=headers).status_code == 200
 
 
 def test_request_base_url_ignores_x_forwarded_without_trust_proxy(

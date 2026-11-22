@@ -60,6 +60,7 @@ from ..metrics import observe_request, prometheus_text, snapshot as metrics_snap
 from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
 from ..schema import is_valid_scope, is_valid_type
+from ..server import create_server as create_mcp_server
 from ..store import Conflict, MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
 # (the /api/memories query param is `type`). Handlers use _type(exc) to report
@@ -84,6 +85,51 @@ def _record_audit(request: Request, **kwargs: Any) -> None:
         log.debug("audit: skipped", exc_info=True)
 
 
+class _McpHttpProxy:
+    """ASGI forwarder so each process boot can rebuild Streamable HTTP MCP.
+
+    ``StreamableHTTPSessionManager.run()`` may only be entered once per
+    manager instance; tests open multiple ``TestClient`` lifespans, and
+    production restarts need a fresh manager too.
+    """
+
+    def __init__(self) -> None:
+        self.server: Any = None
+        self.app: Any = None
+
+    def start(self) -> Any:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        self.server = create_mcp_server()
+        self.app = self.server.streamable_http_app(
+            streamable_http_path="/",
+            stateless_http=True,
+            json_response=True,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[
+                    "localhost",
+                    "localhost:*",
+                    "127.0.0.1",
+                    "127.0.0.1:*",
+                    "testserver",
+                    "testserver:*",
+                    "llmcontext.duckdns.org",
+                    "llmcontext.duckdns.org:*",
+                ],
+            ),
+        )
+        return self.server
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if self.app is None:
+            raise RuntimeError("MCP HTTP app not started (lifespan)")
+        await self.app(scope, receive, send)
+
+
+_mcp_proxy = _McpHttpProxy()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Create the audit TTL/query indexes once per boot (best-effort).
@@ -91,16 +137,18 @@ async def lifespan(_app: FastAPI):
         _audit().ensure_indexes()
     except Exception:  # noqa: BLE001
         log.debug("audit: index setup skipped at startup", exc_info=True)
-    yield
+    mcp_server = _mcp_proxy.start()
+    async with mcp_server.session_manager.run():
+        yield
 
 
 app = FastAPI(
     title="memory HTTP API",
     description=(
-        "Global searchable memory for LLMs (MongoDB Atlas + Cloudflare R2). "
+        "Global searchable memory for LLMs. "
         "Machine clients use `Authorization: Bearer mem_tok_…` issued in the "
-        "admin UI. Human-friendly guide: `GET /api/guide`. "
-        "LLM skill install prompt: `GET /api/skill-prompt`."
+        "admin UI. Public surface: HTTP API (`/api/memories*`) and remote MCP "
+        "(`POST /api/mcp/`). Guide: `GET /api/guide`. Skill: `GET /api/skill-prompt`."
     ),
     version="1.0.0",
     docs_url="/docs",
@@ -111,6 +159,8 @@ app = FastAPI(
 # Expose static assets (index.html is served separately at "/" so we control
 # the exact root response; CSS/JS live under /static).
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Remote MCP (Streamable HTTP). Auth middleware still gates /api/mcp*.
+app.mount("/api/mcp", _mcp_proxy)
 
 
 def _request_base_url(request: Request) -> str:
@@ -189,14 +239,46 @@ async def auth_middleware(request: Request, call_next):
         or path.startswith("/redoc")
     )
     if docs_path and auth.is_enabled() and not auth.public_docs_enabled():
-        identity, err, status = auth.authorize_request(request)
-        if err:
-            return JSONResponse(status_code=status, content=_err(err))
+        # OpenAPI/Swagger include admin config schemas (Mongo/R2). Keep them
+        # admin-cookie only — public clients use /api/guide and /api/mcp/.
+        identity, err = auth.resolve_identity(request)
+        if err == "forbidden_ip":
+            return JSONResponse(
+                status_code=403,
+                content=_err("Forbidden: client IP not allowed for this token"),
+            )
+        if not identity or identity.kind != "admin":
+            return JSONResponse(
+                status_code=403 if identity else 401,
+                content=_err(
+                    "Forbidden: admin session required"
+                    if identity
+                    else "Unauthorized"
+                ),
+            )
         request.state.auth = identity
     if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
         identity, err, status = auth.authorize_request(request)
         if err:
             return JSONResponse(status_code=status, content=_err(err))
+        # MCP tools/call may need write/delete beyond the path-level read gate.
+        if (
+            identity is not None
+            and request.method.upper() == "POST"
+            and (path == "/api/mcp" or path.startswith("/api/mcp/"))
+        ):
+            body = await request.body()
+
+            async def _replay_receive() -> Dict[str, Any]:
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            request = Request(request.scope, _replay_receive)
+            needed = auth.mcp_tool_scope(body)
+            if needed and not identity.has_scope(needed):
+                return JSONResponse(
+                    status_code=403,
+                    content=_err(f"Forbidden: missing scope {needed}"),
+                )
         request.state.auth = identity
     limited = rate_limit_check(request)
     if limited is not None:
@@ -518,8 +600,7 @@ def api_metrics() -> Dict[str, Any]:
 def api_guide(request: Request) -> Dict[str, Any]:
     """Open API guide: auth, scopes, endpoints, request/response examples.
 
-    Public (no auth). Prefer this for LLM tooling; OpenAPI is also at
-    ``/openapi.json`` and Swagger UI at ``/docs``.
+    Documents the hosted HTTP API and remote HTTP MCP only.
     """
     base = _request_base_url(request)
     return _ok(guide=build_api_guide(base))
@@ -547,8 +628,7 @@ def skill_prompt(
         prompt=prompt,
         base_url=base,
         token_env=token_env or "MEMORY_API_TOKEN",
-        openapi_url=f"{base}/openapi.json",
-        docs_url=f"{base}/docs",
+        mcp_url=f"{base}/api/mcp/",
         guide_url=f"{base}/api/guide",
     )
 
@@ -2508,21 +2588,19 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
     """ZIP with SKILL.md + .env.example for installing remote-memory in an LLM tool."""
     base = _request_base_url(request)
     prompt = build_skill_prompt(base)
-    skill_md = (
+    # build_skill_prompt already returns a complete SKILL.md with frontmatter.
+    skill_md = prompt if prompt.lstrip().startswith("---") else (
         "---\n"
         "name: remote-memory\n"
         "description: >-\n"
-        f"  Remote global memory via HTTPS at {base}. Use when the user wants to\n"
-        "  remember, recall, search, or persist knowledge across sessions.\n"
+        f"  Remote global memory via HTTPS at {base}.\n"
         "---\n\n"
         + prompt
     )
     env_example = (
-        f"# Remote memory HTTP API\n"
+        f"# Remote memory HTTP API + MCP\n"
         f"MEMORY_API_BASE={base}\n"
         f"MEMORY_API_TOKEN=mem_tok_REPLACE_ME\n"
-        f"# Optional: notify when memories change\n"
-        f"# MEMORY_WEBHOOK_URL=https://example.com/hooks/memory\n"
     )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -2532,20 +2610,18 @@ def skill_pack_zip(request: Request) -> StreamingResponse:
             "remote-memory/README.txt",
             "remote-memory skill pack\n"
             "======================\n\n"
-            "HTTP API path (hosted server):\n"
+            "Hosted HTTP API:\n"
             "  1. Copy remote-memory/SKILL.md into your tool's skills directory.\n"
             "  2. Admin UI → API Tokens → Create token (memory:read + memory:write).\n"
             "  3. Copy .env.example → .env and set MEMORY_API_TOKEN (shown once).\n"
             "  4. Test: curl -H \"Authorization: Bearer $MEMORY_API_TOKEN\" "
             f"{base}/api/memories?limit=3\n\n"
-            "Local MCP path (same machine as agent):\n"
-            "  1. pip install -e <memory-repo>/server\n"
-            "  2. memory setup  (MongoDB Atlas + Cloudflare R2)\n"
-            "  3. memory mcp install  (Cursor, Claude Code, Codex, …)\n"
-            "  4. Verify: call memory_stats() from your agent\n\n"
+            "Remote HTTP MCP (same token):\n"
+            f"  URL: {base}/api/mcp/\n"
+            "  Header: Authorization: Bearer <token>\n"
+            "  Methods: initialize, tools/list, tools/call\n\n"
             f"Guide (JSON): {base}/api/guide\n"
-            f"Skill prompt: {base}/api/skill-prompt\n"
-            f"OpenAPI: {base}/openapi.json\n",
+            f"Skill prompt: {base}/api/skill-prompt\n",
         )
     buf.seek(0)
     return StreamingResponse(

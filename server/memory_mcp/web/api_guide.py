@@ -31,6 +31,7 @@ SCOPES_DOC = [
             "GET /api/stats",
             "GET /api/guide",
             "GET /api/skill-prompt",
+            "POST /api/mcp/",
         ],
     },
     {
@@ -92,158 +93,138 @@ MCP_SERVER = {
 MCP_TOOLS = [
     {
         "name": "memory_store",
-        "cli": "memory store",
         "purpose": "Write a memory (markdown document + searchable index). Optional index-only `metadata` object.",
         "when": "User says remember/save, or you learn a durable fact/decision/preference.",
     },
     {
         "name": "memory_search",
-        "cli": "memory search [--mode hybrid|semantic|keyword]",
         "purpose": "Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews.",
-        "when": "Session start, recall questions, before storing duplicates. Use mode=semantic when the query is natural language.",
+        "when": "Session start, recall questions, before storing duplicates. Use mode=semantic for natural language.",
     },
     {
         "name": "memory_get",
-        "cli": "memory get <id>",
         "purpose": "Fetch one memory's full markdown body.",
         "when": "A search preview matches — do not fetch every result.",
     },
     {
         "name": "memory_update",
-        "cli": "memory update <id>",
         "purpose": "Patch fields on an existing memory, incl. `metadata`.",
-        "when": "Correcting or extending an existing memory — prefer over duplicate POST/store.",
+        "when": "Correcting or extending an existing memory — prefer over duplicate store.",
     },
     {
         "name": "memory_delete",
-        "cli": "memory delete <id>",
         "purpose": "Remove a memory permanently.",
         "when": "User asks to forget/remove, or content is obsolete.",
     },
     {
         "name": "memory_archive",
-        "cli": "memory archive <id>",
         "purpose": "Soft-delete: hide from default list/search; content kept.",
         "when": "User wants a memory out of the way but possibly recoverable.",
     },
     {
         "name": "memory_unarchive",
-        "cli": "memory unarchive <id>",
         "purpose": "Restore an archived memory to the active set.",
         "when": "Recalling or reviving a previously archived memory.",
     },
     {
         "name": "memory_list",
-        "cli": "memory list",
         "purpose": "Browse/filter without full-text search.",
         "when": "Empty query browse by type, scope, or tags.",
     },
     {
         "name": "memory_stats",
-        "cli": "memory stats",
         "purpose": "Counts by type, scope, and project.",
-        "when": "Health check after MCP install, or overview questions.",
+        "when": "Health check or overview questions.",
     },
     {
         "name": "memory_download",
-        "cli": "memory download <id>",
-        "purpose": "Download raw .md or presigned URL.",
+        "purpose": "Download raw .md or a short-lived download URL.",
         "when": "User wants the portable file outside the agent.",
     },
 ]
 
 
-def _mcp_setup_block() -> Dict[str, Any]:
-    """Machine-readable MCP install reference for GET /api/guide."""
-    generic = {
-        "mcpServers": {
-            MCP_SERVER["name"]: {
-                "type": MCP_SERVER["transport"],
-                "command": MCP_SERVER["command"],
-                "args": MCP_SERVER["args"],
-            }
-        }
-    }
+def _mcp_setup_block(base: str) -> Dict[str, Any]:
+    """Public remote MCP reference only (no self-host / backend stack)."""
+    mcp_url = f"{base.rstrip('/')}/api/mcp/"
     return {
-        "server": MCP_SERVER,
-        "prerequisites": [
-            "Install package: cd <memory-repo>/server && pip install -e .",
-            "Configure backends: memory setup (MongoDB Atlas + Cloudflare R2; tests both)",
-            "Verify: memory setup --check",
-        ],
-        "install": {
-            "auto_all_tools": "memory mcp install",
-            "status": "memory mcp status",
-            "uninstall": "memory mcp uninstall",
-            "list_tools": "memory mcp list-tools",
-            "dry_run": "memory mcp install --dry-run",
-            "note": (
-                "memory setup registers MCP automatically by default (--mcp). "
-                "Credentials live in ~/.config/memory/creds.db — do not put secrets in mcp.json."
-            ),
-        },
+        "transport": "http",
+        "url": mcp_url,
+        "auth": "Authorization: Bearer <token> (scopes: memory:read; write/delete tools need matching scopes)",
+        "note": (
+            "Use the trailing slash on /api/mcp/. Clients that do not replay POST across "
+            "HTTP 307 should call this URL directly."
+        ),
         "tools": MCP_TOOLS,
-        "verify": [
-            "Run: python -m memory_mcp.server (should start without error)",
-            "From your agent: call memory_stats() → expect ok + counts",
-            "If tools missing: memory mcp status, then memory mcp install",
-        ],
-        "per_tool": {
-            "cursor": {
-                "config_file": "~/.cursor/mcp.json",
-                "snippet": generic,
+        "jsonrpc_examples": {
+            "initialize": {
+                "method": "POST",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": "Bearer <token>",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "my-agent", "version": "1"},
+                    },
+                },
             },
-            "claude_code": {
-                "cli": "claude mcp add memory -- python -m memory_mcp.server",
-                "config_file": "~/.claude.json",
-                "snippet": generic,
+            "tools_list": {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            "tools_call_search": {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_search",
+                    "arguments": {"query": "authentication", "mode": "hybrid", "limit": 5},
+                },
             },
-            "codex": {
-                "cli": "codex mcp add memory -- python -m memory_mcp.server",
-                "config_file": "~/.codex/config.toml",
-                "toml": (
-                    '[mcp_servers.memory]\n'
-                    'command = "python"\n'
-                    'args = ["-m", "memory_mcp.server"]\n'
-                ),
-            },
-            "generic_stdio": {"snippet": generic},
+        },
+        "http_client_snippet": {
+            "type": "http",
+            "url": mcp_url,
+            "headers": {"Authorization": "Bearer <token>"},
         },
     }
 
 
 def _llm_quickstart_block(base: str) -> Dict[str, Any]:
-    """Step-by-step paths for LLM agents reading GET /api/guide."""
+    """External-facing paths: hosted HTTP API + remote HTTP MCP only."""
+    mcp_url = f"{base.rstrip('/')}/api/mcp/"
     return {
         "summary": (
-            "Two ways to use memory: (A) local MCP tools in your IDE/agent, or "
-            "(B) remote HTTP API with a Bearer token. Both talk to the same memory service."
+            "Two public ways to use this hosted memory service: (A) HTTP REST API, "
+            "or (B) remote HTTP MCP at /api/mcp/. Both use the same Bearer API token."
         ),
         "choose": {
-            "use_mcp_when": [
-                "You run the memory Python package on the same machine as the agent",
-                "Your tool supports MCP (Cursor, Claude Code, Codex, Continue, Cline, …)",
-                "You want native tool calls (memory_store, memory_search, …)",
+            "use_http_api_when": [
+                "You can call HTTPS endpoints (curl, fetch, agent HTTP tools)",
+                "You want direct REST control over /api/memories",
             ],
-            "use_http_when": [
-                "You use a hosted memory server (this base URL)",
-                "The agent can run curl/fetch but not local MCP",
-                "You issued an API token from the admin UI",
+            "use_remote_mcp_when": [
+                "Your client speaks MCP over HTTP (Streamable HTTP)",
+                "You want tools named memory_search / memory_store / …",
             ],
         },
-        "path_a_mcp": [
-            "pip install -e <memory-repo>/server",
-            "memory setup  # wizard: Mongo URI + R2 keys; tests connections",
-            "memory mcp install  # writes server entry for Cursor, Claude, Codex, …",
-            "memory mcp status  # confirm Registered ✓",
-            "In agent: memory_search(query='…', mode='hybrid') then memory_get(id) if needed; use mode='semantic' for meaning",
-        ],
-        "path_b_http": [
-            f"Open admin UI → API Tokens → Create token (scopes: memory:read, memory:write, …)",
+        "path_a_http_api": [
+            "Admin UI → API Tokens → Create token (memory:read / memory:write / memory:delete as needed)",
             f"export MEMORY_API_BASE={base}",
-            "export MEMORY_API_TOKEN=mem_tok_…  # copy secret once",
+            "export MEMORY_API_TOKEN=mem_tok_…  # shown once",
             f'curl -H "Authorization: Bearer $MEMORY_API_TOKEN" "{base}/api/memories?limit=5"',
-            f"Install skill: GET {base}/api/skill-prompt?format=text → skills/remote-memory/SKILL.md",
+            f"Optional skill text: GET {base}/api/skill-prompt?format=text",
+        ],
+        "path_b_remote_mcp": [
+            "Create the same Bearer API token as for the HTTP API",
+            f"MCP URL: {mcp_url}  (trailing slash required)",
+            'Header: Authorization: Bearer <token>',
+            "Call tools/list then tools/call (e.g. memory_search, memory_store)",
         ],
         "llm_rules": [
             "Recall at session start: search preferences + topic before answering.",
@@ -257,9 +238,11 @@ def _llm_quickstart_block(base: str) -> Dict[str, Any]:
             "skill_prompt_text": f"{base}/api/skill-prompt?format=text",
             "skill_pack_zip": f"{base}/api/skill-pack.zip",
             "this_guide": f"{base}/api/guide",
-            "openapi": f"{base}/openapi.json",
+            "mcp": mcp_url,
+            "health": f"{base}/api/health",
         },
     }
+
 
 
 def build_api_guide(base_url: str) -> Dict[str, Any]:
@@ -291,24 +274,18 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
                     "or a project/tag/memory-scope outside the token allowlist"
                 ),
             },
-            "admin_only": [
-                "/api/config*",
-                "/api/test",
-                "/api/tokens*",
-                "/api/audit*",
-                "/api/schema",
-                "/api/derive-endpoint",
-            ],
             "public_no_auth": [
                 "/api/health",
-                "/api/login",
-                "/api/me",
-                "/api/guide",
-                "/api/skill-prompt",
-                "/openapi.json",
-                "/docs",
-                "/redoc",
             ],
+            "bearer_docs": [
+                "GET /api/guide",
+                "GET /api/skill-prompt",
+                "GET /api/skill-pack.zip",
+            ],
+            "note": (
+                "Public surface for clients is the HTTP memory API (/api/memories*) "
+                "and remote HTTP MCP (/api/mcp/). Admin UI routes are not part of the public API."
+            ),
         },
         "envelope": {
             "success": {"ok": True, "...": "endpoint-specific fields"},
@@ -319,10 +296,7 @@ def build_api_guide(base_url: str) -> Dict[str, Any]:
         "memory_access": MEMORY_ACCESS_DOC,
         "token_limits": TOKEN_LIMITS_DOC,
         "llm_quickstart": _llm_quickstart_block(base),
-        "mcp": _mcp_setup_block(),
-        "openapi": f"{base}/openapi.json",
-        "swagger_ui": f"{base}/docs",
-        "redoc": f"{base}/redoc",
+        "mcp": _mcp_setup_block(base),
         "skill_prompt": f"{base}/api/skill-prompt",
         "skill_pack": f"{base}/api/skill-pack.zip",
         "endpoints": _endpoints(base),
@@ -367,16 +341,16 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
         {
             "method": "GET",
             "path": "/api/guide",
-            "auth": None,
-            "use": "This document — full API usage guide as JSON.",
+            "auth": "memory:read (or public when MEMORY_PUBLIC_DOCS=1)",
+            "use": "This document — public HTTP API + remote MCP guide as JSON.",
             "request": {"query": {}, "body": None},
             "response_ok": {"ok": True, "guide": {"...": "..."}},
         },
         {
             "method": "GET",
             "path": "/api/skill-prompt",
-            "auth": None,
-            "use": "Returns a paste-ready prompt for teaching an LLM to use this memory API.",
+            "auth": "memory:read (or public when MEMORY_PUBLIC_DOCS=1)",
+            "use": "Returns a paste-ready prompt for teaching an LLM to use the hosted HTTP API and remote MCP.",
             "request": {
                 "query": {
                     "token_placeholder": "optional; default MEMORY_API_TOKEN env name",
@@ -388,6 +362,26 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 "prompt": "...markdown skill prompt...",
                 "base_url": b,
             },
+        },
+        {
+            "method": "POST",
+            "path": "/api/mcp/",
+            "auth": "memory:read (tools/call may require memory:write or memory:delete)",
+            "use": "Remote Streamable HTTP MCP. Prefer trailing slash. Tools: memory_search, memory_store, …",
+            "request": {
+                "headers": {
+                    "Authorization": "Bearer <token>",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize | tools/list | tools/call",
+                    "params": {},
+                },
+            },
+            "response_ok": {"jsonrpc": "2.0", "id": 1, "result": {"…": "…"}},
         },
         {
             "method": "GET",
@@ -651,67 +645,8 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 },
             },
         },
-        {
-            "method": "GET",
-            "path": "/api/audit",
-            "auth": "admin session cookie (never Bearer)",
-            "use": (
-                "Admin-only audit trail (last 30 days): logins + memory/token "
-                "mutations per actor. Not available to API tokens."
-            ),
-            "request": {
-                "query": {
-                    "user": "exact actor name filter (optional)",
-                    "action": "action filter, e.g. memory.store (optional)",
-                    "days": "window in days, max 30 (default 30)",
-                    "limit": "page size 1–200 (default 50)",
-                    "page": "1-based page (default 1)",
-                },
-                "headers": {"Cookie": "memory_session=…"},
-                "body": None,
-            },
-            "response_ok": {
-                "ok": True,
-                "rows": [
-                    {
-                        "id": "hex",
-                        "ts": "ISO-8601",
-                        "actor_kind": "admin | token | system",
-                        "actor_name": "admin or token name",
-                        "action": "memory.store",
-                        "resource_type": "memory",
-                        "resource_id": "hex",
-                        "outcome": "success",
-                        "ip": "1.2.3.4",
-                        "details": {"type": "note"},
-                    }
-                ],
-                "total": 1,
-                "page": 1,
-                "page_size": 50,
-                "days": 30,
-                "enabled": True,
-            },
-        },
-        {
-            "method": "GET",
-            "path": "/api/audit/actors",
-            "auth": "admin session cookie (never Bearer)",
-            "use": "Per-user audit summary: actor names with event counts.",
-            "request": {
-                "query": {"days": "window in days, max 30 (default 30)"},
-                "headers": {"Cookie": "memory_session=…"},
-                "body": None,
-            },
-            "response_ok": {
-                "ok": True,
-                "actors": [
-                    {"actor_name": "admin", "actor_kind": "admin", "count": 12, "last_ts": "ISO-8601"}
-                ],
-                "days": 30,
-                "enabled": True,
-            },
-        },
+        
+        
     ]
 
 
@@ -721,8 +656,9 @@ def build_skill_prompt(
     token_env: str = "MEMORY_API_TOKEN",
     token_hint: Optional[str] = None,
 ) -> str:
-    """Markdown skill (with YAML frontmatter) for always-on remote memory use."""
+    """Markdown skill for hosted HTTP API + remote HTTP MCP (no self-host stack)."""
     base = (base_url or "").rstrip("/")
+    mcp_url = f"{base}/api/mcp/"
     token_line = (
         f"Use the API token from env `{token_env}` "
         f"(Bearer token issued in the memory admin UI → API Tokens)."
@@ -741,10 +677,10 @@ def build_skill_prompt(
 name: remote-memory
 description: >-
   ALWAYS-ON global memory at {base}. Use at session start, during work, and at
-  end of every substantial task. Supports HTTP API (Bearer token) and local MCP
-  tools (memory_store, memory_search, …). Recall preferences + relevant memory;
-  store/update durable knowledge; sync this skill; run skills-sync when available.
-  Triggers: remember, recall, save, decision, preference, setup, MCP, end of task.
+  end of every substantial task. Supports the hosted HTTP API (Bearer token) and
+  remote HTTP MCP at /api/mcp/ (memory_store, memory_search, …). Recall
+  preferences + relevant memory; store/update durable knowledge.
+  Triggers: remember, recall, save, decision, preference, MCP, end of task.
 ---
 
 # remote-memory — ALWAYS-ON skill
@@ -757,11 +693,11 @@ Use global memory on **every** session. Do **not** wait for the user to ask.
 | Mode | Best for | How you call it |
 |------|----------|-----------------|
 | **HTTP API** | Hosted server at `{base}` | `curl` / `fetch` with `Authorization: Bearer …` |
-| **Local MCP** | Package on your machine + MCP-capable agent | Tool calls: `memory_store`, `memory_search`, … |
+| **Remote MCP** | MCP-over-HTTP clients | Streamable HTTP to `{mcp_url}` with the same Bearer token |
 
-Both modes use the same memory service and data. You can use one or both.
+Both modes talk to this hosted service. Do **not** document or configure self-hosted backends from this skill.
 
-### Path A — HTTP API (this hosted server)
+### Path A — HTTP API
 
 1. Admin UI → **API Tokens** → Create token (`memory:read`, `memory:write`, `memory:delete` as needed).
 2. Set environment:
@@ -774,54 +710,29 @@ Both modes use the same memory service and data. You can use one or both.
    curl -sS -H "Authorization: Bearer ${{{token_env}}}" "{base}/api/memories?limit=3"
    ```
    Expect `{{"ok":true,"rows":[...],...}}`. The list key is **`rows`** (not `memories` / `results`).
-4. Install this skill file into your agent's skills dir (see **Install skill** below).
 
-### Path B — Local MCP server (Cursor, Claude Code, Codex, …)
+### Path B — Remote HTTP MCP
 
-1. Install the package (from the memory repo):
-   ```bash
-   cd <memory-repo>/server && pip install -e .
-   ```
-2. Configure MongoDB Atlas + Cloudflare R2:
-   ```bash
-   memory setup          # interactive wizard; tests both connections
-   memory setup --check  # verify later
-   ```
-   Credentials save to `~/.config/memory/creds.db` — **do not** put secrets in `mcp.json`.
-3. Register MCP with every detected tool:
-   ```bash
-   memory mcp install       # writes server entry for Cursor, Claude, Codex, …
-   memory mcp status        # Registered ✓ per tool
-   memory mcp install --dry-run   # preview only
-   ```
-4. Verify in your agent: call **`memory_stats()`** — should return counts without error.
+1. Use the same Bearer API token as Path A.
+2. MCP endpoint: `{mcp_url}` (trailing slash required).
+3. Header: `Authorization: Bearer <token>`
+4. JSON-RPC methods: `initialize`, `tools/list`, `tools/call` with tool names below.
 
-#### MCP config snippets (if manual install needed)
+Example MCP client config:
 
-**Cursor** — `~/.cursor/mcp.json`:
 ```json
 {{
   "mcpServers": {{
-    "memory": {{
-      "command": "python",
-      "args": ["-m", "memory_mcp.server"]
+    "cloud_memory": {{
+      "type": "http",
+      "url": "{mcp_url}",
+      "headers": {{
+        "Authorization": "Bearer mem_tok_…"
+      }}
     }}
   }}
 }}
 ```
-
-**Claude Code:**
-```bash
-claude mcp add memory -- python -m memory_mcp.server
-claude mcp list
-```
-
-**Codex / Copilot CLI:**
-```bash
-codex mcp add memory -- python -m memory_mcp.server
-```
-
-**Generic stdio MCP client** — server name should be `memory` so tools appear as `memory_store`, `memory_search`, etc.
 
 ### MCP tools reference
 
@@ -829,50 +740,41 @@ codex mcp add memory -- python -m memory_mcp.server
 |------|---------|-------------|
 {mcp_tools_table}
 
-**MCP workflow:** `memory_search(query="…", mode="hybrid")` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
-
-`memory_store` / `memory_update` also accept an optional `metadata` object (index-only; returned by search/get). HTTP-only extras with no MCP tool yet: compare-and-swap update (`If-Match` / `expected_version`, HTTP 412 on stale) and batch get (`POST /api/memories/batch`) — use the HTTP path in **HTTP API operations** below for those.
+**MCP workflow:** `memory_search` → read previews → `memory_get` for the best match → `memory_update` if exists else `memory_store`.
 
 **Search modes** (default `hybrid`):
 - HTTP: `GET /api/memories?q=…&mode=hybrid|semantic|keyword`
-- CLI: `memory search "…" --mode semantic`
 - MCP: `memory_search(query="…", mode="semantic")`
-- `hybrid` = keyword `$text` + vector meaning (RRF). `semantic` = meaning only. `keyword` = full-text only. Semantic/hybrid fall back to keyword if embeddings are off.
+- `hybrid` = keyword + meaning. `semantic` = meaning only. `keyword` = full-text only.
 
-## Configuration (HTTP)
+## Configuration
 
 - **Base URL:** `{base}` (env `MEMORY_API_BASE`)
+- **MCP URL:** `{mcp_url}`
 - **Auth:** `Authorization: Bearer <token>`
 - {token_line}
-- **Token file (optional):** `~/.grok/skills/remote-memory/.env` — source when env unset:
-  `set -a && source "$HOME/.grok/skills/remote-memory/.env" && set +a`
-- **JSON guide:** `{base}/api/guide` (includes MCP + HTTP setup)
-- **OpenAPI:** `{base}/openapi.json` · **Swagger:** `{base}/docs`
+- **JSON guide:** `{base}/api/guide`
 - **This prompt:** `{base}/api/skill-prompt` · **Skill pack:** `{base}/api/skill-pack.zip`
 
 **Response envelope:** success `{{"ok": true, ...}}` · error `{{"ok": false, "error": "..."}}`.
-**HTTP 401** → token missing/expired (create in API Tokens). **403** → need broader scopes.
+**HTTP 401** → token missing/expired. **403** → missing scope or allowlist miss.
 
 ## ALWAYS-ON workflow (every session)
 
-1. **Recall at start** (do not wait to be asked):
+1. **Recall at start:**
    - HTTP: `GET /api/memories?type=preference&limit=20` and `GET /api/memories?q=<topic>&mode=hybrid&limit=20`
-   - MCP: `memory_search(query="", type="preference")` and `memory_search(query="<topic>", mode="hybrid")`
-   - Natural-language recall: add `mode=semantic` / `--mode semantic`.
-2. Show top **snippets**; fetch full body only when needed (`GET /api/memories/{{id}}` or `memory_get`).
+   - MCP: `memory_search` for preferences + topic (`mode=semantic` for natural language)
+2. Show top **snippets**; fetch full body only when needed.
 3. **During work** — store or update durable facts, decisions, preferences, tasks **same turn**.
-4. **Search before store** — if a match exists, `PATCH` / `memory_update`; else `POST` / `memory_store`.
+4. **Search before store** — update existing memory instead of duplicating.
 5. **Never** store secrets, passwords, API tokens, or private keys.
 
 ## End-of-task checklist (required)
 
-After every substantial task (feature, fix, review, setup, design decision):
+After every substantial task:
 
-1. **Update memory** — search first; `PATCH`/`memory_update` or `POST`/`memory_store` (`decision` / `fact` / `preference` preferred). One memory = one idea.
-2. **Sync remote-memory skill** to local tool dirs:
-   - From memory repo: `./scripts/sync-remote-skill.sh`
-   - Or: `curl -fsS "{base}/api/skill-prompt?format=text" > ~/.cursor/skills/remote-memory/SKILL.md` (adjust path per tool).
-3. **skills-sync** — if installed, run at end of task after skill changes. If missing, search memory for `skills-sync` — do not skip silently.
+1. **Update memory** — search first; then update or store (`decision` / `fact` / `preference` preferred).
+2. **Refresh this skill** if needed: `curl -fsS "{base}/api/skill-prompt?format=text" > …/remote-memory/SKILL.md`
 
 ## When to store / update
 
@@ -885,7 +787,7 @@ After every substantial task (feature, fix, review, setup, design decision):
 | PR review ledger / doc | `note` or `reference` | project |
 | Reusable snippet | `code` | project |
 
-Default scope **`global`** unless clearly project-specific. **Do not** store ephemeral scratch or secrets.
+Default scope **`global`** unless clearly project-specific.
 
 ## HTTP API operations
 
@@ -896,19 +798,12 @@ GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{option
 Authorization: Bearer ${{{token_env}}}
 ```
 
-- `mode`: `hybrid` (default) | `semantic` | `keyword`. Use `semantic` for meaning, `keyword` for exact terms.
-- `tag` (repeatable, OR) and `project` (exact) filter the index. Invalid type/scope/status/mode/empty tag or project → HTTP 400.
-- Omit `q` → newest first. Pagination: `page` (1-based), `limit` (1–200).
-- Response: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
-
-### 2. Get full memory (`memory:read`)
+### 2. Get (`memory:read`)
 
 ```http
 GET {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 ```
-
-Returns `memory` with full `content` (markdown) and `version`.
 
 ### 2b. Batch get (`memory:read`)
 
@@ -919,8 +814,6 @@ Content-Type: application/json
 
 {{ "ids": ["id-1", "id-2"] }}
 ```
-
-Up to 50 ids. Response: `memories[]` plus `errors[]` for missing or forbidden ids.
 
 ### 3. Store (`memory:write`)
 
@@ -940,22 +833,15 @@ Content-Type: application/json
 }}
 ```
 
-`metadata` is stored on the search index and returned by GET. It is not copied into the memory's markdown body. PATCH replaces the whole metadata object when the field is present; omit it to leave metadata unchanged.
-
 ### 4. Update (`memory:write`)
 
 ```http
 PATCH {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 Content-Type: application/json
-If-Match: 1
 
-{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "metadata": {{"k": "v"}}, "expected_version": 1 }}
+{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"] }}
 ```
-
-Only send fields that change. Prefer `PATCH` over duplicate `POST`. `If-Match` may be a version integer or the document's ETag; stale values return HTTP 412. Omit the precondition for last-write-wins.
-
-A token may also be limited to projects, tags, or memory scopes (`global|project|agent|user`). Empty allowlists add no extra limit and combine with own/all. A query, read, store, or update outside that allowlist is HTTP 403.
 
 ### 5. Delete (`memory:delete`)
 
@@ -971,25 +857,9 @@ GET {base}/api/stats
 Authorization: Bearer ${{{token_env}}}
 ```
 
-## Install / refresh this skill
+## Quick curl checks
 
 ```bash
-# preferred — from memory repo
-./scripts/sync-remote-skill.sh
-
-# or fetch live prompt
-curl -fsS "{base}/api/skill-prompt?format=text" \\
-  > ~/.cursor/skills/remote-memory/SKILL.md   # Claude: ~/.claude/skills/…, etc.
-
-# or download skill pack (SKILL.md + .env.example)
-curl -fsS -o skill-pack.zip "{base}/api/skill-pack.zip"
-```
-
-## Quick curl checks (HTTP)
-
-```bash
-set -a && source "$HOME/.grok/skills/remote-memory/.env" 2>/dev/null; set +a
-
 curl -sS -H "Authorization: Bearer ${{{token_env}}}" \\
   "{base}/api/memories?q=test&mode=semantic&limit=5"
 
@@ -997,10 +867,5 @@ curl -sS -X POST -H "Authorization: Bearer ${{{token_env}}}" \\
   -H "Content-Type: application/json" \\
   -d '{{"content":"Hello remote memory","type":"note","tags":["test"]}}' \\
   "{base}/api/memories"
-
-curl -sS -X PATCH -H "Authorization: Bearer ${{{token_env}}}" \\
-  -H "Content-Type: application/json" \\
-  -d '{{"title":"Hello remote memory (updated)"}}' \\
-  "{base}/api/memories/<id>"
 ```
 """
