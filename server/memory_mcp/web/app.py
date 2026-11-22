@@ -24,6 +24,7 @@ import re
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 import hashlib
 from contextlib import asynccontextmanager
@@ -85,6 +86,52 @@ def _record_audit(request: Request, **kwargs: Any) -> None:
         log.debug("audit: skipped", exc_info=True)
 
 
+_DEFAULT_MCP_ALLOWED_HOSTS = (
+    "localhost",
+    "localhost:*",
+    "127.0.0.1",
+    "127.0.0.1:*",
+    "testserver",
+    "testserver:*",
+    "llmcontext.duckdns.org",
+    "llmcontext.duckdns.org:*",
+)
+
+
+def mcp_allowed_hosts() -> List[str]:
+    """Hosts accepted by the MCP transport's DNS-rebinding protection.
+
+    The built-in list keeps local/dev use and the historical DuckDNS address
+    working. Operators can add hosts with ``MEMORY_MCP_ALLOWED_HOSTS`` (comma
+    separated, e.g. ``memory.example.com,10.0.0.5:8443``). The host of
+    ``MEMORY_PUBLIC_BASE_URL`` is added as well, so pointing the public URL at
+    a real domain is enough to make remote MCP reachable there. Bare names get
+    a ``:*`` variant too, since reverse proxies often change the port.
+    """
+    hosts = list(_DEFAULT_MCP_ALLOWED_HOSTS)
+    seen = set(hosts)
+
+    extra = (os.environ.get("MEMORY_MCP_ALLOWED_HOSTS") or "").split(",")
+    base = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip()
+    if base:
+        parsed = urlsplit(base if "://" in base else f"https://{base}")
+        if parsed.hostname:
+            extra.append(parsed.hostname)
+
+    for raw in extra:
+        host = raw.strip().lower()
+        if not host or host in seen:
+            continue
+        seen.add(host)
+        hosts.append(host)
+        if ":" not in host:  # bare host/IPv4 — allow any port as well
+            wildcard = f"{host}:*"
+            if wildcard not in seen:
+                seen.add(wildcard)
+                hosts.append(wildcard)
+    return hosts
+
+
 class _McpHttpProxy:
     """ASGI forwarder so each process boot can rebuild Streamable HTTP MCP.
 
@@ -107,16 +154,7 @@ class _McpHttpProxy:
             json_response=True,
             transport_security=TransportSecuritySettings(
                 enable_dns_rebinding_protection=True,
-                allowed_hosts=[
-                    "localhost",
-                    "localhost:*",
-                    "127.0.0.1",
-                    "127.0.0.1:*",
-                    "testserver",
-                    "testserver:*",
-                    "llmcontext.duckdns.org",
-                    "llmcontext.duckdns.org:*",
-                ],
+                allowed_hosts=mcp_allowed_hosts(),
             ),
         )
         return self.server
