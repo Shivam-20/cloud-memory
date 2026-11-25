@@ -32,6 +32,7 @@ Agent context is ephemeral. Decisions made in Claude disappear when you open Cod
 ## Features
 
 - **Cross-tool** — MCP server + CLI; works with major agent CLIs and IDE assistants
+- **Browser sign-in for remote MCP** — built-in OAuth 2.1 for Claude Code and other MCP-over-HTTP clients; no API token to copy
 - **Portable content** — every memory is a real `.md` file (YAML frontmatter + body) in R2
 - **Fast search** — MongoDB `$text` with filters (type, tags, scope, project)
 - **One-time setup** — `memory setup` wizard tests Atlas + R2 and writes a secure config

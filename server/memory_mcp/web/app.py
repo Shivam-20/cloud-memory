@@ -37,7 +37,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # Pure helpers (no tkinter dependency) — see web/helpers.py for rationale.
-from . import auth
+from . import auth, oauth
+from .public_url import public_base_url
 from .api_guide import build_api_guide, build_skill_prompt
 from .api_tokens import AGENT_TOKEN_PRESETS, SCOPE_PRESETS, TokenStore, client_ip_from_request
 from .audit import AUDIT_MAX_DAYS, MAX_TITLE, AuditStore, AuditUnavailable, from_request
@@ -194,6 +195,7 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+app.include_router(oauth.router)
 # Expose static assets (index.html is served separately at "/" so we control
 # the exact root response; CSS/JS live under /static).
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -202,24 +204,8 @@ app.mount("/api/mcp", _mcp_proxy)
 
 
 def _request_base_url(request: Request) -> str:
-    """Public base URL for this request.
-
-    Prefers ``MEMORY_PUBLIC_BASE_URL`` when set. Otherwise honours
-    ``X-Forwarded-*`` headers only when ``MEMORY_TRUST_PROXY=1``; without a
-    trusted proxy the request's own scheme/host are used (so a spoofed
-    ``X-Forwarded-Host`` cannot redirect links to an attacker's origin).
-    """
-    forced = (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip().rstrip("/")
-    if forced:
-        return forced
-    proto = request.url.scheme
-    host = request.headers.get("host")
-    if auth.trust_proxy():
-        proto = request.headers.get("x-forwarded-proto") or proto
-        host = request.headers.get("x-forwarded-host") or host
-    if host:
-        return f"{proto}://{host}".rstrip("/")
-    return str(request.base_url).rstrip("/")
+    """Public base URL for this request (shared with the OAuth authorization server)."""
+    return public_base_url(request)
 
 
 def custom_openapi() -> Dict[str, Any]:
@@ -298,7 +284,10 @@ async def auth_middleware(request: Request, call_next):
     if path.startswith("/api") and path not in auth.PUBLIC_API_PATHS:
         identity, err, status = auth.authorize_request(request)
         if err:
-            return JSONResponse(status_code=status, content=_err(err))
+            headers = {}
+            if status == 401 and (path == "/api/mcp" or path.startswith("/api/mcp/")):
+                headers["WWW-Authenticate"] = oauth.oauth_challenge(_request_base_url(request))
+            return JSONResponse(status_code=status, content=_err(err), headers=headers)
         # MCP tools/call may need write/delete beyond the path-level read gate.
         if (
             identity is not None

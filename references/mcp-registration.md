@@ -131,6 +131,37 @@ Add to `.kilocode/mcp.json` (or the Kilocode MCP settings UI):
 }
 ```
 
+## Remote HTTP MCP (browser OAuth sign-in)
+
+For a hosted server, register the MCP endpoint once and sign in with a browser —
+no token to copy into a config file:
+
+```bash
+claude mcp add --transport http memory https://llmcontext.duckdns.org/api/mcp/
+claude mcp login memory     # or run `/mcp` inside Claude Code
+```
+
+The client discovers the authorization server from the `401` response, registers
+itself (loopback callback), opens the sign-in page, and receives a scoped OAuth
+token automatically. Bearer API tokens still work for scripts and clients
+without OAuth support; see `references/api-tokens.md`.
+
+Override discovery metadata in a client config when needed:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "type": "http",
+      "url": "https://llmcontext.duckdns.org/api/mcp/",
+      "oauth": {
+        "authServerMetadataUrl": "https://llmcontext.duckdns.org/.well-known/oauth-authorization-server"
+      }
+    }
+  }
+}
+```
+
 ## Generic (any stdio MCP client)
 
 ```json

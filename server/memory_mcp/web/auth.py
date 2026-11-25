@@ -12,6 +12,8 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
+from .oauth_store import ACCESS_PREFIX, OAuthTokenStore
+from .public_url import mcp_resource, trust_proxy as _trust_proxy
 from .users import ROLE_SCOPES, UserStore
 
 COOKIE_NAME = "memory_session"
@@ -68,7 +70,7 @@ def assert_bind_allowed(host: str) -> None:
 
 
 def trust_proxy() -> bool:
-    return (os.environ.get("MEMORY_TRUST_PROXY", "") or "").strip().lower() in {"1", "true", "yes"}
+    return _trust_proxy()
 
 
 def _sha256(value: str) -> bytes:
@@ -286,6 +288,11 @@ def mcp_tool_scope(body: bytes) -> Optional[str]:
     return needed
 
 
+def _oauth_resource(request: Any) -> str:
+    """Canonical MCP resource URL for OAuth token audience checks."""
+    return mcp_resource(request)
+
+
 def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str]]:
     if not is_enabled():
         return AuthIdentity(kind="admin", name="local", scopes=list()), None
@@ -305,6 +312,26 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     allowed_projects=list(rec.allowed_projects or []),
                     allowed_tags=list(rec.allowed_tags or []),
                     allowed_memory_scopes=list(rec.allowed_memory_scopes or []),
+                ),
+                None,
+            )
+        oauth_token = (
+            OAuthTokenStore().verify_access(raw, resource=_oauth_resource(request))
+            if raw.startswith(ACCESS_PREFIX)
+            else None
+        )
+        if oauth_token:
+            role = user_role(oauth_token.subject)
+            if not role:
+                return None, "unauthorized"
+            scopes = [s for s in ROLE_SCOPES.get(role, []) if s in oauth_token.scopes]
+            return (
+                AuthIdentity(
+                    kind="oauth",
+                    name=oauth_token.subject,
+                    scopes=scopes,
+                    owner_key=None if role == "admin" else f"oauth:{oauth_token.subject}",
+                    memory_access="all" if role == "admin" else "own",
                 ),
                 None,
             )

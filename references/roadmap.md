@@ -77,6 +77,10 @@ Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent
   `GET/POST /api/users`, `PATCH/DELETE /api/users/{username}` (admin); Users
   panel on the Tokens tab. Env admin stays the bootstrap root. *(Per-user memory
   ownership is a follow-up — roles gate actions, not visibility, for now.)*
+- ✅ **Built-in OAuth 2.1 for remote MCP** — browser sign-in for Claude Code and
+  other MCP-over-HTTP clients using existing users/roles; PKCE, DCR, hashed
+  scoped tokens, RFC 9728/8414 discovery. See
+  `references/mcp-oauth-plan.md` and `references/security.md`.
 - ⬜ **SSO / OIDC** for the admin UI (replaces the shared password).
 - ⬜ **Scoped tokens beyond own/all** — restrict a token to a project/tag/scope set.
 
