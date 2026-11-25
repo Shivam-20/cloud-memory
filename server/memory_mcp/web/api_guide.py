@@ -151,6 +151,12 @@ def _mcp_setup_block(base: str) -> Dict[str, Any]:
         "transport": "http",
         "url": mcp_url,
         "auth": "Authorization: Bearer <token> (scopes: memory:read; write/delete tools need matching scopes)",
+        "oauth": {
+            "sign_in": "Clients with OAuth support can sign in with a browser instead of a Bearer token",
+            "protected_resource_metadata": f"{base}/.well-known/oauth-protected-resource",
+            "authorization_server_metadata": f"{base}/.well-known/oauth-authorization-server",
+            "claude_code": f"claude mcp add --transport http memory {mcp_url} then /mcp",
+        },
         "note": (
             "Use the trailing slash on /api/mcp/. Clients that do not replay POST across "
             "HTTP 307 should call this URL directly."
@@ -713,10 +719,11 @@ Both modes talk to this hosted service. Do **not** document or configure self-ho
 
 ### Path B — Remote HTTP MCP
 
-1. Use the same Bearer API token as Path A.
-2. MCP endpoint: `{mcp_url}` (trailing slash required).
-3. Header: `Authorization: Bearer <token>`
-4. JSON-RPC methods: `initialize`, `tools/list`, `tools/call` with tool names below.
+1. Prefer browser sign-in in clients that support OAuth: `claude mcp add --transport http memory {mcp_url}` then `/mcp` (or `claude mcp login memory`). No token to paste.
+2. Otherwise use the same Bearer API token as Path A.
+3. MCP endpoint: `{mcp_url}` (trailing slash required).
+4. Header when using a token: `Authorization: Bearer <token>`
+5. JSON-RPC methods: `initialize`, `tools/list`, `tools/call` with tool names below.
 
 Example MCP client config:
 

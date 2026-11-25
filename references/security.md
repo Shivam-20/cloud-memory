@@ -199,6 +199,30 @@ When exposing the web UI (`memory ui --host 0.0.0.0`) or via a reverse proxy:
 - **Config read auditing:** reading `/api/config/raw` writes an audit event
   (`config.raw_read`) so secret-bearing form prefills are traceable.
 
+## Built-in OAuth for remote MCP
+
+When the web UI is hosted with `MEMORY_ADMIN_PASSWORD`, MCP-over-HTTP clients
+can sign in with a browser instead of a copied API token:
+
+- Discovery: `GET /.well-known/oauth-protected-resource` and
+  `GET /.well-known/oauth-authorization-server`. An unauthenticated MCP request
+  gets `401` with a `WWW-Authenticate` header pointing at the metadata.
+- Authorization code + PKCE `S256` only; DCR registers public clients
+  (`POST /oauth/register`). Loopback HTTP redirects are allowed; HTTPS
+  redirects must be same-origin or listed in
+  `MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS`.
+- Credentials reuse the existing admin/user accounts. Roles cap the scopes:
+  `viewer` → read, `editor` → read/write/delete, `admin` → all memory scopes.
+  OAuth tokens never grant admin config/token routes, and non-admin tokens see
+  only memories owned by `oauth:<username>`.
+- Codes expire in 60 s and are single-use. Tokens are opaque (`moa_…`), stored
+  only as SHA-256 hashes in `~/.config/memory/oauth.db` (0700/0600), bound to
+  the MCP resource URL, and refresh tokens rotate on use. `POST /oauth/revoke`
+  revokes them.
+
+Set `MEMORY_PUBLIC_BASE_URL` to the HTTPS origin so issuer/resource values are
+stable. Token endpoints must be HTTPS except on loopback.
+
 ## Threat model summary
 
 - **Credential theft from disk:** mitigated by 0600 perms; raise by using an

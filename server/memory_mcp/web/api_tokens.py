@@ -244,6 +244,7 @@ class AuthIdentity:
     scopes: List[str]
     token_id: Optional[str] = None
     memory_access: str = DEFAULT_MEMORY_ACCESS
+    owner_key: Optional[str] = None
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
@@ -266,6 +267,8 @@ class AuthIdentity:
         """
         if self.kind == "admin":
             return None
+        if self.owner_key is not None:
+            return self.owner_key
         if self.memory_access == "own":
             return self.token_id
         return None

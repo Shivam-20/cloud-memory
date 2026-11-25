@@ -6,6 +6,11 @@ call the HTTP API without the admin password or browser session.
 Admin login (cookie) is still used for Configure, connection tests, and token
 management. Tokens only access **memory** endpoints, according to their scopes.
 
+For MCP clients that support OAuth, no token is needed: sign in with a browser
+and the client gets a scoped OAuth token automatically. See
+`references/mcp-registration.md`. Bearer API tokens remain the option for
+scripts and clients without OAuth support.
+
 ## Create a token
 
 1. Sign in to the web UI as admin.
