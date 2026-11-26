@@ -221,6 +221,68 @@ def create_server() -> MCPServer:
         """Aggregate counts by type / scope / project."""
         return _json(_store_obj().stats())
 
+    # ── Tool Change Capability & Notifications ───────────────────────
+    # Advertise tools.listChanged per MCP specification and provide
+    # notification broadcasting for dynamic tool additions / removals.
+    try:
+        from mcp.server.lowlevel.server import NotificationOptions
+
+        lowlevel = getattr(mcp, "_lowlevel_server", None)
+        if lowlevel is not None:
+            orig_init = lowlevel.create_initialization_options
+
+            def _custom_init_options(
+                notification_options: Optional[NotificationOptions] = None,
+                experimental_capabilities: Optional[Dict[str, Any]] = None,
+                extensions: Optional[Dict[str, Any]] = None,
+            ) -> Any:
+                if notification_options is None:
+                    notification_options = NotificationOptions(tools_changed=True)
+                else:
+                    notification_options.tools_changed = True
+                return orig_init(
+                    notification_options, experimental_capabilities, extensions
+                )
+
+            lowlevel.create_initialization_options = _custom_init_options
+    except Exception:
+        log.debug("create_server: could not set tools_changed notification capability", exc_info=True)
+
+    async def notify_tool_list_changed() -> None:
+        """Broadcast notifications/tools/list_changed to all active subscribers and sessions."""
+        try:
+            from mcp.shared.subscriptions import ToolsListChanged
+            bus = getattr(mcp, "_subscriptions", None)
+            if bus is not None:
+                await bus.publish(ToolsListChanged())
+        except Exception:
+            log.debug("notify_tool_list_changed: bus publish failed", exc_info=True)
+
+    def _schedule_tool_list_changed_notification() -> None:
+        try:
+            import asyncio
+            loop = asyncio.get_running_loop()
+            loop.create_task(notify_tool_list_changed())
+        except RuntimeError:
+            pass
+
+    orig_add_tool = mcp.add_tool
+    orig_remove_tool = mcp.remove_tool
+
+    def _add_tool_with_notify(*args: Any, **kwargs: Any) -> Any:
+        res = orig_add_tool(*args, **kwargs)
+        _schedule_tool_list_changed_notification()
+        return res
+
+    def _remove_tool_with_notify(*args: Any, **kwargs: Any) -> Any:
+        res = orig_remove_tool(*args, **kwargs)
+        _schedule_tool_list_changed_notification()
+        return res
+
+    mcp.add_tool = _add_tool_with_notify  # type: ignore[method-assign]
+    mcp.remove_tool = _remove_tool_with_notify  # type: ignore[method-assign]
+    mcp.notify_tool_list_changed = notify_tool_list_changed  # type: ignore[attr-defined]
+
     return mcp
 
 
