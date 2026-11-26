@@ -143,8 +143,9 @@ claude mcp login memory     # or run `/mcp` inside Claude Code
 
 The client discovers the authorization server from the `401` response, registers
 itself (loopback callback), opens the sign-in page, and receives a scoped OAuth
-token automatically. Bearer API tokens still work for scripts and clients
-without OAuth support; see `references/api-tokens.md`.
+token automatically. On the sign-in page, you can authorize using either:
+- **Credentials**: Admin username and password
+- **API Token**: Paste an existing API token (`mem_...`) directly
 
 Override discovery metadata in a client config when needed:
 
@@ -156,6 +157,30 @@ Override discovery metadata in a client config when needed:
       "url": "https://llmcontext.duckdns.org/api/mcp/",
       "oauth": {
         "authServerMetadataUrl": "https://llmcontext.duckdns.org/.well-known/oauth-authorization-server"
+      }
+    }
+  }
+}
+```
+
+## Remote HTTP MCP (direct Token-only authentication)
+
+If you prefer to bypass browser OAuth completely and authenticate directly with a persistent token:
+
+```bash
+claude mcp add --transport http memory https://llmcontext.duckdns.org/api/mcp/ --header "Authorization: Bearer <API_TOKEN>"
+```
+
+Or configure in `~/.claude.json` / `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "type": "http",
+      "url": "https://llmcontext.duckdns.org/api/mcp/",
+      "headers": {
+        "Authorization": "Bearer <API_TOKEN>"
       }
     }
   }

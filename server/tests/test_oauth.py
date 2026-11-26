@@ -321,3 +321,70 @@ def test_refresh_token_replay_fails_after_rotation(client) -> None:
     )
     assert replay.status_code == 400
     assert replay.json()["error"] == "invalid_grant"
+
+
+def test_authorize_with_api_token(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    ts = TokenStore()
+    _rec, plaintext = ts.create(
+        name="test-mcp-token",
+        scopes=["memory:read", "memory:write"],
+        created_by=ADMIN_USER,
+    )
+
+    client_id = _register(client)
+    verifier = secrets.token_urlsafe(48)
+    params = _authorize_params(client_id, verifier)
+
+    response = client.post(
+        "/oauth/authorize",
+        data={**params, "auth_mode": "token", "token": plaintext},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302, response.text
+    parts = urllib.parse.urlsplit(response.headers["location"])
+    query = urllib.parse.parse_qs(parts.query)
+    code = query["code"][0]
+
+    result = _token(client, client_id, code, verifier)
+    assert result["token_type"] == "Bearer"
+    assert result["scope"] == "memory:read memory:write"
+    assert OAuthTokenStore().verify_access(result["access_token"], RESOURCE) is not None
+
+
+def test_authorize_with_invalid_api_token(client) -> None:
+    client_id = _register(client)
+    verifier = secrets.token_urlsafe(48)
+    params = _authorize_params(client_id, verifier)
+
+    denied = client.post(
+        "/oauth/authorize",
+        data={**params, "auth_mode": "token", "token": "mem_tok_bad_badsecret"},
+        follow_redirects=False,
+    )
+    assert denied.status_code == 401
+    assert "Invalid, expired, or revoked API token" in denied.text
+
+
+def test_authorize_with_token_lacking_scopes(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    ts = TokenStore()
+    _rec, plaintext = ts.create(
+        name="readonly-token",
+        scopes=["memory:read"],
+        created_by=ADMIN_USER,
+    )
+
+    client_id = _register(client, scope="memory:delete")
+    verifier = secrets.token_urlsafe(48)
+    params = _authorize_params(client_id, verifier, scope="memory:delete")
+
+    denied = client.post(
+        "/oauth/authorize",
+        data={**params, "auth_mode": "token", "token": plaintext},
+        follow_redirects=False,
+    )
+    assert denied.status_code == 403
+    assert "cannot grant the requested scopes" in denied.text
