@@ -1,5 +1,5 @@
-/* memory PWA — cache the shell; network-first for API with list fallback. */
-const SHELL = "memory-shell-v2";
+/* memory PWA — keep the shell fresh online, cached offline; API is network-first. */
+const SHELL = "memory-shell-v3";
 const DATA = "memory-data-v1";
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/static/logo.svg"];
 
@@ -50,14 +50,15 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/api/")) return;
 
+  // App shell and assets: network-first so a deploy lands on the next load,
+  // with the cached copy as the offline fallback.
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const net = fetch(req).then((res) => {
+    fetch(req)
+      .then((res) => {
         const copy = res.clone();
         caches.open(SHELL).then((c) => c.put(req, copy));
         return res;
-      });
-      return cached || net;
-    })
+      })
+      .catch(() => caches.match(req).then((cached) => cached || Response.error()))
   );
 });

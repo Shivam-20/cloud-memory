@@ -752,7 +752,7 @@ function activateTab(name) {
   });
   const sidebar = $(".sidebar");
   if (sidebar) sidebar.classList.toggle("hidden", name !== "dashboard");
-  document.title = `memory — ${name.charAt(0).toUpperCase() + name.slice(1)}`;
+  document.title = `Memex — ${name.charAt(0).toUpperCase() + name.slice(1)}`;
   syncChromeMetrics();
   if (name === "dashboard") loadDashboard();
   if (name === "configure") loadConfigTab();
@@ -4474,6 +4474,13 @@ async function boot() {
 }
 
 if ("serviceWorker" in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // A new worker took over (a deploy shipped): reload once so the tab
+    // leaves any cache-first shell behind. Skip the first-ever install.
+    if (!hadController) return;
+    location.reload();
+  });
   navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
 }
 
