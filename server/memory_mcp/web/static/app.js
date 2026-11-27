@@ -2485,24 +2485,6 @@ async function loadConfigTab() {
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────
-function applyBackendReadouts(status) {
-  if (!status) return;
-  const set = (sel, ok, message) => {
-    const dot = $(sel);
-    if (!dot) return;
-    dot.classList.remove("rr-readout-dot--ok", "rr-readout-dot--fail", "rr-readout-dot--warn");
-    dot.classList.add(ok ? "rr-readout-dot--ok" : "rr-readout-dot--fail");
-    dot.title = message || (ok ? "healthy" : "unreachable");
-  };
-  set("#rr-dot-mongo", Boolean(status.mongo && status.mongo.ok), status.mongo && status.mongo.message);
-  set("#rr-dot-r2", Boolean(status.r2 && status.r2.ok), status.r2 && status.r2.message);
-}
-
-async function refreshBackendReadouts() {
-  const res = await api("/api/status");
-  if (res.ok && res.data && res.data.status) applyBackendReadouts(res.data.status);
-}
-
 function startReadoutClock() {
   const el = $("#rr-clock");
   if (!el) return;
@@ -2538,10 +2520,6 @@ async function loadDashboard() {
     // Token session: /api/config is admin-only; show the (owner-scoped) count.
     renderDashConfigChips(null);
     renderDashHeroSub(null, statsData);
-  }
-
-  if (statusRes.ok && statusRes.data && statusRes.data.status) {
-    applyBackendReadouts(statusRes.data.status);
   }
 
   const health = $("#dash-health");
@@ -3098,7 +3076,7 @@ async function selectMemory(id) {
   if (currentTab === "memories" && !isRouting) {
     setRoute("memories", id, parseHash().params, { replace: false });
   }
-  ["mem-delete", "mem-edit", "mem-download"].forEach((sid) => {
+  ["mem-delete", "mem-edit", "mem-download", "mem-view-md"].forEach((sid) => {
     const el = $(`#${sid}`);
     if (el) el.disabled = false;
   });
@@ -3453,7 +3431,7 @@ function startInlineEdit() {
   wrap.classList.remove("hidden");
   if (detail) detail.classList.add("hidden");
   if (meta) meta.classList.add("hidden");
-  ["mem-copy-id", "mem-copy-content", "mem-raw-toggle", "mem-download", "mem-delete"].forEach((id) => {
+  ["mem-copy-id", "mem-copy-content", "mem-raw-toggle", "mem-view-md", "mem-download", "mem-delete"].forEach((id) => {
     const el = $(`#${id}`);
     if (el) el.disabled = true;
   });
@@ -3501,7 +3479,7 @@ function refreshDetailActions() {
     const el = $(`#${id}`);
     if (el) el.disabled = !has;
   });
-  ["mem-raw-toggle", "mem-download"].forEach((id) => {
+  ["mem-raw-toggle", "mem-view-md", "mem-download"].forEach((id) => {
     const el = $(`#${id}`);
     if (el) el.disabled = !(has && selectedMemoryDoc.content);
   });
@@ -3547,14 +3525,33 @@ async function onDownloadMemory() {
     showToast(error || "Download failed", "err");
     return;
   }
-  const md = data.markdown || "";
+  downloadMarkdown(selectedMemoryId, data.markdown || "");
+  showToast("Download started", "ok");
+}
+
+function downloadMarkdown(id, md) {
   const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${selectedMemoryId}.md`;
+  a.download = `${id}.md`;
   a.click();
   URL.revokeObjectURL(a.href);
-  showToast("Download started", "ok");
+}
+
+async function openMemoryMarkdown() {
+  if (!selectedMemoryId) return;
+  const modal = $("#mem-md-modal");
+  const body = $("#mem-md-body");
+  const title = $("#mem-md-title");
+  if (!modal || !body) return;
+  if (title) title.textContent = `${selectedMemoryId}.md`;
+  body.textContent = "Loading…";
+  modal.classList.remove("hidden");
+  const { ok, data, error } = await api(
+    `/api/memories/${encodeURIComponent(selectedMemoryId)}/download`
+  );
+  body.textContent = ok ? (data.markdown || "") : (error || "Could not load the markdown file.");
+  body.focus();
 }
 
 async function onBulkDelete() {
@@ -4035,14 +4032,6 @@ async function init() {
   window.addEventListener("hashchange", () => routeFromHash());
   $("#theme-toggle").addEventListener("click", toggleTheme);
   startReadoutClock();
-  const rrCommand = $("#rr-command");
-  if (rrCommand) {
-    rrCommand.addEventListener("click", () => {
-      activateTab("memories");
-      const q = $("#mem-query");
-      if (q) q.focus();
-    });
-  }
 
   // Auth.
   $("#login-form").addEventListener("submit", onLoginSubmit);
@@ -4068,7 +4057,6 @@ async function init() {
   const authed = await checkAuth();
   if (!authed) return;
   await boot();
-  refreshBackendReadouts();
 }
 
 async function boot() {
@@ -4172,6 +4160,25 @@ async function boot() {
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);
   if ($("#mem-download")) $("#mem-download").addEventListener("click", onDownloadMemory);
+  if ($("#mem-view-md")) $("#mem-view-md").addEventListener("click", openMemoryMarkdown);
+  $$("[data-close-mem-md]").forEach((el) =>
+    el.addEventListener("click", () => $("#mem-md-modal")?.classList.add("hidden"))
+  );
+  if ($("#mem-md-copy")) {
+    $("#mem-md-copy").addEventListener("click", async () => {
+      const text = $("#mem-md-body")?.textContent || "";
+      if (!text) return;
+      const ok = await copyText(text);
+      showToast(ok ? "Markdown copied" : "Copy failed", ok ? "ok" : "err");
+    });
+  }
+  if ($("#mem-md-download")) {
+    $("#mem-md-download").addEventListener("click", () => {
+      const text = $("#mem-md-body")?.textContent || "";
+      if (!selectedMemoryId || !text) return;
+      downloadMarkdown(selectedMemoryId, text);
+    });
+  }
   if ($("#mem-raw-toggle")) $("#mem-raw-toggle").addEventListener("click", toggleMemRaw);
   if ($("#mem-meta-toggle")) {
     $("#mem-meta-toggle").addEventListener("click", () => {
@@ -4430,6 +4437,7 @@ async function boot() {
       closeStoreModal();
       closeTokenSecret();
       closeMemoryPreview();
+      $("#mem-md-modal")?.classList.add("hidden");
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();

@@ -1,7 +1,7 @@
 {
-  "name": "memory",
-  "short_name": "memory",
-  "description": "MongoDB Atlas + Cloudflare R2 memory store",
+  "name": "Memex",
+  "short_name": "Memex",
+  "description": "A searchable memory store for you and your agents",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

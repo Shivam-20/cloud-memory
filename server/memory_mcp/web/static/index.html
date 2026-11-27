@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>memory — Web UI</title>
+  <title>Memex — Web UI</title>
   <link rel="stylesheet" href="/static/styles.css?v=20261006" />
   <link rel="stylesheet" href="/static/redesign.css?v=20261006" />
   <link rel="stylesheet" href="/static/reading-room.css?v=20261006" />
@@ -19,9 +19,9 @@
   <div id="toast-root" class="toast-root" aria-live="polite" aria-relevant="additions"></div>
 
   <header class="app-header">
-    <a class="brand" href="/" aria-label="memory home">
+    <a class="brand" href="/" aria-label="Memex home">
       <span class="brand-mark" aria-hidden="true">
-        <svg class="brand-logo" viewBox="0 0 64 64" width="36" height="36" xmlns="http://www.w3.org/2000/svg" focusable="false">
+        <svg class="brand-logo" viewBox="0 0 64 64" width="32" height="32" xmlns="http://www.w3.org/2000/svg" focusable="false">
           <g stroke="var(--rr-ink)" stroke-width="2.4" stroke-linecap="round" fill="none">
             <path d="M20 28 L32 18 L44 28"/>
             <path d="M20 28 L32 38 L44 28"/>
@@ -35,42 +35,28 @@
         </svg>
       </span>
       <div class="brand-text">
-        <h1 class="brand-title">memory</h1>
-        <p class="brand-sub">MongoDB Atlas · Cloudflare R2</p>
+        <h1 class="brand-title">Memex</h1>
       </div>
     </a>
 
-    <button type="button" class="rr-command" id="rr-command">
-      <span class="rr-command-prompt" aria-hidden="true">memory ▸</span>
-      <span class="rr-command-hint">Search memories, tags, decisions</span>
-      <kbd class="rr-command-kbd" aria-hidden="true">⌘K</kbd>
-    </button>
-
     <div class="header-actions">
-      <div class="rr-readouts">
-        <span class="rr-readout">
-          <span class="rr-readout-dot" id="rr-dot-mongo" aria-hidden="true"></span>
-          <span class="rr-readout-label">mongo</span>
+      <div class="hdr-rail">
+        <span id="global-status" class="hchip hchip--idle" title="Backend readiness">
+          <span class="hchip-dot" aria-hidden="true"></span>
+          <span class="hchip-label">checking…</span>
         </span>
-        <span class="rr-readout">
-          <span class="rr-readout-dot" id="rr-dot-r2" aria-hidden="true"></span>
-          <span class="rr-readout-label">r2</span>
+        <span id="auth-user" class="hchip hchip--user hidden" title="Signed in as">
+          <span class="hchip-ico" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 1.5c-2.5 0-4.5 1.4-4.5 3.1V14h9v-1.4c0-1.7-2-3.1-4.5-3.1z"/></svg>
+          </span>
+          <span class="hchip-label"></span>
         </span>
-        <span class="rr-readout rr-readout--clock" aria-hidden="true">
-          <span class="rr-readout-val" id="rr-clock">--:--:--</span><span class="rr-readout-label">utc</span>
+        <span class="hdr-clock" title="Server time, UTC">
+          <span id="rr-clock">--:--:--</span><span class="hdr-clock-zone">UTC</span>
         </span>
       </div>
-      <span id="global-status" class="hchip hchip--idle" title="Backend readiness">
-        <span class="hchip-dot" aria-hidden="true"></span>
-        <span class="hchip-label">checking…</span>
-      </span>
-      <span id="auth-user" class="hchip hchip--user hidden" title="Signed in as">
-        <span class="hchip-ico" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 1.5c-2.5 0-4.5 1.4-4.5 3.1V14h9v-1.4c0-1.7-2-3.1-4.5-3.1z"/></svg>
-        </span>
-        <span class="hchip-label"></span>
-      </span>
-      <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle theme">
+      <div class="hdr-tools">
+        <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle theme">
         <span class="theme-icon theme-icon--moon" aria-hidden="true">
           <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M17.3 13.2A7.5 7.5 0 0 1 6.8 2.7a7.5 7.5 0 1 0 10.5 10.5z"/></svg>
         </span>
@@ -80,7 +66,8 @@
       </button>
       <button id="logout-btn" class="icon-button hidden" type="button" title="Sign out" aria-label="Sign out">
         <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 3.5a.75.75 0 0 0-1.5 0v13a.75.75 0 0 0 1.5 0v-5h5.2l-1.6 1.6a.75.75 0 1 0 1.06 1.06l2.9-2.9a.75.75 0 0 0 0-1.06l-2.9-2.9A.75.75 0 1 0 11.6 8.4L13.2 10H8V3.5zM4 4.75A1.75 1.75 0 0 1 5.75 3h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h1.5a.75.75 0 0 1 0 1.5h-1.5A1.75 1.75 0 0 1 4 15.25V4.75z"/></svg>
-      </button>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -286,14 +273,20 @@
   <div class="panel" id="tab-memories">
     <div class="memv">
       <header class="memv-top">
-        <div class="memv-search-wrap mem-search-row">
+        <div class="memv-search" role="search">
           <svg class="memv-search-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
-          <input type="search" id="mem-query" class="memv-search-input input mem-search" placeholder="Search memories…  ( / )" autocomplete="off" />
+          <input type="search" id="mem-query" class="memv-search-input" placeholder="Search memories…" autocomplete="off" aria-label="Search memories" />
+          <kbd class="memv-search-kbd" aria-hidden="true">/</kbd>
         </div>
-        <button type="button" class="btn btn--ghost mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
-        <button type="button" class="btn btn--ghost" id="mem-tags-btn">Tags</button>
-        <button type="button" class="btn btn--ghost" id="mem-dupes-btn" title="Find near-duplicate memories (needs embeddings)">Dupes</button>
-        <button type="button" class="btn btn--accent" id="mem-store-btn">Store</button>
+        <div class="memv-actions" role="group" aria-label="Memory actions">
+          <button type="button" class="btn btn--ghost memv-act mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
+          <button type="button" class="btn btn--ghost memv-act" id="mem-tags-btn">Tags</button>
+          <button type="button" class="btn btn--ghost memv-act" id="mem-dupes-btn" title="Find near-duplicate memories (needs embeddings)">Dupes</button>
+          <button type="button" class="btn btn--accent memv-act memv-act--primary" id="mem-store-btn">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+            Store
+          </button>
+        </div>
       </header>
 
       <div class="memv-filters mem-filters hidden" id="mem-filters">
@@ -375,6 +368,7 @@
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-history" disabled>History</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-graph-btn">Graph</button>
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-view-md" disabled>View .md</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-archive" disabled>Archive</button>
@@ -467,25 +461,29 @@
               <input type="number" min="1" max="3650" value="30" class="tokv-input input" id="tok-expiry-days" />
             </label>
 
-            <label class="tokv-field">
-              <span class="tokv-label">IP allowlist <span class="muted">(optional)</span></span>
-              <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One IP or CIDR per line — empty = any IP"></textarea>
-              <span class="tokv-help muted small">Leave blank to allow any IP.</span>
-            </label>
-
-            <label class="tokv-field">
-              <span class="tokv-label">Limit to projects <span class="muted">(optional)</span></span>
-              <input type="text" class="tokv-input input" id="tok-projects" placeholder="comma-separated — empty = any project" />
-            </label>
-            <label class="tokv-field">
-              <span class="tokv-label">Limit to tags <span class="muted">(optional)</span></span>
-              <input type="text" class="tokv-input input" id="tok-tags" placeholder="comma-separated — empty = any tag" />
-            </label>
-            <label class="tokv-field">
-              <span class="tokv-label">Limit to memory scopes <span class="muted">(optional)</span></span>
-              <input type="text" class="tokv-input input" id="tok-mem-scopes" placeholder="global, project, agent, user — empty = any" />
-              <span class="tokv-help muted small">These stack with memory access. Empty means no extra limit.</span>
-            </label>
+            <details class="tokv-optional">
+              <summary class="tokv-optional-summary">Limits &amp; allowlists <span class="tokv-optional-tag">optional</span></summary>
+              <div class="tokv-optional-body">
+                <label class="tokv-field">
+                  <span class="tokv-label">IP allowlist</span>
+                  <textarea class="tokv-input tokv-textarea input" id="tok-ips" rows="2" placeholder="One IP or CIDR per line — empty = any IP"></textarea>
+                  <span class="tokv-help muted small">Leave blank to allow any IP.</span>
+                </label>
+                <label class="tokv-field">
+                  <span class="tokv-label">Limit to projects</span>
+                  <input type="text" class="tokv-input input" id="tok-projects" placeholder="comma-separated — empty = any project" />
+                </label>
+                <label class="tokv-field">
+                  <span class="tokv-label">Limit to tags</span>
+                  <input type="text" class="tokv-input input" id="tok-tags" placeholder="comma-separated — empty = any tag" />
+                </label>
+                <label class="tokv-field">
+                  <span class="tokv-label">Limit to memory scopes</span>
+                  <input type="text" class="tokv-input input" id="tok-mem-scopes" placeholder="global, project, agent, user — empty = any" />
+                  <span class="tokv-help muted small">These stack with memory access. Empty means no extra limit.</span>
+                </label>
+              </div>
+            </details>
 
             <div class="tokv-summary" id="tok-summary" aria-live="polite">
               <span class="tokv-summary-label">This token</span>
@@ -529,6 +527,7 @@
         <p class="muted small">Tokens access memory APIs only — not Configure, Audit, or admin routes.</p>
       </section>
 
+      <div class="tokv-panels">
       <section class="tokv-usage" id="webhooks-panel">
         <div class="tokv-usage-head">
           <h3 class="tokv-card-title">Webhooks</h3>
@@ -564,6 +563,7 @@
         </div>
         <p id="users-status" class="mem-status muted" aria-live="polite"></p>
       </section>
+      </div>
     </div>
   </div>
 
@@ -1056,6 +1056,24 @@
     </div>
   </div>
 
+  <!-- Markdown file viewer -->
+  <div class="modal hidden" id="mem-md-modal" role="dialog" aria-modal="true" aria-labelledby="mem-md-title">
+    <div class="modal-backdrop" data-close-mem-md></div>
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <h2 id="mem-md-title" class="md-file-title">memory.md</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-mem-md>✕</button>
+      </div>
+      <p class="muted small">The markdown file as stored in the object store.</p>
+      <pre id="mem-md-body" class="md-file" tabindex="0">Select a memory to view its file.</pre>
+      <div class="actions md-file-actions">
+        <button type="button" class="btn btn--ghost" id="mem-md-copy">Copy markdown</button>
+        <button type="button" class="btn btn--ghost" id="mem-md-download">Download .md</button>
+        <button type="button" class="btn btn--ghost" data-close-mem-md>Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Customize menu settings -->
   <div class="modal hidden" id="menu-settings-modal" role="dialog" aria-modal="true" aria-labelledby="menu-settings-title">
     <div class="modal-backdrop" data-close-menu-settings></div>
@@ -1081,7 +1099,7 @@
           <img src="/static/logo.svg" width="44" height="44" alt="" class="brand-logo brand-logo--login" />
         </span>
         <div class="brand-text">
-          <h1 class="brand-title">memory</h1>
+          <h1 class="brand-title">Memex</h1>
           <p id="login-title">Admin sign in</p>
           <p class="login-hint muted small">Production requires your MEMORY_ADMIN_PASSWORD.</p>
         </div>
