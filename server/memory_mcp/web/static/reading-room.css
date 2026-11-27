@@ -736,15 +736,18 @@ textarea.input:focus,
    bar and two sections no longer fit. */
 .tabs.stamps .tab--more { display: none; }
 
-@media (max-width: 900px) {
-  .rr-command { flex-basis: 200px; }
+@media (max-width: 1100px) {
   .rr-readout--clock { display: none; }
 }
 
-@media (max-width: 720px) {
-  .app-header { flex-wrap: wrap; padding: 10px 14px; gap: 10px; }
+@media (max-width: 900px) {
+  .app-header { flex-wrap: wrap; gap: 10px; }
   .rr-command { order: 3; flex-basis: 100%; max-width: none; }
   .rr-readouts { gap: 10px; font-size: 10px; }
+}
+
+@media (max-width: 720px) {
+  .app-header { padding: 10px 14px; }
   .header-actions { gap: 8px; }
 }
 
