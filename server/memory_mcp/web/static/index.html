@@ -702,66 +702,67 @@
   <div class="panel" id="tab-help">
     <div class="helpv">
       <header class="helpv-head">
-        <div>
+        <div class="helpv-head-main">
+          <p class="helpv-eyebrow">Field manual</p>
           <h2 class="helpv-title">Help &amp; documentation</h2>
           <p class="helpv-sub muted small">Configure backends, browse memories, connect LLM clients via API or MCP.</p>
         </div>
+        <p id="help-docs-hint" class="helpv-hint muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
       </header>
-      <p id="help-docs-hint" class="muted small hidden">Docs &amp; OpenAPI require sign-in when auth is enabled.</p>
 
-      <div class="helpv-quick">
-        <button type="button" class="helpv-quick-card" data-go="configure">
-          <span class="helpv-quick-ico" aria-hidden="true">⚙</span>
-          <span class="helpv-quick-label">Configure</span>
-          <span class="helpv-quick-desc muted small">MongoDB + R2 setup</span>
+      <nav class="helpv-index" aria-label="Documentation shortcuts">
+        <button type="button" class="helpv-index-item" data-go="configure">
+          <span class="helpv-index-kind">Setup</span>
+          <span class="helpv-index-label">Configure</span>
+          <span class="helpv-index-desc">MongoDB + R2</span>
         </button>
-        <a class="helpv-quick-card" href="/api/guide" target="_blank" rel="noopener">
-          <span class="helpv-quick-ico" aria-hidden="true">{}</span>
-          <span class="helpv-quick-label">API guide</span>
-          <span class="helpv-quick-desc muted small">MCP + HTTP JSON</span>
+        <a class="helpv-index-item" href="/api/guide" target="_blank" rel="noopener">
+          <span class="helpv-index-kind">Reference</span>
+          <span class="helpv-index-label">API guide</span>
+          <span class="helpv-index-desc">MCP + HTTP JSON</span>
         </a>
-        <a class="helpv-quick-card" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">
-          <span class="helpv-quick-ico" aria-hidden="true">✦</span>
-          <span class="helpv-quick-label">Skill prompt</span>
-          <span class="helpv-quick-desc muted small">LLM install doc</span>
+        <a class="helpv-index-item" href="/api/skill-prompt?format=text" target="_blank" rel="noopener">
+          <span class="helpv-index-kind">Install</span>
+          <span class="helpv-index-label">Skill prompt</span>
+          <span class="helpv-index-desc">LLM installer</span>
         </a>
-        <a class="helpv-quick-card" href="/docs" target="_blank" rel="noopener">
-          <span class="helpv-quick-ico" aria-hidden="true">⌘</span>
-          <span class="helpv-quick-label">OpenAPI</span>
-          <span class="helpv-quick-desc muted small">Swagger UI</span>
+        <a class="helpv-index-item" href="/docs" target="_blank" rel="noopener">
+          <span class="helpv-index-kind">Reference</span>
+          <span class="helpv-index-label">OpenAPI</span>
+          <span class="helpv-index-desc">Swagger UI</span>
         </a>
-      </div>
+      </nav>
 
       <div class="helpv-grid helpv-grid--2">
         <section class="helpv-card" aria-labelledby="helpv-mcp-title">
-          <h3 class="helpv-card-title" id="helpv-mcp-title">MCP setup (local agents)</h3>
+          <h3 class="helpv-card-title" id="helpv-mcp-title">MCP setup — local agents</h3>
           <ol class="helpv-steps">
-            <li><code>pip install -e server</code> from the memory repo</li>
-            <li><code>memory setup</code> — MongoDB Atlas + Cloudflare R2</li>
-            <li><code>memory mcp install</code> — register in Cursor, Claude, Codex, …</li>
-            <li>Verify: call <code>memory_stats()</code> from your agent</li>
+            <li><span class="helpv-step-body"><code>pip install -e server</code> from the memory repo</span></li>
+            <li><span class="helpv-step-body"><code>memory setup</code> — MongoDB Atlas + Cloudflare R2</span></li>
+            <li><span class="helpv-step-body"><code>memory mcp install</code> — register in Cursor, Claude, Codex, …</span></li>
+            <li><span class="helpv-step-body">Verify: call <code>memory_stats()</code> from your agent</span></li>
           </ol>
         </section>
 
         <section class="helpv-card" aria-labelledby="helpv-start-title">
-          <h3 class="helpv-card-title" id="helpv-start-title">HTTP API (hosted)</h3>
+          <h3 class="helpv-card-title" id="helpv-start-title">HTTP API — hosted</h3>
           <ol class="helpv-steps">
-            <li>No local databases needed — the hosted server owns MongoDB + R2.</li>
-            <li><strong>Tokens</strong> → create Bearer token (<code>memory:read</code>, <code>memory:write</code>).</li>
-            <li>Set <code>MEMORY_API_BASE</code> + <code>MEMORY_API_TOKEN</code> (or run <code>memory setup</code> → hosted).</li>
-            <li>Remote MCP URL: <code>/api/mcp/</code>; install the skill via the <strong>Skill</strong> tab or <a href="/api/skill-prompt?format=text" target="_blank" rel="noopener">/api/skill-prompt</a>.</li>
+            <li><span class="helpv-step-body">No local databases needed — the hosted server owns MongoDB + R2.</span></li>
+            <li><span class="helpv-step-body"><strong>Tokens</strong> → create Bearer token (<code>memory:read</code>, <code>memory:write</code>).</span></li>
+            <li><span class="helpv-step-body">Set <code>MEMORY_API_BASE</code> + <code>MEMORY_API_TOKEN</code> (or run <code>memory setup</code> → hosted).</span></li>
+            <li><span class="helpv-step-body">Remote MCP URL: <code>/api/mcp/</code>; install the skill via the <strong>Skill</strong> tab or <a href="/api/skill-prompt?format=text" target="_blank" rel="noopener">/api/skill-prompt</a>.</span></li>
           </ol>
         </section>
-
-        <section class="helpv-card" aria-labelledby="helpv-kbd-title">
-          <h3 class="helpv-card-title" id="helpv-kbd-title">Keyboard shortcuts</h3>
-          <dl class="helpv-kbd">
-            <div class="helpv-kbd-row"><dt><kbd>/</kbd></dt><dd>Focus search (Memories)</dd></div>
-            <div class="helpv-kbd-row"><dt><kbd>N</kbd></dt><dd>Store new memory</dd></div>
-            <div class="helpv-kbd-row"><dt><kbd>Esc</kbd></dt><dd>Close dialogs</dd></div>
-          </dl>
-        </section>
       </div>
+
+      <section class="helpv-card helpv-card--keys" aria-labelledby="helpv-kbd-title">
+        <h3 class="helpv-card-title" id="helpv-kbd-title">Keyboard shortcuts</h3>
+        <dl class="helpv-kbd">
+          <div class="helpv-kbd-row"><dt><kbd>/</kbd></dt><dd>Focus search <span class="helpv-kbd-where">Memories</span></dd></div>
+          <div class="helpv-kbd-row"><dt><kbd>N</kbd></dt><dd>Store a new memory</dd></div>
+          <div class="helpv-kbd-row"><dt><kbd>Esc</kbd></dt><dd>Close dialogs</dd></div>
+        </dl>
+      </section>
 
       <section class="helpv-card" aria-labelledby="helpv-types-title">
         <h3 class="helpv-card-title" id="helpv-types-title">Memory types</h3>
@@ -770,7 +771,7 @@
           <div class="helpv-type"><span class="helpv-type-name">fact</span><span class="helpv-type-desc muted small">Verified data points</span></div>
           <div class="helpv-type"><span class="helpv-type-name">decision</span><span class="helpv-type-desc muted small">Choices + rationale</span></div>
           <div class="helpv-type"><span class="helpv-type-name">task</span><span class="helpv-type-desc muted small">Action items, todos</span></div>
-          <div class="helpv-type"><span class="helpv-type-name">preference</span><span class="helpv-type-desc muted small">Durable user/project prefs</span></div>
+          <div class="helpv-type"><span class="helpv-type-name">preference</span><span class="helpv-type-desc muted small">Durable user / project prefs</span></div>
           <div class="helpv-type"><span class="helpv-type-name">reference</span><span class="helpv-type-desc muted small">Links, citations</span></div>
           <div class="helpv-type"><span class="helpv-type-name">code</span><span class="helpv-type-desc muted small">Snippets, patterns</span></div>
           <div class="helpv-type"><span class="helpv-type-name">conversation</span><span class="helpv-type-desc muted small">Chat excerpts</span></div>
@@ -782,21 +783,25 @@
           <h3 class="helpv-card-title" id="helpv-scope-title">Scopes</h3>
           <p class="helpv-prose muted small">Memories are tagged with a scope to control sharing across agents and projects.</p>
           <ul class="helpv-scope-list">
-            <li><code>global</code> — visible everywhere</li>
-            <li><code>project</code> — limited to a project namespace</li>
-            <li><code>agent</code> — tied to a specific agent</li>
-            <li><code>user</code> — personal, not shared</li>
+            <li><code>global</code><span>Visible everywhere</span></li>
+            <li><code>project</code><span>Limited to a project namespace</span></li>
+            <li><code>agent</code><span>Tied to a specific agent</span></li>
+            <li><code>user</code><span>Personal, not shared</span></li>
           </ul>
         </section>
 
         <section class="helpv-card" aria-labelledby="helpv-api-title">
           <h3 class="helpv-card-title" id="helpv-api-title">HTTP example</h3>
           <p class="helpv-prose muted small">Responses use <code>rows[]</code> for lists. Search before store; PATCH to update.</p>
-          <pre class="helpv-code mem-detail" id="help-token-example">curl -H "Authorization: Bearer mem_…" \
+          <div class="helpv-code-wrap">
+            <span class="helpv-code-cap">GET · memories</span>
+            <pre class="helpv-code" id="help-token-example">curl -H "Authorization: Bearer mem_…" \
   "http://HOST:8080/api/memories?q=search"</pre>
-          <p class="muted small">Configure and token admin always require the admin session — tokens only access memory APIs.</p>
+          </div>
         </section>
       </div>
+
+      <p class="helpv-foot muted small">Configure and token admin always require the admin session — tokens only reach the memory APIs.</p>
     </div>
   </div>
 </section>
