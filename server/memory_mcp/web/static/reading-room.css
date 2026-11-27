@@ -487,8 +487,8 @@
   border-radius: 2px;
 }
 
-/* Cards hug their content — a short card should not stretch into dead space. */
-.dash-bento { align-items: start; }
+/* Cards in a bento row share one height so the row reads as a set. */
+.dash-bento { align-items: stretch; }
 .dash-action-ico {
   display: inline-flex;
   align-items: center;
