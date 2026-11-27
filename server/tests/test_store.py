@@ -188,6 +188,105 @@ def test_conflict_restore_is_etag_guarded(store, monkeypatch):
     assert fake_r2.get_md(key_b) == snapshot
 
 
+def test_unconditional_update_uses_version_cas(store, monkeypatch):
+    """Updates without expected_version must still lose a racing write."""
+    s, fake_r2 = store
+    created = s.store(content="orig", title="uncond")
+    mid, key = created["id"], created["r2_key"]
+    s.update(mid, content="winner body", expected_version=1)
+
+    def racing_update(filt, update, return_document=None):
+        # A concurrent writer commits version 3 and its R2 body first.
+        etag, _ = fake_r2.put_md(key, "winner body 2\n")
+        s._coll.update_one({"_id": mid}, {"$set": {"version": 3, "r2_etag": etag}})
+        return None
+
+    monkeypatch.setattr(s._coll, "find_one_and_update", racing_update)
+    with pytest.raises(Conflict, match="version mismatch"):
+        s.update(mid, content="our losing body")
+    assert "winner body 2" in fake_r2.get_md(key)
+    assert "our losing body" not in fake_r2.get_md(key)
+
+
+def test_create_race_keeps_winner_r2_object(store, monkeypatch):
+    s, fake_r2 = store
+    from pymongo.errors import DuplicateKeyError
+
+    mid = "0123456789abcdef0123456789abcdef"
+    created = s.store(content="winner body", title="w", memory_id=mid)
+    key = created["r2_key"]
+
+    # Our create saw no doc (stale read) and loses the insert to the winner.
+    real_find_one = s._coll.find_one
+    state = {"stale": 0}
+
+    def stale_find_one(filt, *a, **k):
+        if filt == {"_id": mid} and state["stale"] == 0:
+            state["stale"] += 1
+            return None
+        return real_find_one(filt, *a, **k)
+
+    def losing_insert(doc):
+        raise DuplicateKeyError("duplicate key")
+
+    monkeypatch.setattr(s._coll, "find_one", stale_find_one)
+    monkeypatch.setattr(s._coll, "insert_one", losing_insert)
+
+    with pytest.raises(StoreError):
+        s.store(content="loser body", title="l", memory_id=mid)
+    assert key in fake_r2.objects
+
+
+def test_create_failure_retains_orphan_for_repair(store, monkeypatch):
+    s, fake_r2 = store
+    from pymongo.errors import DuplicateKeyError
+
+    mid = "fedcba9876543210fedcba9876543210"
+    monkeypatch.setattr(
+        s._coll, "insert_one", lambda doc: (_ for _ in ()).throw(DuplicateKeyError("dup"))
+    )
+    with pytest.raises(StoreError):
+        s.store(content="orphan body", title="o", memory_id=mid)
+    # No winner indexed, so the object is left for `memory repair`, not deleted.
+    assert f"memories/{mid}.md" in fake_r2.objects
+    with pytest.raises(NotFound):
+        s.get(mid)
+
+
+def test_repair_report_consistent(store):
+    s, _ = store
+    s.store(content="fine", title="ok")
+    report = s.repair_report()
+    assert report["consistent"] is True
+    assert report["docs"] == 1
+    assert report["missing_objects"] == []
+    assert report["etag_mismatch"] == []
+    assert report["orphan_objects"] == []
+
+
+def test_repair_report_detects_inconsistencies_without_mutating(store):
+    s, fake_r2 = store
+    missing = s.store(content="gone", title="missing")
+    tampered = s.store(content="tampered", title="tampered")
+    fake_r2.objects.pop(missing["r2_key"])
+    fake_r2.objects[tampered["r2_key"]] = b"--- changed ---\n"
+    fake_r2.objects["memories/orphan000000000000000000000000.md"] = b"---\norphan\n"
+
+    before_docs = s._coll.count_documents({})
+    report = s.repair_report()
+
+    assert report["consistent"] is False
+    assert [m["id"] for m in report["missing_objects"]] == [missing["id"]]
+    assert [m["id"] for m in report["etag_mismatch"]] == [tampered["id"]]
+    assert report["orphan_objects"] == [
+        {"r2_key": "memories/orphan000000000000000000000000.md"}
+    ]
+    # Read-only: no indexing, deletion, or R2 rewrite happened.
+    assert s._coll.count_documents({}) == before_docs
+    assert missing["r2_key"] not in fake_r2.objects
+    assert fake_r2.objects[tampered["r2_key"]] == b"--- changed ---\n"
+
+
 def test_get_nonexistent_raises(store):
     s, _ = store
     with pytest.raises(NotFound):

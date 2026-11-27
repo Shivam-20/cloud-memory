@@ -117,6 +117,9 @@ class FakeR2:
         data = self.objects[key]
         return {"etag": hashlib.md5(data).hexdigest(), "bytes": len(data), "content_type": "text/markdown"}
 
+    def list_md(self, prefix: str = "memories/") -> list:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
     def presign(self, key: str, expires_in=None) -> str:
         return f"https://r2.example/{key}?presigned"
 

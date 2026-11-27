@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from memory_mcp.web import app as app_mod  # noqa: E402
 from memory_mcp.web import auth as auth_mod  # noqa: E402
+from memory_mcp.web import oauth as oauth_mod  # noqa: E402
 from memory_mcp.web.oauth_store import (  # noqa: E402
     OAuthTokenStore,
     pkce_challenge,
@@ -38,9 +39,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "unit-" + secrets.token_hex(8))
     monkeypatch.delenv("MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS", raising=False)
     auth_mod.reset_login_limiter_for_tests()
+    oauth_mod.reset_register_limiter_for_tests()
     with TestClient(app_mod.app) as test_client:
         yield test_client
     auth_mod.reset_login_limiter_for_tests()
+    oauth_mod.reset_register_limiter_for_tests()
 
 
 def _register(client, scope="memory:read memory:write", redirect=REDIRECT):
@@ -388,3 +391,177 @@ def test_authorize_with_token_lacking_scopes(client) -> None:
     )
     assert denied.status_code == 403
     assert "cannot grant the requested scopes" in denied.text
+
+
+def _resolve_identity(access_token: str):
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/mcp/",
+        "query_string": b"",
+        "headers": [(b"authorization", f"Bearer {access_token}".encode())],
+        "server": ("memory.example", 443),
+        "scheme": "https",
+        "root_path": "",
+        "client": ("127.0.0.1", 12345),
+    }
+    return auth_mod.resolve_identity(Request(scope))
+
+
+def _oauth_access_token(client, plaintext: str, scope="memory:read memory:write") -> dict:
+    client_id = _register(client, scope=scope)
+    verifier = secrets.token_urlsafe(48)
+    params = _authorize_params(client_id, verifier, scope=scope)
+    response = client.post(
+        "/oauth/authorize",
+        data={**params, "auth_mode": "token", "token": plaintext},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302, response.text
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(response.headers["location"]).query)
+    return _token(client, client_id, query["code"][0], verifier)
+
+
+def test_oauth_preserves_source_token_restrictions(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    rec, plaintext = TokenStore().create(
+        name="restricted",
+        scopes=["memory:read", "memory:write"],
+        memory_access="own",
+        allowed_projects=["alpha"],
+        allowed_tags=["work"],
+        allowed_memory_scopes=["project"],
+        expires_in_days=1,
+        created_by=ADMIN_USER,
+    )
+    tokens = _oauth_access_token(client, plaintext)
+
+    stored = OAuthTokenStore().verify_access(tokens["access_token"], RESOURCE)
+    assert stored is not None
+    assert stored.source_token_id == rec.id
+    assert stored.memory_access == "own"
+    assert stored.allowed_projects == ["alpha"]
+
+    identity, err = _resolve_identity(tokens["access_token"])
+    assert err is None
+    assert identity is not None
+    assert identity.kind == "oauth"
+    assert identity.token_id == rec.id
+    assert identity.memory_owner() == rec.id
+    assert identity.memory_access == "own"
+    assert identity.allowed_projects == ["alpha"]
+    assert identity.allowed_tags == ["work"]
+    assert identity.allowed_memory_scopes == ["project"]
+
+    rotated = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": _client_id_for(tokens),
+            "refresh_token": tokens["refresh_token"],
+        },
+    )
+    assert rotated.status_code == 200, rotated.text
+    refreshed = OAuthTokenStore().verify_access(rotated.json()["access_token"], RESOURCE)
+    assert refreshed is not None
+    assert refreshed.source_token_id == rec.id
+    assert refreshed.allowed_projects == ["alpha"]
+
+
+def _client_id_for(tokens: dict) -> str:
+    token = OAuthTokenStore().verify_access(tokens["access_token"], RESOURCE)
+    assert token is not None
+    return token.client_id
+
+
+def test_revoked_source_token_invalidates_oauth_access(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    ts = TokenStore()
+    rec, plaintext = ts.create(
+        name="revocable",
+        scopes=["memory:read"],
+        memory_access="own",
+        created_by=ADMIN_USER,
+    )
+    tokens = _oauth_access_token(client, plaintext, scope="memory:read")
+    assert _resolve_identity(tokens["access_token"])[1] is None
+
+    ts.revoke(rec.id)
+    identity, err = _resolve_identity(tokens["access_token"])
+    assert identity is None
+    assert err == "unauthorized"
+
+    response = client.post(
+        "/api/mcp/",
+        headers={"Authorization": "Bearer " + tokens["access_token"]},
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    )
+    assert response.status_code == 401
+
+
+def test_expired_source_token_invalidates_oauth_access(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    ts = TokenStore()
+    rec, plaintext = ts.create(
+        name="expiring",
+        scopes=["memory:read"],
+        memory_access="own",
+        expires_in_days=1,
+        created_by=ADMIN_USER,
+    )
+    tokens = _oauth_access_token(client, plaintext, scope="memory:read")
+    ts.update(rec.id, expires_at=1)
+
+    identity, err = _resolve_identity(tokens["access_token"])
+    assert identity is None
+    assert err == "unauthorized"
+
+
+def test_oauth_store_migrates_legacy_schema(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "oauth.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """CREATE TABLE oauth_codes (
+              code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
+              subject TEXT NOT NULL, scopes TEXT NOT NULL, resource TEXT NOT NULL,
+              redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL,
+              expires_at INTEGER NOT NULL, used_at INTEGER
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE oauth_tokens (
+              token_hash TEXT PRIMARY KEY, family_id TEXT NOT NULL,
+              kind TEXT NOT NULL, subject TEXT NOT NULL, client_id TEXT NOT NULL,
+              scopes TEXT NOT NULL, resource TEXT NOT NULL,
+              expires_at INTEGER NOT NULL, revoked_at INTEGER,
+              created_at INTEGER NOT NULL, last_used_at INTEGER
+            )"""
+        )
+    store = OAuthTokenStore(path)
+    store.register_client("legacy", [REDIRECT], ["memory:read"])
+    with sqlite3.connect(path) as conn:
+        code_cols = {row[1] for row in conn.execute("PRAGMA table_info(oauth_codes)")}
+        token_cols = {row[1] for row in conn.execute("PRAGMA table_info(oauth_tokens)")}
+    assert {"source_token_id", "memory_access", "allowed_projects"} <= code_cols
+    assert {"source_token_id", "memory_access", "allowed_projects"} <= token_cols
+
+
+def test_oauth_registration_is_throttled_per_ip(client, monkeypatch) -> None:
+    monkeypatch.setattr(oauth_mod, "REGISTER_LIMIT", 2)
+    payload = {
+        "client_name": "throttle-client",
+        "redirect_uris": [REDIRECT],
+        "scope": "memory:read",
+    }
+    assert client.post("/oauth/register", json=payload).status_code == 201
+    assert client.post("/oauth/register", json=payload).status_code == 201
+    r = client.post("/oauth/register", json=payload)
+    assert r.status_code == 429
+    assert r.json()["error"] == "too_many_requests"

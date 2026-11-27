@@ -1,6 +1,6 @@
 """Telegram capture via telegram-gateway (never poll api.telegram.org).
 
-Gateway (https://dev4help.in/tg):
+Gateway (https://tg.dev4help.in):
   GET  /v1/inbound/updates   Authorization: Bearer tgw_…
   POST /v1/inbound/ack       {"ids":[...]}
   POST /v1/telegram/sendMessage
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-DEFAULT_GATEWAY = "https://dev4help.in/tg"
+DEFAULT_GATEWAY = "https://tg.dev4help.in"
 
 
 class TelegramError(RuntimeError):

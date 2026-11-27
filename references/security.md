@@ -213,12 +213,20 @@ can sign in with a browser instead of a copied API token:
   `MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS`.
 - Credentials reuse the existing admin/user accounts. Roles cap the scopes:
   `viewer` → read, `editor` → read/write/delete, `admin` → all memory scopes.
-  OAuth tokens never grant admin config/token routes, and non-admin tokens see
-  only memories owned by `oauth:<username>`.
+  OAuth tokens never grant admin config/token routes. Password sign-in uses
+  role-derived access: non-admin tokens see only memories owned by
+  `oauth:<username>`.
+- Signing in with an API token carries that token's `memory_access` value and
+  project/tag/memory-scope allowlists into the OAuth code and tokens. Every
+  remote request revalidates the source token: revocation, expiry, or an IP
+  allow-list mismatch invalidates the OAuth access token immediately. Refresh
+  rotation preserves the same source link and restrictions.
 - Codes expire in 60 s and are single-use. Tokens are opaque (`moa_…`), stored
   only as SHA-256 hashes in `~/.config/memory/oauth.db` (0700/0600), bound to
   the MCP resource URL, and refresh tokens rotate on use. `POST /oauth/revoke`
-  revokes them.
+  revokes them. OAuth tokens minted before restriction persistence was added
+  have no source-token link and keep their previous role-derived semantics
+  until they expire.
 
 Set `MEMORY_PUBLIC_BASE_URL` to the HTTPS origin so issuer/resource values are
 stable. Token endpoints must be HTTPS except on loopback.

@@ -616,9 +616,15 @@ def test_viewer_role_enforced(tmp_path, monkeypatch) -> None:
     client = TestClient(app_mod.app)
     login = client.post("/api/login", json={"username": "vic", "password": "vpw"})
     assert login.json()["ok"] is True
+    assert login.json()["username"] == "vic"
+    assert login.json()["role"] == "viewer"
+    me = client.get("/api/me").json()
+    assert me["username"] == "vic" and me["role"] == "viewer"
     assert client.get("/api/memories").status_code == 200  # read allowed
     assert client.post("/api/memories", json={"content": "x"}).status_code == 403  # write denied
     assert client.get("/api/config").status_code == 403  # admin-only
+    assert client.post("/api/logout").status_code == 200  # any session can sign out
+    assert client.get("/api/memories").status_code == 401
 
 
 

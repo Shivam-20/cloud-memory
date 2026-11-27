@@ -102,7 +102,7 @@ DEFAULTS: Dict[str, Any] = {
     "embedding_provider": "none",
     "embedding_model": "@cf/baai/bge-base-en-v1.5",
     "embedding_dims": 768,
-    "telegram_gateway_url": "https://dev4help.in/tg",
+    "telegram_gateway_url": "https://tg.dev4help.in",
     "memory_api_base": "https://llmcontext.duckdns.org",
     "rate_limit_per_min": 0,
 }

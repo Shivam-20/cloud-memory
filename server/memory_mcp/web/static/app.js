@@ -459,19 +459,26 @@ function toggleTheme() {
 // ── Auth ─────────────────────────────────────────────────────────────────
 // Fail-closed shell: assume auth is on and the user is signed out until
 // /api/me proves otherwise. A network error keeps the lock screen up.
-let AUTH = { auth_enabled: true, authenticated: false, username: null, kind: "admin" };
+let AUTH = { auth_enabled: true, authenticated: false, username: null, role: null, kind: "admin" };
 
 // Tabs that require the admin cookie session (Tokens/Configure/Audit are
-// cookie-only server-side, so hide them for token-based sign-ins).
+// cookie-only server-side, so hide them for token-based sign-ins and for
+// stored users whose role is viewer/editor).
 const ADMIN_ONLY_TABS = ["configure", "tokens", "audit"];
 
+function isAdminSession() {
+  if (!AUTH.auth_enabled) return true;
+  if (!AUTH.authenticated) return false;
+  if (AUTH.kind === "token") return false;
+  return !AUTH.role || AUTH.role === "admin";
+}
+
 function applyAuthRestrictions() {
-  const tokenSession =
-    AUTH.auth_enabled && AUTH.authenticated && AUTH.kind === "token";
+  const admin = isAdminSession();
   ADMIN_ONLY_TABS.forEach((t) => {
-    $$(`[data-tab="${t}"]`).forEach((el) => el.classList.toggle("hidden", tokenSession));
+    $$(`[data-tab="${t}"]`).forEach((el) => el.classList.toggle("hidden", !admin));
   });
-  if (tokenSession && ADMIN_ONLY_TABS.includes(currentTab)) {
+  if (!admin && ADMIN_ONLY_TABS.includes(currentTab)) {
     activateTab("dashboard");
   }
 }
@@ -595,6 +602,7 @@ async function checkAuth() {
       auth_enabled: !!data.auth_enabled,
       authenticated: !!data.authenticated,
       username: data.username,
+      role: data.role || null,
       kind: "admin",
     };
     if (AUTH.auth_enabled && !AUTH.authenticated) {
@@ -660,6 +668,7 @@ async function onLoginSubmit(e) {
   AUTH.authenticated = true;
   AUTH.kind = "admin";
   AUTH.username = data && data.username;
+  AUTH.role = (data && data.role) || null;
   // A cookie session must not be shadowed by a leftover bearer token (the
   // server prefers Bearer over the cookie, which would flip us back to token).
   localStorage.removeItem(API_TOKEN_STORAGE_KEY);
@@ -669,10 +678,28 @@ async function onLoginSubmit(e) {
   await boot();
 }
 
+function clearPrivateCaches() {
+  if (typeof caches !== "undefined") {
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.filter((k) => k.startsWith("memory-data-")).map((k) => caches.delete(k))
+        )
+      )
+      .catch(() => {});
+  }
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    navigator.serviceWorker.controller.postMessage({ type: "CLEAR_PRIVATE_CACHE" });
+  }
+}
+
 async function onLogout() {
   localStorage.removeItem(API_TOKEN_STORAGE_KEY);
   await api("/api/logout", { method: "POST" });
+  clearPrivateCaches();
   AUTH.authenticated = false;
+  AUTH.role = null;
   showLogin();
   showToast("Signed out", "info");
 }
@@ -1992,7 +2019,7 @@ function createCfgInput(f) {
   }
   if (f.attr === "r2_endpoint") input.placeholder = "Auto: https://<account>.r2.cloudflarestorage.com";
   if (f.attr === "r2_public_base") input.placeholder = "Leave blank for private bucket";
-  if (f.attr === "telegram_gateway_url") input.placeholder = "https://dev4help.in/tg";
+  if (f.attr === "telegram_gateway_url") input.placeholder = "https://tg.dev4help.in";
   if (f.attr === "telegram_gateway_token") input.placeholder = "tgw_…";
   if (f.attr === "telegram_allow_chat_ids") input.placeholder = "123456789";
   if (f.attr === "memory_api_base") input.placeholder = "https://llmcontext.duckdns.org";
@@ -2231,6 +2258,7 @@ function updateSetupGuide(cfg) {
 }
 
 async function loadCredsValues() {
+  if (!isAdminSession()) return;
   const { ok, data, error } = await api("/api/config/raw");
   if (!ok) {
     setStatus(`Could not load current values: ${error}`, "warn");
@@ -2457,8 +2485,38 @@ async function loadConfigTab() {
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────
+function applyBackendReadouts(status) {
+  if (!status) return;
+  const set = (sel, ok, message) => {
+    const dot = $(sel);
+    if (!dot) return;
+    dot.classList.remove("rr-readout-dot--ok", "rr-readout-dot--fail", "rr-readout-dot--warn");
+    dot.classList.add(ok ? "rr-readout-dot--ok" : "rr-readout-dot--fail");
+    dot.title = message || (ok ? "healthy" : "unreachable");
+  };
+  set("#rr-dot-mongo", Boolean(status.mongo && status.mongo.ok), status.mongo && status.mongo.message);
+  set("#rr-dot-r2", Boolean(status.r2 && status.r2.ok), status.r2 && status.r2.message);
+}
+
+async function refreshBackendReadouts() {
+  const res = await api("/api/status");
+  if (res.ok && res.data && res.data.status) applyBackendReadouts(res.data.status);
+}
+
+function startReadoutClock() {
+  const el = $("#rr-clock");
+  if (!el) return;
+  const tick = () => {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    el.textContent = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
 async function loadDashboard() {
-  const isAdmin = AUTH.kind !== "token";
+  const isAdmin = isAdminSession();
   const [statsRes, memRes, cfgRes, statusRes] = await Promise.all([
     api("/api/stats"),
     api("/api/memories?limit=5"),
@@ -2482,6 +2540,10 @@ async function loadDashboard() {
     renderDashHeroSub(null, statsData);
   }
 
+  if (statusRes.ok && statusRes.data && statusRes.data.status) {
+    applyBackendReadouts(statusRes.data.status);
+  }
+
   const health = $("#dash-health");
   if (health) {
     if (statusRes.ok && statusRes.data.status) {
@@ -2494,6 +2556,15 @@ async function loadDashboard() {
         </li>`;
       let html = row("MongoDB Atlas", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
       html += row("Cloudflare R2", s.r2 && s.r2.ok, s.r2 && s.r2.message);
+      const sem = s.semantic || {};
+      const semOk = Boolean(sem.configured && sem.effective_mode === "hybrid");
+      const semMeta = sem.configured
+        ? `${sem.effective_mode || "keyword"} · ${sem.current || 0}/${sem.total || 0} embedded` +
+          (sem.stale ? ` · ${sem.stale} stale` : "") +
+          (sem.model ? ` · ${sem.model}` : "")
+        : "keyword only";
+      const semMsg = `${sem.message || ""}${sem.configured ? " · backfill: memory embed-backfill" : ""}`;
+      html += row("Semantic search", semOk, semMsg, semMeta);
       html += row("API", true, "", "healthy");
       if (s.public_base) {
         html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
@@ -3963,6 +4034,15 @@ async function init() {
   window.addEventListener("resize", syncChromeMetrics);
   window.addEventListener("hashchange", () => routeFromHash());
   $("#theme-toggle").addEventListener("click", toggleTheme);
+  startReadoutClock();
+  const rrCommand = $("#rr-command");
+  if (rrCommand) {
+    rrCommand.addEventListener("click", () => {
+      activateTab("memories");
+      const q = $("#mem-query");
+      if (q) q.focus();
+    });
+  }
 
   // Auth.
   $("#login-form").addEventListener("submit", onLoginSubmit);
@@ -3988,6 +4068,7 @@ async function init() {
   const authed = await checkAuth();
   if (!authed) return;
   await boot();
+  refreshBackendReadouts();
 }
 
 async function boot() {
@@ -4385,7 +4466,7 @@ async function boot() {
 }
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
 }
 
 document.addEventListener("DOMContentLoaded", init);

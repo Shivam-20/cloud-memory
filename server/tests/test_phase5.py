@@ -157,7 +157,7 @@ def test_phase5_config_roundtrip(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     cfg = Config.load(allow_partial=True)
-    cfg.telegram_gateway_url = "https://dev4help.in/tg"
+    cfg.telegram_gateway_url = "https://tg.dev4help.in"
     cfg.telegram_gateway_token = "tgw_secret"
     cfg.telegram_allow_chat_ids = "42,99"
     cfg.memory_api_base = "https://llmcontext.duckdns.org"

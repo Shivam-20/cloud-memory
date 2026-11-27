@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 import boto3
 from botocore.client import Config as BotoConfig
@@ -215,6 +215,18 @@ class R2Client:
             "bytes": resp.get("ContentLength"),
             "content_type": resp.get("ContentType"),
         }
+
+    def list_md(self, prefix: str = "memories/") -> List[str]:
+        """Return object keys under ``prefix`` (read-only listing)."""
+        keys: List[str] = []
+        try:
+            paginator = self._s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
+                for obj in page.get("Contents") or []:
+                    keys.append(obj["Key"])
+        except (ClientError, BotoCoreError) as exc:
+            raise R2Error(f"Could not list R2 objects: {exc}") from exc
+        return keys
 
     # ── Sharing ──────────────────────────────────────────────────────
     def public_url(self, key: str) -> Optional[str]:

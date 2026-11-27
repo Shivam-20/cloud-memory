@@ -13,13 +13,14 @@ or **ship the web UI**.
 | Item | Value |
 |---|---|
 | OCI instance | `a1-watcher` (Ubuntu 24.04, region `ap-mumbai-1`) |
-| SSH | `ubuntu@161.118.181.5` (key auth; user is **`ubuntu`**, not `opc`) |
-| App root | `/opt/memory` |
-| Python venv | `/opt/memory/.venv` |
+| SSH | `ubuntu@100.78.111.76` (Tailscale; public `:22` is REJECT). Legacy public IP `161.118.181.5` |
+| App root | `/opt/memory` (`current` symlink → a release) |
+| Releases | `/opt/memory-releases/<release-id>` (code + its own `.venv`) |
+| Service path | `/opt/memory/current` (stable symlink the unit must use) |
 | systemd unit | `memory-ui.service` |
 | Process bind | `127.0.0.1:8080` |
 | Reverse proxy | Caddy → `https://llmcontext.duckdns.org` |
-| Public health | `https://llmcontext.duckdns.org/api/health` |
+| Public readiness | `https://llmcontext.duckdns.org/api/ready` |
 | Secrets on host | `~ubuntu/.config/memory/` (`config.toml`, `creds.db`, `tokens.db`) |
 | Admin auth | `MEMORY_ADMIN_*` in the systemd unit (or `EnvironmentFile`) |
 
@@ -42,16 +43,22 @@ From the **repo root** on a machine that can SSH to the host:
 
 # 3) Smoke-check production
 ./scripts/deploy-oci.sh status
+
+# 4) Preview every command without SSH, install, or restart
+MEMORY_DEPLOY_DRY_RUN=1 ./scripts/deploy-oci.sh sync
 ```
 
 Override connection defaults with env vars if needed:
 
 ```bash
-export MEMORY_OCI_SSH=ubuntu@161.118.181.5
+export MEMORY_OCI_SSH=ubuntu@100.78.111.76
 export MEMORY_OCI_PATH=/opt/memory
+export MEMORY_OCI_RELEASES=/opt/memory-releases
+export MEMORY_OCI_CURRENT=/opt/memory/current
 export MEMORY_OCI_GIT=/home/ubuntu/memory.git
 export MEMORY_OCI_BRANCH=main
 export MEMORY_PUBLIC_BASE_URL=https://llmcontext.duckdns.org
+export MEMORY_DEPLOY_SMOKE_TOKEN=<temp-token>   # optional CRUD smoke
 ```
 
 ---
@@ -68,28 +75,34 @@ export MEMORY_PUBLIC_BASE_URL=https://llmcontext.duckdns.org
 
 **What it does**
 
-1. `tar` the local tree over SSH into `/opt/memory` (excludes `.venv`, `.git`, caches)
-2. `pip install -e /opt/memory/server` inside the host venv
-3. `systemctl restart memory-ui`
-4. Curl local + public health
+1. `tar` the local tree over SSH into `/opt/memory-releases/<release-id>`
+   (excludes `.venv`, `.git`, caches)
+2. Install `<release>/server` into the release's own `.venv`
+3. Preflight import `from memory_mcp.web.app import app`
+4. Atomically repoint `/opt/memory/current` → the new release
+5. `systemctl restart memory-ui`, poll `/api/ready`, optional CRUD smoke
+6. On failure: repoint to the previous release, restart, re-verify, exit nonzero
 
 Equivalent manual:
 
 ```bash
+release=/opt/memory-releases/$(date -u +%Y%m%d-%H%M%S)
 cd /path/to/memory
 tar czf - \
   --exclude='.venv' --exclude='.git' --exclude='__pycache__' \
   --exclude='*.pyc' --exclude='.env' --exclude='memory_mcp.egg-info' \
-  . | ssh ubuntu@161.118.181.5 'cd /opt/memory && tar xzf -'
+  . | ssh ubuntu@100.78.111.76 "mkdir -p '$release' && tar xzf - -C '$release'"
 
-ssh ubuntu@161.118.181.5 '
-  /opt/memory/.venv/bin/pip install -e /opt/memory/server -q
-  sudo systemctl restart memory-ui.service
-  sleep 2
-  curl -fsS http://127.0.0.1:8080/api/health
-'
-curl -fsS https://llmcontext.duckdns.org/api/health
+ssh ubuntu@100.78.111.76 "
+  '$release/scripts/deploy-oci.sh' host-release '$release'
+"
+curl -fsS https://llmcontext.duckdns.org/api/ready
 ```
+
+`host-release` refuses to run when `memory-ui.service` does not reference
+`/opt/memory/current` — updating the symlink would otherwise be a silent
+no-op. Migrate the unit first (see **systemd** below; override only with
+`MEMORY_DEPLOY_ALLOW_UNMIGRATED_UNIT=1`).
 
 ### B. Git push-to-deploy (preferred for released work)
 
@@ -106,9 +119,9 @@ laptop (this repo)
    │  git push oci HEAD:main
    ▼
 ubuntu@a1-watcher:/home/ubuntu/memory.git   (bare)
-   │  post-receive hook
+   │  post-receive hook: git archive → /opt/memory-releases/<ts>-<sha>
    ▼
-/opt/memory   checkout -f → pip install -e → systemctl restart memory-ui
+/opt/memory/current → release   (pip install → restart → /api/ready → rollback on failure)
 ```
 
 **One-time setup**
@@ -137,6 +150,32 @@ Only pushes to that branch name trigger the hook; other refs are ignored.
 
 ---
 
+## Staged release lifecycle
+
+Both modes call the release's own `scripts/deploy-oci.sh host-release <dir>`:
+
+1. **Preflight** — require `<dir>/server/memory_mcp/__init__.py`; require the
+   unit to reference `$MEMORY_OCI_CURRENT`.
+2. **Install** — `python3 -m venv <dir>/.venv` (first deploy of that release)
+   then `pip install -q <dir>/server` into it. Releases never share a venv.
+3. **Import check** — `<dir>/.venv/bin/python -c "from memory_mcp.web.app import app"`.
+4. **Activate** — `ln -sfn <dir> $CURRENT.next && mv -Tf $CURRENT.next $CURRENT`
+   (atomic rename; reads of `current` never see a half-written link).
+5. **Restart + readiness** — `systemctl restart memory-ui`, then poll
+   `http://127.0.0.1:8080/api/ready` (dependency-aware) 20 × 1 s.
+6. **Smoke** — if `MEMORY_DEPLOY_SMOKE_TOKEN` (or a token file) is provided:
+   `POST /api/memories` → `GET` → `DELETE` with `Bearer`. Without a token the
+   probe is skipped with a warning (there is no CLI token-create path; the
+   token must already exist).
+7. **Rollback** — readiness or smoke failure repoints `current` to the
+   previous release, restarts, waits for readiness, and exits nonzero.
+
+Any failure after activation leaves the previous release live. Inspect
+`/opt/memory-releases` and `readlink -f /opt/memory/current` to see history.
+Old releases are safe to delete — except the one `current` points at.
+
+---
+
 ## Recommended agent git flow
 
 ```text
@@ -162,12 +201,12 @@ Only pushes to that branch name trigger the hook; other refs are ignored.
 ## Host layout
 
 ```
-/opt/memory/                 # app (code; git work tree when using mode B)
-/opt/memory/.venv/           # Python env (never delete on deploy)
-/home/ubuntu/memory.git/     # bare repo (mode B only)
-/home/ubuntu/.config/memory/ # config.toml, creds.db, tokens.db  (0600)
+/opt/memory/current → /opt/memory-releases/<id>   # stable service path (symlink)
+/opt/memory-releases/<id>/                        # code + its own .venv
+/home/ubuntu/memory.git/                          # bare repo (mode B only)
+/home/ubuntu/.config/memory/                      # config.toml, creds.db, tokens.db  (0600)
 /etc/systemd/system/memory-ui.service
-/etc/caddy/Caddyfile         # llmcontext.duckdns.org → 127.0.0.1:8080
+/etc/caddy/Caddyfile                              # llmcontext.duckdns.org → 127.0.0.1:8080
 ```
 
 ### systemd (shape only)
@@ -175,14 +214,17 @@ Only pushes to that branch name trigger the hook; other refs are ignored.
 ```ini
 [Service]
 User=ubuntu
-WorkingDirectory=/opt/memory
+WorkingDirectory=/opt/memory/current
 Environment=MEMORY_ADMIN_USERNAME=admin
 Environment=MEMORY_PUBLIC_BASE_URL=https://llmcontext.duckdns.org
 Environment=MEMORY_TRUST_PROXY=1
 # MEMORY_ADMIN_PASSWORD=…  (host-only; use EnvironmentFile in production)
-ExecStart=/opt/memory/.venv/bin/memory ui --host 127.0.0.1 --port 8080 --no-browser
+ExecStart=/opt/memory/current/.venv/bin/memory ui --host 127.0.0.1 --port 8080 --no-browser
 Restart=on-failure
 ```
+
+Both `WorkingDirectory` and `ExecStart` must go through `current`; otherwise
+`host-release` refuses to deploy.
 
 Prefer:
 
@@ -195,14 +237,15 @@ with `ui.env` mode `0600` for the password, instead of putting secrets in the un
 ### Useful host commands
 
 ```bash
-ssh ubuntu@161.118.181.5
+ssh ubuntu@100.78.111.76
 
 sudo systemctl status memory-ui
 sudo systemctl restart memory-ui
 sudo journalctl -u memory-ui -n 80 --no-pager
 
-curl -fsS http://127.0.0.1:8080/api/health
-curl -fsS https://llmcontext.duckdns.org/api/health
+curl -fsS http://127.0.0.1:8080/api/health   # liveness only
+curl -fsS http://127.0.0.1:8080/api/ready    # Mongo + R2 (503 when degraded)
+readlink -f /opt/memory/current              # active release
 ```
 
 ---
@@ -210,11 +253,13 @@ curl -fsS https://llmcontext.duckdns.org/api/health
 ## Verification checklist (after every deploy)
 
 1. `systemctl is-active memory-ui` → `active`
-2. `curl -fsS http://127.0.0.1:8080/api/health` → `{"ok":true,...}`
-3. `curl -fsS https://llmcontext.duckdns.org/api/health` → same
-4. If you shipped UI: public HTML contains expected markers (e.g. Audit tab)
-5. If auth is on: `GET /api/audit` without cookie → **401**
-6. Smoke one mutation path only if the user asked (store/list) — avoid destructive deletes
+2. `curl -fsS http://127.0.0.1:8080/api/ready` → `{"ok":true,...}`
+3. `curl -fsS https://llmcontext.duckdns.org/api/ready` → same
+4. `readlink -f /opt/memory/current` → the release you just installed
+5. If you shipped UI: public HTML contains expected markers (e.g. Audit tab)
+6. If auth is on: `GET /api/audit` without cookie → **401**
+7. Authenticated smoke only when a temporary token was provided; it creates
+   and deletes its own memory (never touches existing data)
 
 ---
 
@@ -224,7 +269,8 @@ curl -fsS https://llmcontext.duckdns.org/api/health
 |---|---|
 | SSH as `opc@…` | This image uses **`ubuntu`** |
 | Deploy with `rsync` assuming remote has it | Host may not have `rsync`; use the script/`tar` |
-| Delete `/opt/memory/.venv` | Full reinstall is slow and breaks the unit until recreated |
+| Edit files under a release or `current/` in place | Releases are immutable snapshots; ship a new release |
+| Delete `/opt/memory/current` or its target release | The unit starts from `current`; rollback depends on history |
 | Overwrite `~/.config/memory` | Wipes production Mongo/R2 creds and API tokens |
 | Commit deploy secrets into the repo | Use host env / `EnvironmentFile` only |
 | Rely on host `git pull` from GitHub without a deploy key | Repo may be private (GitHub API 404 anonymously) |
@@ -235,10 +281,12 @@ curl -fsS https://llmcontext.duckdns.org/api/health
 
 | Symptom | Check |
 |---|---|
-| SSH `Permission denied (publickey)` | Use `ubuntu@`; laptop key must match instance metadata / `~/.ssh/authorized_keys` |
-| Health fails after restart | `journalctl -u memory-ui -n 80`; often missing dep → re-run `pip install -e server` |
+| SSH `Permission denied (publickey)` | Use `ubuntu@` over Tailscale (public `:22` is REJECT); laptop key must match instance metadata / `~/.ssh/authorized_keys` |
+| `host-release` exits “does not reference /opt/memory/current” | Migrate `WorkingDirectory`/`ExecStart` in the unit to the `current` symlink, `daemon-reload`, re-run |
+| Readiness fails after restart | `journalctl -u memory-ui -n 80`; `/api/ready` says which dependency (`mongo_unavailable` / `r2_unavailable`); `readlink -f /opt/memory/current` shows what was activated |
+| Deploy rolled back | The previous release is live again; reproduce the import/preflight locally, fix, ship a new release |
 | Public 502 | Caddy up? `systemctl status caddy`; backend listening on `127.0.0.1:8080`? |
-| Old UI still showing | Hard-refresh; confirm `/opt/memory/server/memory_mcp/web/static/` timestamps |
+| Old UI still showing | Hard-refresh; `/` cache-busts `?v=` per release — confirm `current` points at the new release |
 | `git push oci` rejected | Run `setup-git`; confirm remote URL and that you push to `MEMORY_OCI_BRANCH` (`main`) |
 | Audit tab empty / disabled | Mongo must be configured on the host; audit writes are best-effort |
 

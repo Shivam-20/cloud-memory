@@ -21,9 +21,12 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
+import uuid
 from urllib.parse import urlsplit
 import zipfile
 import hashlib
@@ -48,6 +51,13 @@ from .helpers import (
     completeness_text,
     derive_endpoint,
 )
+from ..access import (
+    allowlists as _policy_allowlists,
+    can_access,
+    memory_constraint,
+    memory_owner,
+    within_limits as _policy_within_limits,
+)
 from ..config import (
     DEFAULTS,
     Config,
@@ -58,11 +68,21 @@ from ..config import (
     mask_secrets,
 )
 from ..embeddings import diagnose as diagnose_embedding
-from ..metrics import observe_request, prometheus_text, snapshot as metrics_snapshot
+from ..metrics import (
+    inc_dependency_failure,
+    observe_backup,
+    observe_request,
+    prometheus_text,
+    snapshot as metrics_snapshot,
+)
 from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
 from ..schema import is_valid_scope, is_valid_type
-from ..server import create_server as create_mcp_server
+from ..server import (
+    create_server as create_mcp_server,
+    reset_request_identity,
+    set_request_identity,
+)
 from ..store import Conflict, MemoryStore, NotFound, StoreError, diagnose_mongo, encode_cursor
 # Capture the builtin before any function parameter named `type` shadows it
 # (the /api/memories query param is `type`). Handlers use _type(exc) to report
@@ -163,7 +183,12 @@ class _McpHttpProxy:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if self.app is None:
             raise RuntimeError("MCP HTTP app not started (lifespan)")
-        await self.app(scope, receive, send)
+        state = scope.get("state") or {}
+        tokens = set_request_identity(state.get("memory_identity"))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_request_identity(tokens)
 
 
 _mcp_proxy = _McpHttpProxy()
@@ -257,6 +282,7 @@ DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    started = time.perf_counter()
     docs_path = (
         path == "/openapi.json"
         or path.startswith("/docs")
@@ -307,6 +333,7 @@ async def auth_middleware(request: Request, call_next):
                     content=_err(f"Forbidden: missing scope {needed}"),
                 )
         request.state.auth = identity
+        request.scope.setdefault("state", {})["memory_identity"] = identity
     limited = rate_limit_check(request)
     if limited is not None:
         retry, limit = limited
@@ -318,7 +345,12 @@ async def auth_middleware(request: Request, call_next):
         )
     response = await call_next(request)
     try:
-        observe_request(request.method, path, response.status_code)
+        observe_request(
+            request.method,
+            path,
+            response.status_code,
+            (time.perf_counter() - started) * 1000.0,
+        )
     except Exception:  # noqa: BLE001
         pass
     return response
@@ -525,7 +557,7 @@ FIELDS = [
         "Gateway URL",
         "telegram_gateway_url",
         False,
-        "telegram-gateway base, e.g. https://dev4help.in/tg",
+        "telegram-gateway base, e.g. https://tg.dev4help.in",
         "Telegram capture",
     ),
     (
@@ -605,6 +637,45 @@ def _metrics_allowed(request: Request) -> bool:
 def health() -> Dict[str, Any]:
     """Lightweight liveness probe used by the launcher's wait-for-ready loop."""
     return _ok(status="ok")
+
+
+def _dependency_checks() -> Dict[str, Dict[str, Any]]:
+    """Sanitized Mongo/R2 reachability: stable codes only, never config text."""
+    checks: Dict[str, Dict[str, Any]] = {
+        "mongo": {"ok": False},
+        "r2": {"ok": False},
+    }
+    try:
+        cfg = Config.load(allow_partial=True)
+    except ConfigError:
+        log.warning("ready: configuration unavailable")
+        return checks
+    if cfg.is_mongo_configured():
+        try:
+            checks["mongo"] = {"ok": diagnose_mongo(cfg).ok}
+        except Exception:  # noqa: BLE001 — readiness must not raise
+            log.warning("ready: mongo check failed", exc_info=True)
+    if cfg.is_r2_configured():
+        try:
+            checks["r2"] = {"ok": R2Client(cfg).diagnose().ok}
+        except Exception:  # noqa: BLE001 — readiness must not raise
+            log.warning("ready: r2 check failed", exc_info=True)
+    for name, check in checks.items():
+        check["code"] = f"{name}_ok" if check["ok"] else f"{name}_unavailable"
+        if not check["ok"]:
+            inc_dependency_failure(name)
+    return checks
+
+
+@app.get("/api/ready", tags=["meta"])
+def ready() -> JSONResponse:
+    """Dependency readiness: 200 only when Mongo and R2 are usable, else 503."""
+    checks = _dependency_checks()
+    ok = all(check["ok"] for check in checks.values())
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={"ok": ok, "checks": checks},
+    )
 
 
 @app.get("/metrics", tags=["meta"], include_in_schema=False)
@@ -697,7 +768,8 @@ def login(body: LoginBody, request: Request, response: Response) -> Any:
         actor=("admin", auth.username(), None),
         details={"username": auth.username()},
     )
-    token = auth.create_token(body.username or auth.username())
+    session_user = (body.username or "").strip() or auth.username()
+    token = auth.create_token(session_user)
     xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
     is_https = request.url.scheme == "https" or (
         auth.trust_proxy() and xf_proto == "https"
@@ -710,7 +782,7 @@ def login(body: LoginBody, request: Request, response: Response) -> Any:
         samesite="lax",
         secure=is_https,
     )
-    return _ok(username=auth.username())
+    return _ok(username=session_user, role=auth.user_role(session_user))
 
 
 @app.post("/api/logout")
@@ -1339,54 +1411,28 @@ def _owner_filter(request: Request) -> Optional[str]:
 
 def _owns(identity: Any, doc: Dict[str, Any]) -> bool:
     """Whether ``identity`` may touch ``doc`` under own/all (not allowlists)."""
-    owner = getattr(identity, "memory_owner", lambda: None)()
-    if owner is None:
-        return True
-    return (doc.get("owner") or None) == owner
+    owner = memory_owner(identity)
+    return owner is None or (doc.get("owner") or None) == owner
 
 
 def _allowlists(identity: Any) -> tuple:
-    """Project, tag, and memory-scope allowlists. Empty means unrestricted.
-
-    Admin and user cookie sessions are never allowlisted. Only API tokens are.
-    """
-    if identity is None or getattr(identity, "kind", None) != "token":
-        return [], [], []
-    return (
-        list(getattr(identity, "allowed_projects", None) or []),
-        list(getattr(identity, "allowed_tags", None) or []),
-        list(getattr(identity, "allowed_memory_scopes", None) or []),
-    )
+    """Project, tag, and memory-scope allowlists. Empty means unrestricted."""
+    return _policy_allowlists(identity)
 
 
 def _token_constraint(identity: Any) -> Optional[Dict[str, Any]]:
     """Mongo match that ANDs a token allowlist onto list/search queries."""
-    projects, tags, scopes = _allowlists(identity)
-    parts: Dict[str, Any] = {}
-    if projects:
-        parts["project"] = {"$in": projects}
-    if tags:
-        parts["tags"] = {"$in": tags}
-    if scopes:
-        parts["scope"] = {"$in": scopes}
-    return parts or None
+    return memory_constraint(identity)
 
 
 def _within_limits(identity: Any, doc: Dict[str, Any]) -> bool:
     """True when ``doc`` sits inside the token allowlists (OR on tags)."""
-    projects, tags, scopes = _allowlists(identity)
-    if projects and (doc.get("project") or None) not in projects:
-        return False
-    if scopes and (doc.get("scope") or None) not in scopes:
-        return False
-    if tags and not (set(doc.get("tags") or []) & set(tags)):
-        return False
-    return True
+    return _policy_within_limits(identity, doc)
 
 
 def _can_touch(identity: Any, doc: Dict[str, Any]) -> bool:
     """Own/all plus allowlists. Used for get, write, delete, and archive."""
-    return _owns(identity, doc) and _within_limits(identity, doc)
+    return can_access(identity, doc)
 
 
 def _explicit_limit_error(
@@ -2166,6 +2212,9 @@ def _link_apply(memory_id: str, request: Request, related_id: str, *, add: bool)
         denied = _require_owner(memory_id, request)
         if denied is not None:
             return denied
+        denied = _require_owner(related_id, request)
+        if denied is not None:
+            return denied
         store = _store()
         doc = store.link(memory_id, related_id) if add else store.unlink(memory_id, related_id)
     except NotFound as exc:
@@ -2212,9 +2261,12 @@ def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
         denied = _require_owner(memory_id, request)
         if denied is not None:
             return denied
-        rows = _store().related(memory_id)
         identity = getattr(request.state, "auth", None)
-        rows = [row for row in rows if _within_limits(identity, row)]
+        rows = _store().related(
+            memory_id,
+            owner=memory_owner(identity),
+            constraint=memory_constraint(identity),
+        )
     except NotFound as exc:
         return _err(f"Not found: {exc}")
     except ConfigError as exc:
@@ -2401,32 +2453,108 @@ def stats(request: Request) -> Dict[str, Any]:
     summary="Backend health strip (Mongo, R2, public URL)",
 )
 def system_status() -> Dict[str, Any]:
-    """Lightweight status for the dashboard (admin or any authenticated client)."""
+    """Lightweight status for the dashboard (admin or any authenticated client).
+
+    Informational only (always HTTP 200 so the dashboard can render each
+    dependency); `/api/ready` is the 200/503 gate for orchestrators. Messages
+    are stable hints — never raw exceptions or connection strings.
+    """
     out: Dict[str, Any] = {
         "public_base": (os.environ.get("MEMORY_PUBLIC_BASE_URL") or "").strip() or None,
         "webhook_configured": bool((os.environ.get("MEMORY_WEBHOOK_URL") or "").strip()),
         "mongo": {"ok": False, "message": "not checked"},
         "r2": {"ok": False, "message": "not checked"},
+        "semantic": {
+            "configured": False,
+            "model": "",
+            "total": 0,
+            "current": 0,
+            "missing": 0,
+            "stale": 0,
+            "effective_mode": "keyword",
+            "message": "configuration unavailable",
+        },
+    }
+    mongo_hints = {
+        "ok": "reachable",
+        "auth": "authentication failed",
+        "network": "unreachable (network/IP allowlist)",
+        "config": "not configured",
     }
     try:
         cfg = Config.load(allow_partial=True)
+    except ConfigError:
+        out["mongo"] = {"ok": False, "message": "configuration unavailable"}
+        out["r2"] = {"ok": False, "message": "configuration unavailable"}
+    else:
         if cfg.is_mongo_configured():
-            md = diagnose_mongo(cfg)
-            out["mongo"] = {"ok": md.ok, "message": md.message()}
+            try:
+                md = diagnose_mongo(cfg)
+                out["mongo"] = {
+                    "ok": md.ok,
+                    "message": mongo_hints.get(md.status, "unavailable"),
+                }
+            except Exception:  # noqa: BLE001 — status is informational
+                log.warning("status: mongo check failed", exc_info=True)
+                out["mongo"] = {"ok": False, "message": "unavailable"}
         else:
-            out["mongo"] = {"ok": False, "message": "MONGODB_URI not set"}
+            out["mongo"] = {"ok": False, "message": "not configured"}
         if cfg.is_r2_configured():
             try:
                 rd = R2Client(cfg).diagnose()
-                out["r2"] = {"ok": rd.ok, "message": rd.message()}
-            except Exception as exc:  # noqa: BLE001
-                out["r2"] = {"ok": False, "message": str(exc)}
+                out["r2"] = {
+                    "ok": rd.ok,
+                    "message": "reachable" if rd.ok else "unavailable",
+                }
+            except Exception:  # noqa: BLE001 — status is informational
+                log.warning("status: r2 check failed", exc_info=True)
+                out["r2"] = {"ok": False, "message": "unavailable"}
         else:
-            out["r2"] = {"ok": False, "message": "R2 not fully configured"}
-    except ConfigError as exc:
-        out["mongo"] = {"ok": False, "message": str(exc)}
+            out["r2"] = {"ok": False, "message": "not configured"}
+        out["semantic"] = _semantic_status(cfg)
     out["ok"] = bool(out["mongo"].get("ok") and out["r2"].get("ok"))
     return _ok(status=out)
+
+
+def _semantic_status(cfg: Config) -> Dict[str, Any]:
+    """Provider health + embedding coverage; never raises (informational)."""
+    try:
+        configured = bool(cfg.is_embedding_configured())
+    except Exception:  # noqa: BLE001 — status is informational
+        configured = False
+    sem: Dict[str, Any] = {
+        "configured": configured,
+        "model": (cfg.embedding_model or "") if configured else "",
+        "total": 0,
+        "current": 0,
+        "missing": 0,
+        "stale": 0,
+        "effective_mode": "keyword",
+        "message": "disabled (provider = none)" if not configured else "configured",
+    }
+    if configured:
+        sem["effective_mode"] = "hybrid"
+        try:
+            diag = diagnose_embedding(cfg)
+            ok = bool(diag.get("ok"))
+            sem["provider_ok"] = ok
+            if ok:
+                sem["message"] = "ready"
+            else:
+                sem["message"] = "provider unavailable — searches fall back to keyword"
+                sem["effective_mode"] = "keyword"
+        except Exception:  # noqa: BLE001 — status is informational
+            log.warning("status: embedding check failed", exc_info=True)
+            sem["provider_ok"] = False
+            sem["message"] = "provider unavailable — searches fall back to keyword"
+            sem["effective_mode"] = "keyword"
+    try:
+        counts = _store().embedding_status()
+        for key in ("total", "current", "missing", "stale"):
+            sem[key] = int(counts.get(key) or 0)
+    except Exception:  # noqa: BLE001 — coverage stays 0 when Mongo is unavailable
+        log.warning("status: embedding coverage unavailable", exc_info=True)
+    return sem
 
 
 @app.get("/api/memories/duplicates", tags=["memories"])
@@ -2678,12 +2806,31 @@ def export_all() -> Response:
     """Download a zip backup: index.json + manifest.json + memories/<id>.md."""
     from .. import backup
 
+    rid = uuid.uuid4().hex[:12]
     try:
-        data = backup.export_bytes(Config.load())
-    except ConfigError as exc:
-        return JSONResponse(status_code=400, content=_err(f"Not configured: {exc}"))
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse(status_code=500, content=_err(f"{_type(exc).__name__}: {exc}"))
+        data = backup.export_bytes(Config.load(), store=_store())
+    except ConfigError:
+        observe_backup("export", "error")
+        log.warning("export: not configured request_id=%s", rid)
+        return JSONResponse(
+            status_code=400,
+            content=_err("Not configured", request_id=rid),
+        )
+    except backup.BackupError as exc:
+        observe_backup("export", "error")
+        log.error("export failed request_id=%s: %s", rid, exc)
+        return JSONResponse(
+            status_code=500,
+            content=_err(f"Export failed: {exc}", request_id=rid),
+        )
+    except Exception:  # noqa: BLE001 — redacted 500 with a correlation ID
+        observe_backup("export", "error")
+        log.error("export crashed request_id=%s", rid, exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content=_err("Export failed", request_id=rid),
+        )
+    observe_backup("export", "ok")
     filename = f"memory-export-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.zip"
     return StreamingResponse(
         io.BytesIO(data),
@@ -2693,24 +2840,83 @@ def export_all() -> Response:
 
 
 @app.post("/api/import", tags=["meta"], summary="Import memories from a zip (admin)")
-async def import_all(request: Request) -> Dict[str, Any]:
+async def import_all(request: Request) -> Any:
     """Restore memories from an export zip (send the raw zip bytes as the body)."""
     from .. import backup
 
-    data = await request.body()
-    if not data:
-        return _err("empty body — send the zip bytes")
+    rid = uuid.uuid4().hex[:12]
+    limit = backup.MAX_ARCHIVE_BYTES
+    declared = request.headers.get("content-length")
+    if declared:
+        try:
+            declared_n = int(declared)
+        except ValueError:
+            observe_backup("import", "error")
+            return JSONResponse(
+                status_code=400,
+                content=_err("invalid Content-Length", request_id=rid),
+            )
+        if declared_n > limit:
+            observe_backup("import", "error")
+            return JSONResponse(
+                status_code=413,
+                content=_err("import body too large", request_id=rid),
+            )
+
+    spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+    total = 0
     try:
-        res = backup.import_bytes(Config.load(), data)
-    except ConfigError as exc:
-        return _err(f"Not configured: {exc}")
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                observe_backup("import", "error")
+                return JSONResponse(
+                    status_code=413,
+                    content=_err("import body too large", request_id=rid),
+                )
+            spool.write(chunk)
+        if total == 0:
+            observe_backup("import", "error")
+            return JSONResponse(
+                status_code=400,
+                content=_err("empty body — send the zip bytes", request_id=rid),
+            )
+        spool.seek(0)
+        try:
+            res = backup.import_bytes(
+                Config.load(), spool, store=_store(), strict=True
+            )
+        except ConfigError:
+            observe_backup("import", "error")
+            log.warning("import: not configured request_id=%s", rid)
+            return JSONResponse(
+                status_code=400,
+                content=_err("Not configured", request_id=rid),
+            )
+        except backup.BackupError as exc:
+            observe_backup("import", "error")
+            log.warning("import rejected request_id=%s: %s", rid, exc)
+            return JSONResponse(
+                status_code=400,
+                content=_err(f"Import rejected: {exc}", request_id=rid),
+            )
+        except Exception:  # noqa: BLE001 — redacted 500 with a correlation ID
+            observe_backup("import", "error")
+            log.error("import crashed request_id=%s", rid, exc_info=True)
+            return JSONResponse(
+                status_code=500,
+                content=_err("Import failed", request_id=rid),
+            )
+    finally:
+        spool.close()
     if res["count"]:
         _record_audit(
             request, action="memory.import", resource_type="memory", details={"count": res["count"]}
         )
         _fire_webhook("memory.imported", {"count": res["count"]})
+    observe_backup("import", "ok")
     return _ok(**res)
 
 
@@ -2718,7 +2924,14 @@ async def import_all(request: Request) -> Dict[str, Any]:
 # Assets whose change should invalidate the browser cache of index.html's
 # <link>/<script> URLs. The version is computed from their size+mtime so UI
 # deploys take effect without a manual `?v=` bump.
-_ASSET_FILES = ("styles.css", "redesign.css", "app.js", "sw.js", "manifest.webmanifest")
+_ASSET_FILES = (
+    "styles.css",
+    "redesign.css",
+    "reading-room.css",
+    "app.js",
+    "sw.js",
+    "manifest.webmanifest",
+)
 
 
 def _asset_version() -> str:

@@ -726,12 +726,15 @@ def export_cmd(
     """Export all memories to a zip (index.json + memories/<id>.md)."""
     from datetime import datetime
 
-    from .backup import export_bytes
+    from .backup import BackupError, export_bytes
 
     try:
         data = export_bytes(Config.load())
     except ConfigError as exc:
         console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    except BackupError as exc:
+        console.print(f"[red]Export failed: {exc}[/red]")
         raise typer.Exit(code=1)
     if not out:
         out = f"memory-export-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
@@ -743,7 +746,7 @@ def export_cmd(
 @app.command("import")
 def import_cmd(path: str = typer.Argument(..., help="Export zip to import.")) -> None:
     """Import memories from a zip (skips ids that already exist)."""
-    from .backup import import_bytes
+    from .backup import BackupError, import_bytes
 
     p = Path(path)
     if not p.exists():
@@ -754,12 +757,42 @@ def import_cmd(path: str = typer.Argument(..., help="Export zip to import.")) ->
     except ConfigError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
+    except BackupError as exc:
+        console.print(f"[red]Import rejected: {exc}[/red]")
+        raise typer.Exit(code=1)
     console.print(
         f"[green]Imported {res['count']}[/green] · "
         f"skipped {len(res['skipped'])} · errors {len(res['errors'])}"
     )
     if res["errors"]:
         _print_json(res["errors"][:20])
+
+
+# ── repair (read-only integrity report) ─────────────────────────────────
+@app.command("repair")
+def repair_cmd(
+    dry_run: bool = typer.Option(
+        True,
+        "--dry-run/--apply",
+        help="Report only (default). --apply is not implemented.",
+    ),
+) -> None:
+    """Report index/R2 inconsistencies without changing any data."""
+    if not dry_run:
+        console.print(
+            "[red]Destructive repair is not implemented; run with --dry-run.[/red]"
+        )
+        raise typer.Exit(code=2)
+    report = _run(_store().repair_report)
+    _print_json(report)
+    if report["consistent"]:
+        console.print("[green]Index and R2 are consistent.[/green]")
+    else:
+        console.print(
+            f"[yellow]{len(report['missing_objects'])} missing · "
+            f"{len(report['etag_mismatch'])} etag mismatches · "
+            f"{len(report['orphan_objects'])} orphans[/yellow]"
+        )
 
 
 # ── history / restore ───────────────────────────────────────────────────

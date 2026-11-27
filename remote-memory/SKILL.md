@@ -2,10 +2,10 @@
 name: remote-memory
 description: >-
   ALWAYS-ON global memory at https://llmcontext.duckdns.org. Use at session start, during work, and at
-  end of every substantial task. Supports HTTP API (Bearer token) and local MCP
-  tools (memory_store, memory_search, …). Recall preferences + relevant memory;
-  store/update durable knowledge; sync this skill; run skills-sync when available.
-  Triggers: remember, recall, save, decision, preference, setup, MCP, end of task.
+  end of every substantial task. Supports the hosted HTTP API (Bearer token) and
+  remote HTTP MCP at /api/mcp/ (memory_store, memory_search, …). Recall
+  preferences + relevant memory; store/update durable knowledge.
+  Triggers: remember, recall, save, decision, preference, MCP, end of task.
 ---
 
 # remote-memory — ALWAYS-ON skill
@@ -18,11 +18,11 @@ Use global memory on **every** session. Do **not** wait for the user to ask.
 | Mode | Best for | How you call it |
 |------|----------|-----------------|
 | **HTTP API** | Hosted server at `https://llmcontext.duckdns.org` | `curl` / `fetch` with `Authorization: Bearer …` |
-| **Local MCP** | Package on your machine + MCP-capable agent | Tool calls: `memory_store`, `memory_search`, … |
+| **Remote MCP** | MCP-over-HTTP clients | Streamable HTTP to `https://llmcontext.duckdns.org/api/mcp/` with the same Bearer token |
 
-Both modes use the same memory service and data. You can use one or both.
+Both modes talk to this hosted service. Do **not** document or configure self-hosted backends from this skill.
 
-### Path A — HTTP API (this hosted server)
+### Path A — HTTP API
 
 1. Admin UI → **API Tokens** → Create token (`memory:read`, `memory:write`, `memory:delete` as needed).
 2. Set environment:
@@ -35,114 +35,81 @@ Both modes use the same memory service and data. You can use one or both.
    curl -sS -H "Authorization: Bearer ${MEMORY_API_TOKEN}" "https://llmcontext.duckdns.org/api/memories?limit=3"
    ```
    Expect `{"ok":true,"rows":[...],...}`. The list key is **`rows`** (not `memories` / `results`).
-4. Install this skill file into your agent's skills dir (see **Install skill** below).
 
-### Path B — Local MCP server (Cursor, Claude Code, Codex, …)
+### Path B — Remote HTTP MCP
 
-1. Install the package (from the memory repo):
-   ```bash
-   cd <memory-repo>/server && pip install -e .
-   ```
-2. Configure MongoDB Atlas + Cloudflare R2:
-   ```bash
-   memory setup          # interactive wizard; tests both connections
-   memory setup --check  # verify later
-   ```
-   Credentials save to `~/.config/memory/creds.db` — **do not** put secrets in `mcp.json`.
-3. Register MCP with every detected tool:
-   ```bash
-   memory mcp install       # writes server entry for Cursor, Claude, Codex, …
-   memory mcp status        # Registered ✓ per tool
-   memory mcp install --dry-run   # preview only
-   ```
-4. Verify in your agent: call **`memory_stats()`** — should return counts without error.
+1. Prefer browser sign-in in clients that support OAuth: `claude mcp add --transport http memory https://llmcontext.duckdns.org/api/mcp/` then `/mcp` (or `claude mcp login memory`). No token to paste.
+2. Otherwise use the same Bearer API token as Path A.
+3. MCP endpoint: `https://llmcontext.duckdns.org/api/mcp/` (trailing slash required).
+4. Header when using a token: `Authorization: Bearer <token>`
+5. JSON-RPC methods: `initialize`, `tools/list`, `tools/call` with tool names below.
 
-#### MCP config snippets (if manual install needed)
+Example MCP client config:
 
-**Cursor** — `~/.cursor/mcp.json`:
 ```json
 {
   "mcpServers": {
-    "memory": {
-      "command": "python",
-      "args": ["-m", "memory_mcp.server"]
+    "cloud_memory": {
+      "type": "http",
+      "url": "https://llmcontext.duckdns.org/api/mcp/",
+      "headers": {
+        "Authorization": "Bearer mem_tok_…"
+      }
     }
   }
 }
 ```
-
-**Claude Code:**
-```bash
-claude mcp add memory -- python -m memory_mcp.server
-claude mcp list
-```
-
-**Codex / Copilot CLI:**
-```bash
-codex mcp add memory -- python -m memory_mcp.server
-```
-
-**Generic stdio MCP client** — server name should be `memory` so tools appear as `memory_store`, `memory_search`, etc.
 
 ### MCP tools reference
 
 | Tool | Purpose | When to use |
 |------|---------|-------------|
 | `memory_store` | Write a memory (markdown document + searchable index). Optional index-only `metadata` object. | User says remember/save, or you learn a durable fact/decision/preference. |
-| `memory_search` | Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews. | Session start, recall questions, before storing duplicates. Use mode=semantic when the query is natural language. |
+| `memory_search` | Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews. | Session start, recall questions, before storing duplicates. Use mode=semantic for natural language. |
 | `memory_get` | Fetch one memory's full markdown body. | A search preview matches — do not fetch every result. |
-| `memory_update` | Patch fields on an existing memory, incl. `metadata`. | Correcting or extending an existing memory — prefer over duplicate POST/store. |
+| `memory_update` | Patch fields on an existing memory, incl. `metadata`. | Correcting or extending an existing memory — prefer over duplicate store. |
 | `memory_delete` | Remove a memory permanently. | User asks to forget/remove, or content is obsolete. |
 | `memory_archive` | Soft-delete: hide from default list/search; content kept. | User wants a memory out of the way but possibly recoverable. |
 | `memory_unarchive` | Restore an archived memory to the active set. | Recalling or reviving a previously archived memory. |
 | `memory_list` | Browse/filter without full-text search. | Empty query browse by type, scope, or tags. |
-| `memory_stats` | Counts by type, scope, and project. | Health check after MCP install, or overview questions. |
-| `memory_download` | Download raw .md or presigned URL. | User wants the portable file outside the agent. |
+| `memory_stats` | Counts by type, scope, and project. | Health check or overview questions. |
+| `memory_download` | Download raw .md or a short-lived download URL. | User wants the portable file outside the agent. |
 
-**MCP workflow:** `memory_search(query="…", mode="hybrid")` → read previews → `memory_get(id)` only for the best match → `memory_update` if exists else `memory_store`.
-
-`memory_store` / `memory_update` also accept an optional `metadata` object (index-only; returned by search/get). HTTP-only extras with no MCP tool yet: compare-and-swap update (`If-Match` / `expected_version`, HTTP 412 on stale) and batch get (`POST /api/memories/batch`) — use the HTTP path in **HTTP API operations** below for those.
+**MCP workflow:** `memory_search` → read previews → `memory_get` for the best match → `memory_update` if exists else `memory_store`.
 
 **Search modes** (default `hybrid`):
 - HTTP: `GET /api/memories?q=…&mode=hybrid|semantic|keyword`
-- CLI: `memory search "…" --mode semantic`
 - MCP: `memory_search(query="…", mode="semantic")`
-- `hybrid` = keyword `$text` + vector meaning (RRF). `semantic` = meaning only. `keyword` = full-text only. Semantic/hybrid fall back to keyword if embeddings are off.
+- `hybrid` = keyword + meaning. `semantic` = meaning only. `keyword` = full-text only.
 
-## Configuration (HTTP)
+## Configuration
 
 - **Base URL:** `https://llmcontext.duckdns.org` (env `MEMORY_API_BASE`)
+- **MCP URL:** `https://llmcontext.duckdns.org/api/mcp/`
 - **Auth:** `Authorization: Bearer <token>`
 - Use the API token from env `MEMORY_API_TOKEN` (Bearer token issued in the memory admin UI → API Tokens).
-- **Token file (optional):** `~/.grok/skills/remote-memory/.env` — source when env unset:
-  `set -a && source "$HOME/.grok/skills/remote-memory/.env" && set +a`
-- **JSON guide:** `https://llmcontext.duckdns.org/api/guide` (includes MCP + HTTP setup)
-- **OpenAPI:** `https://llmcontext.duckdns.org/openapi.json` · **Swagger:** `https://llmcontext.duckdns.org/docs`
+- **JSON guide:** `https://llmcontext.duckdns.org/api/guide`
 - **This prompt:** `https://llmcontext.duckdns.org/api/skill-prompt` · **Skill pack:** `https://llmcontext.duckdns.org/api/skill-pack.zip`
 
 **Response envelope:** success `{"ok": true, ...}` · error `{"ok": false, "error": "..."}`.
-**HTTP 401** → token missing/expired (create in API Tokens). **403** → need broader scopes.
+**HTTP 401** → token missing/expired. **403** → missing scope or allowlist miss.
 
 ## ALWAYS-ON workflow (every session)
 
-1. **Recall at start** (do not wait to be asked):
+1. **Recall at start:**
    - HTTP: `GET /api/memories?type=preference&limit=20` and `GET /api/memories?q=<topic>&mode=hybrid&limit=20`
-   - MCP: `memory_search(query="", type="preference")` and `memory_search(query="<topic>", mode="hybrid")`
-   - Natural-language recall: add `mode=semantic` / `--mode semantic`.
-2. Show top **snippets**; fetch full body only when needed (`GET /api/memories/{id}` or `memory_get`).
+   - MCP: `memory_search` for preferences + topic (`mode=semantic` for natural language)
+2. Show top **snippets**; fetch full body only when needed.
 3. **During work** — store or update durable facts, decisions, preferences, tasks **same turn**.
-4. **Search before store** — if a match exists, `PATCH` / `memory_update`; else `POST` / `memory_store`.
+4. **Search before store** — update existing memory instead of duplicating.
 5. **Never** store secrets, passwords, API tokens, or private keys.
 
 ## End-of-task checklist (required)
 
-After every substantial task (feature, fix, review, setup, design decision):
+After every substantial task:
 
-1. **Update memory** — search first; `PATCH`/`memory_update` or `POST`/`memory_store` (`decision` / `fact` / `preference` preferred). One memory = one idea.
-2. **Sync remote-memory skill** to local tool dirs:
-   - From memory repo: `./scripts/sync-remote-skill.sh`
-   - Or: `curl -fsS "https://llmcontext.duckdns.org/api/skill-prompt?format=text" > ~/.cursor/skills/remote-memory/SKILL.md` (adjust path per tool).
-3. **skills-sync** — if installed, run at end of task after skill changes. If missing, search memory for `skills-sync` — do not skip silently.
+1. **Update memory** — search first; then update or store (`decision` / `fact` / `preference` preferred).
+2. **Refresh this skill** if needed: `curl -fsS "https://llmcontext.duckdns.org/api/skill-prompt?format=text" > …/remote-memory/SKILL.md`
 
 ## When to store / update
 
@@ -155,30 +122,26 @@ After every substantial task (feature, fix, review, setup, design decision):
 | PR review ledger / doc | `note` or `reference` | project |
 | Reusable snippet | `code` | project |
 
-Default scope **`global`** unless clearly project-specific. **Do not** store ephemeral scratch or secrets.
+Default scope **`global`** unless clearly project-specific.
 
 ## HTTP API operations
 
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET https://llmcontext.duckdns.org/api/memories?q={query}&mode=hybrid&type={optional}&scope={optional}&tag={optional}&project={optional}&limit=20&page=1
+GET https://llmcontext.duckdns.org/api/memories?q={query}&mode=hybrid&type={optional}&scope={optional}&tag={optional}&project={optional}&agent={optional}&since={ISO}&limit=20
 Authorization: Bearer ${MEMORY_API_TOKEN}
 ```
 
-- `mode`: `hybrid` (default) | `semantic` | `keyword`. Use `semantic` for meaning, `keyword` for exact terms.
-- `tag` (repeatable, OR) and `project` (exact) filter the index. Invalid type/scope/status/mode/empty tag or project → HTTP 400.
-- Omit `q` → newest first. Pagination: `page` (1-based), `limit` (1–200).
-- Response: `rows[]` (id, title, type, tags, scope, snippet, timestamps), `total`, `page`, `page_size`, `total_pages`.
+Pagination: `page`+`limit`, `skip`, or cursor `after=<next_cursor>` (list mode only).
+Response includes `next_cursor` when `has_next` is true.
 
-### 2. Get full memory (`memory:read`)
+### 2. Get (`memory:read`)
 
 ```http
 GET https://llmcontext.duckdns.org/api/memories/{id}
 Authorization: Bearer ${MEMORY_API_TOKEN}
 ```
-
-Returns `memory` with full `content` (markdown) and `version`.
 
 ### 2b. Batch get (`memory:read`)
 
@@ -189,8 +152,6 @@ Content-Type: application/json
 
 { "ids": ["id-1", "id-2"] }
 ```
-
-Up to 50 ids. Response: `memories[]` plus `errors[]` for missing or forbidden ids.
 
 ### 3. Store (`memory:write`)
 
@@ -210,22 +171,18 @@ Content-Type: application/json
 }
 ```
 
-`metadata` is stored on the search index and returned by GET. It is not copied into the memory's markdown body. PATCH replaces the whole metadata object when the field is present; omit it to leave metadata unchanged.
-
 ### 4. Update (`memory:write`)
 
 ```http
 PATCH https://llmcontext.duckdns.org/api/memories/{id}
 Authorization: Bearer ${MEMORY_API_TOKEN}
 Content-Type: application/json
-If-Match: 1
 
-{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "metadata": {"k": "v"}, "expected_version": 1 }
+{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "expected_version": 3 }
 ```
 
-Only send fields that change. Prefer `PATCH` over duplicate `POST`. `If-Match` may be a version integer or the document's ETag; stale values return HTTP 412. Omit the precondition for last-write-wins.
-
-A token may also be limited to projects, tags, or memory scopes (`global|project|agent|user`). Empty allowlists add no extra limit and combine with own/all. A query, read, store, or update outside that allowlist is HTTP 403.
+`expected_version` (or header `If-Match: <version>` / ETag) is compare-and-swap:
+a stale write returns HTTP 412 instead of overwriting a newer version.
 
 ### 5. Delete (`memory:delete`)
 
@@ -241,25 +198,34 @@ GET https://llmcontext.duckdns.org/api/stats
 Authorization: Bearer ${MEMORY_API_TOKEN}
 ```
 
-## Install / refresh this skill
+### 7. Lifecycle, history, links (`memory:write`, reads `memory:read`)
 
-```bash
-# preferred — from memory repo
-./scripts/sync-remote-skill.sh
-
-# or fetch live prompt
-curl -fsS "https://llmcontext.duckdns.org/api/skill-prompt?format=text" \
-  > ~/.cursor/skills/remote-memory/SKILL.md   # Claude: ~/.claude/skills/…, etc.
-
-# or download skill pack (SKILL.md + .env.example)
-curl -fsS -o skill-pack.zip "https://llmcontext.duckdns.org/api/skill-pack.zip"
+```http
+POST https://llmcontext.duckdns.org/api/memories/{id}/archive          # soft-delete (content kept)
+POST https://llmcontext.duckdns.org/api/memories/{id}/unarchive        # back to the active set
+POST https://llmcontext.duckdns.org/api/memories/bulk-archive            # body: {"ids": [...]}
+POST https://llmcontext.duckdns.org/api/memories/bulk-unarchive          # body: {"ids": [...]}
+GET  https://llmcontext.duckdns.org/api/memories/{id}/history?limit=20 # past versions (metadata)
+GET  https://llmcontext.duckdns.org/api/memories/{id}/history/1        # one version, with content
+POST https://llmcontext.duckdns.org/api/memories/{id}/restore          # body: {"version": 1}
+POST https://llmcontext.duckdns.org/api/memories/{id}/link             # body: {"related_id": "id"}
+POST https://llmcontext.duckdns.org/api/memories/{id}/unlink           # body: {"related_id": "id"}
+GET  https://llmcontext.duckdns.org/api/memories/{id}/related          # linked memories
+GET  https://llmcontext.duckdns.org/api/graph                            # nodes + edges
+GET  https://llmcontext.duckdns.org/api/memories/duplicates?threshold=0.9
+POST https://llmcontext.duckdns.org/api/memories/merge                   # body: {"keep_id": "id", "merge_ids": ["id"]}
+POST https://llmcontext.duckdns.org/api/memories/bulk-edit               # add_tags/remove_tags/scope/project by ids
+GET  https://llmcontext.duckdns.org/api/tags
+POST https://llmcontext.duckdns.org/api/tags/rename                      # body: {"from_tag": "a", "to_tag": "b"}
+POST https://llmcontext.duckdns.org/api/tags/delete                      # body: {"tag": "a"}
 ```
 
-## Quick curl checks (HTTP)
+All accept `Authorization: Bearer ${MEMORY_API_TOKEN}`; POST bodies are JSON.
+`duplicates` needs an embedding provider; `merge` archives the merged memories.
+
+## Quick curl checks
 
 ```bash
-set -a && source "$HOME/.grok/skills/remote-memory/.env" 2>/dev/null; set +a
-
 curl -sS -H "Authorization: Bearer ${MEMORY_API_TOKEN}" \
   "https://llmcontext.duckdns.org/api/memories?q=test&mode=semantic&limit=5"
 
@@ -267,9 +233,4 @@ curl -sS -X POST -H "Authorization: Bearer ${MEMORY_API_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"content":"Hello remote memory","type":"note","tags":["test"]}' \
   "https://llmcontext.duckdns.org/api/memories"
-
-curl -sS -X PATCH -H "Authorization: Bearer ${MEMORY_API_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{"title":"Hello remote memory (updated)"}' \
-  "https://llmcontext.duckdns.org/api/memories/<id>"
 ```

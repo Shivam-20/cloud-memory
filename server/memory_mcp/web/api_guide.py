@@ -346,6 +346,14 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
         },
         {
             "method": "GET",
+            "path": "/api/ready",
+            "auth": None,
+            "use": "Readiness probe: 200 only when the store is reachable and configured.",
+            "request": {"query": {}, "body": None},
+            "response_ok": {"ok": True, "ready": True},
+        },
+        {
+            "method": "GET",
             "path": "/api/guide",
             "auth": "memory:read (or public when MEMORY_PUBLIC_DOCS=1)",
             "use": "This document — public HTTP API + remote MCP guide as JSON.",
@@ -395,8 +403,9 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "auth": "memory:read",
             "use": (
                 "List or search memories. Empty q = recent list; non-empty q = search. "
-                "mode=hybrid (default) | semantic | keyword. Paginated. "
-                "tag (repeatable, OR) and project are exact filters. "
+                "mode=hybrid (default) | semantic | keyword. Paginated by page+limit, "
+                "skip, or cursor after=next_cursor (list only). "
+                "tag (repeatable, OR), project, and agent are exact filters. "
                 "Invalid type/scope/status/mode/tag/project → HTTP 400."
             ),
             "request": {
@@ -407,10 +416,14 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                     "scope": f"optional one of {MEMORY_SCOPES}",
                     "tag": "optional; repeatable; OR match on tags",
                     "project": "optional exact project name",
+                    "agent": "optional exact agent name",
+                    "days": "optional int; only memories from the last N days",
+                    "since": "optional ISO datetime lower bound",
                     "status": "active (default) | archived | all",
                     "limit": "page size 1–200 (default 20)",
                     "page": "1-based page number (default 1)",
                     "skip": "optional absolute offset (overrides page)",
+                    "after": "optional cursor from a previous next_cursor (list mode)",
                 },
                 "headers": {"Authorization": "Bearer <token>"},
                 "body": None,
@@ -436,6 +449,7 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
                 "total_pages": 3,
                 "has_prev": False,
                 "has_next": True,
+                "next_cursor": "opaque; pass as after= for the next page (list mode)",
             },
             "example": f'GET {b}/api/memories?q=auth&mode=semantic&tag=todo&project=memory&limit=10&page=1',
         },
@@ -633,6 +647,182 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
             "response_ok": {"ok": True, "purged": 3},
         },
         {
+            "method": "POST",
+            "path": "/api/memories/bulk-delete",
+            "auth": "memory:delete",
+            "use": "Permanently delete many memories by id. Forbidden/missing ids are listed in errors[].",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"ids": ["hex", "hex"]},
+            },
+            "response_ok": {"ok": True, "deleted": ["hex"], "errors": [], "count": 1},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/bulk-edit",
+            "auth": "memory:write",
+            "use": "Add/remove tags or set scope/project for many memories. Per-token allowlists are enforced per item.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {
+                    "ids": ["hex", "hex"],
+                    "add_tags": ["optional", "string array"],
+                    "remove_tags": ["optional", "string array"],
+                    "scope": f"optional; one of {MEMORY_SCOPES}",
+                    "project": "optional",
+                },
+            },
+            "response_ok": {
+                "ok": True,
+                "updated": ["hex"],
+                "errors": [{"id": "hex", "error": "forbidden"}],
+                "count": 1,
+            },
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories/{memory_id}/history",
+            "auth": "memory:read",
+            "use": "Past versions of a memory (metadata only), newest first.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "query": {"limit": "max versions 1–200 (default 20)"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "versions": [{"version": 1, "updated_at": "ISO-8601"}]},
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories/{memory_id}/history/{version}",
+            "auth": "memory:read",
+            "use": "Full snapshot of one past version, including content.",
+            "request": {
+                "path_params": {"memory_id": "hex id", "version": "integer version"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "version": {"version": 1, "content": "…"}},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/{memory_id}/restore",
+            "auth": "memory:write",
+            "use": "Restore a past version as current; the current state is snapshotted first.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"version": 1},
+            },
+            "response_ok": {"ok": True, "memory": {"id": "hex", "version": 3}},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/{memory_id}/link",
+            "auth": "memory:write",
+            "use": "Link this memory to another; requires write access to both.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"related_id": "hex id"},
+            },
+            "response_ok": {"ok": True, "memory": {"id": "hex", "links": ["hex"]}},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/{memory_id}/unlink",
+            "auth": "memory:write",
+            "use": "Remove a link between two memories.",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"related_id": "hex id"},
+            },
+            "response_ok": {"ok": True, "memory": {"id": "hex", "links": []}},
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories/{memory_id}/related",
+            "auth": "memory:read",
+            "use": "Memories linked from this one (owner/allowlist scoped).",
+            "request": {
+                "path_params": {"memory_id": "hex id"},
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "related": [{"id": "hex", "title": "…"}]},
+        },
+        {
+            "method": "GET",
+            "path": "/api/graph",
+            "auth": "memory:read",
+            "use": "Nodes + edges for the memory link graph (owner/allowlist scoped).",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "graph": {"nodes": [], "edges": []}},
+        },
+        {
+            "method": "GET",
+            "path": "/api/memories/duplicates",
+            "auth": "memory:read",
+            "use": "Near-duplicate groups by embedding cosine similarity. Requires an embedding provider.",
+            "request": {
+                "query": {
+                    "threshold": "similarity 0–1 (default 0.9)",
+                    "limit": "max groups (default 50)",
+                },
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "groups": [], "count": 0},
+        },
+        {
+            "method": "POST",
+            "path": "/api/memories/merge",
+            "auth": "memory:write",
+            "use": "Merge duplicates into keep_id: union tags + links, archive the merged ones.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"keep_id": "hex", "merge_ids": ["hex", "hex"]},
+            },
+            "response_ok": {"ok": True, "kept": "hex", "merged": ["hex"], "count": 1},
+        },
+        {
+            "method": "GET",
+            "path": "/api/tags",
+            "auth": "memory:read",
+            "use": "List tags with usage counts (owner/allowlist scoped).",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": None,
+            },
+            "response_ok": {"ok": True, "tags": [{"tag": "auth", "count": 3}]},
+        },
+        {
+            "method": "POST",
+            "path": "/api/tags/rename",
+            "auth": "memory:write",
+            "use": "Rename a tag everywhere; an existing target tag merges into it.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"from_tag": "auth", "to_tag": "security"},
+            },
+            "response_ok": {"ok": True, "count": 3},
+        },
+        {
+            "method": "POST",
+            "path": "/api/tags/delete",
+            "auth": "memory:write",
+            "use": "Remove a tag from every memory that has it.",
+            "request": {
+                "headers": {"Authorization": "Bearer <token>"},
+                "body": {"tag": "obsolete"},
+            },
+            "response_ok": {"ok": True, "count": 3},
+        },
+        {
             "method": "GET",
             "path": "/api/stats",
             "auth": "memory:read",
@@ -801,9 +991,12 @@ Default scope **`global`** unless clearly project-specific.
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&tag={{optional}}&project={{optional}}&limit=20&page=1
+GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&tag={{optional}}&project={{optional}}&agent={{optional}}&since={{ISO}}&limit=20
 Authorization: Bearer ${{{token_env}}}
 ```
+
+Pagination: `page`+`limit`, `skip`, or cursor `after=<next_cursor>` (list mode only).
+Response includes `next_cursor` when `has_next` is true.
 
 ### 2. Get (`memory:read`)
 
@@ -847,8 +1040,11 @@ PATCH {base}/api/memories/{{id}}
 Authorization: Bearer ${{{token_env}}}
 Content-Type: application/json
 
-{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"] }}
+{{ "title": "optional", "content": "optional", "tags": ["replaces full list when set"], "expected_version": 3 }}
 ```
+
+`expected_version` (or header `If-Match: <version>` / ETag) is compare-and-swap:
+a stale write returns HTTP 412 instead of overwriting a newer version.
 
 ### 5. Delete (`memory:delete`)
 
@@ -863,6 +1059,31 @@ Authorization: Bearer ${{{token_env}}}
 GET {base}/api/stats
 Authorization: Bearer ${{{token_env}}}
 ```
+
+### 7. Lifecycle, history, links (`memory:write`, reads `memory:read`)
+
+```http
+POST {base}/api/memories/{{id}}/archive          # soft-delete (content kept)
+POST {base}/api/memories/{{id}}/unarchive        # back to the active set
+POST {base}/api/memories/bulk-archive            # body: {{"ids": [...]}}
+POST {base}/api/memories/bulk-unarchive          # body: {{"ids": [...]}}
+GET  {base}/api/memories/{{id}}/history?limit=20 # past versions (metadata)
+GET  {base}/api/memories/{{id}}/history/1        # one version, with content
+POST {base}/api/memories/{{id}}/restore          # body: {{"version": 1}}
+POST {base}/api/memories/{{id}}/link             # body: {{"related_id": "id"}}
+POST {base}/api/memories/{{id}}/unlink           # body: {{"related_id": "id"}}
+GET  {base}/api/memories/{{id}}/related          # linked memories
+GET  {base}/api/graph                            # nodes + edges
+GET  {base}/api/memories/duplicates?threshold=0.9
+POST {base}/api/memories/merge                   # body: {{"keep_id": "id", "merge_ids": ["id"]}}
+POST {base}/api/memories/bulk-edit               # add_tags/remove_tags/scope/project by ids
+GET  {base}/api/tags
+POST {base}/api/tags/rename                      # body: {{"from_tag": "a", "to_tag": "b"}}
+POST {base}/api/tags/delete                      # body: {{"tag": "a"}}
+```
+
+All accept `Authorization: Bearer ${{{token_env}}}`; POST bodies are JSON.
+`duplicates` needs an embedding provider; `merge` archives the merged memories.
 
 ## Quick curl checks
 

@@ -1,5 +1,5 @@
 /* memory PWA — cache the shell; network-first for API with list fallback. */
-const SHELL = "memory-shell-v1";
+const SHELL = "memory-shell-v2";
 const DATA = "memory-data-v1";
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/static/logo.svg"];
 
@@ -14,6 +14,18 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== SHELL && k !== DATA).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("message", (event) => {
+  const data = event.data || {};
+  if (data.type !== "CLEAR_PRIVATE_CACHE") return;
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys.filter((k) => k.startsWith("memory-data-")).map((k) => caches.delete(k))
+      )
+    )
   );
 });
 

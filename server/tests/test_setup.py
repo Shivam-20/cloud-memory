@@ -29,6 +29,7 @@ def test_check_only_all_pass(monkeypatch):
     # Patch the check helpers to pass.
     monkeypatch.setattr(wiz, "_check_mongo", lambda c, con: True)
     monkeypatch.setattr(wiz, "_check_r2", lambda c, con: True)
+    monkeypatch.setattr(wiz, "_check_roundtrip", lambda c, con: True)
     code = wiz.run_setup(check_only=True, cfg=cfg)
     assert code == 0
 
@@ -42,6 +43,7 @@ def test_save_and_check_writes_file(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(wiz, "_check_mongo", lambda c, con: True)
     monkeypatch.setattr(wiz, "_check_r2", lambda c, con: True)
+    monkeypatch.setattr(wiz, "_check_roundtrip", lambda c, con: True)
     code = wiz._save_and_check(cfg, force=False, c=Console(quiet=True))
     assert code == 0
     # config_path() == tmp_path/config.toml when MEMORY_CONFIG_DIR=tmp_path
@@ -58,6 +60,7 @@ def test_save_and_check_registers_mcp_by_default(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(wiz, "_check_mongo", lambda c, con: True)
     monkeypatch.setattr(wiz, "_check_r2", lambda c, con: True)
+    monkeypatch.setattr(wiz, "_check_roundtrip", lambda c, con: True)
     calls = []
     monkeypatch.setattr(wiz.mcp_install, "install_all", lambda **kw: calls.append(kw) or ["claude"])
     code = wiz._save_and_check(cfg, force=False, c=Console(quiet=True), mcp=True)
@@ -74,6 +77,7 @@ def test_save_and_check_no_mcp_skips_registration(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(wiz, "_check_mongo", lambda c, con: True)
     monkeypatch.setattr(wiz, "_check_r2", lambda c, con: True)
+    monkeypatch.setattr(wiz, "_check_roundtrip", lambda c, con: True)
     calls = []
     monkeypatch.setattr(wiz.mcp_install, "install_all", lambda **kw: calls.append(kw))
     code = wiz._save_and_check(cfg, force=False, c=Console(quiet=True), mcp=False)

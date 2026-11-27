@@ -23,7 +23,7 @@ LOGIN_MAX_FAILURES = 5
 # Mutating /api/memories* methods that are not in the write/delete map.
 UNKNOWN_ROUTE_SCOPE = "__unknown_route__"
 
-PUBLIC_API_PATHS = {"/api/health", "/api/login", "/api/me", "/metrics"}
+PUBLIC_API_PATHS = {"/api/health", "/api/ready", "/api/login", "/api/me", "/metrics"}
 OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
 ADMIN_COOKIE_ONLY_PREFIXES = (
     "/api/config", "/api/test", "/api/tokens", "/api/audit",
@@ -177,6 +177,9 @@ def required_scope(method: str, path: str) -> Optional[str]:
         if path == prefix or path.startswith(prefix + "/"):
             return "__admin_cookie__"
     m = (method or "GET").upper()
+    if path == "/api/logout" and m == "POST":
+        # Any signed-in principal must be able to clear its own session.
+        return "__authenticated__"
     if path == "/api/schema":
         # Static form metadata (types/scopes/field labels) — non-secret, needed
         # by the UI for token sessions.
@@ -324,6 +327,28 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
             role = user_role(oauth_token.subject)
             if not role:
                 return None, "unauthorized"
+            if oauth_token.source_token_id:
+                source = TokenStore().get(oauth_token.source_token_id)
+                if source is None or source.status != "active":
+                    return None, "unauthorized"
+                ip = client_ip_from_request(request)
+                if not ip_allowed(ip or "0.0.0.0", source.allowed_ips):
+                    return None, "forbidden_ip"
+                allowed = set(ROLE_SCOPES.get(role, [])) & set(source.scopes)
+                scopes = [s for s in oauth_token.scopes if s in allowed]
+                return (
+                    AuthIdentity(
+                        kind="oauth",
+                        name=oauth_token.subject,
+                        scopes=scopes,
+                        token_id=source.id,
+                        memory_access=source.memory_access,
+                        allowed_projects=list(source.allowed_projects or []),
+                        allowed_tags=list(source.allowed_tags or []),
+                        allowed_memory_scopes=list(source.allowed_memory_scopes or []),
+                    ),
+                    None,
+                )
             scopes = [s for s in ROLE_SCOPES.get(role, []) if s in oauth_token.scopes]
             return (
                 AuthIdentity(
@@ -378,6 +403,8 @@ def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[st
         return None, "Forbidden: client IP not allowed for this token", 403
     if err or not identity:
         return None, "Unauthorized", 401
+    if scope == "__authenticated__":
+        return identity, None, 200
     if scope == "__admin_cookie__":
         if identity.kind != "admin":
             return None, "Forbidden: admin session required", 403

@@ -34,7 +34,7 @@ Prereqs: none. Deps: none.
 | Item | What | Status |
 |---|---|---|
 | Token usage analytics | `token_usage` counter bumped in `TokenStore.touch()`; `usage_totals`/`usage_series`; `GET /api/tokens/usage`; `memory token-usage`; per-token "N req/30d" in the UI | ✅ shipped |
-| Export / import / backup | `memory_mcp/backup.py` (zip: `manifest.json` + `index.json` + `memories/<id>.md`); `GET /api/export`, `POST /api/import`; `memory export/import`; UI "Export backup" link | ✅ shipped |
+| Export / import / backup | `memory_mcp/backup.py` (zip v2: checksummed `manifest.json` + `index.json` + `memories/<id>.md`); strict import validates size/count/member set/SHA-256 before any write (`strict=False` accepts legacy v1 with reported substitutions); bounds on archive (100 MB), members (10k), per-member (10 MB), and total uncompressed (500 MB); `GET /api/export`, bounded streaming `POST /api/import`; `memory export/import`; UI "Export backup" link | ✅ shipped |
 | Webhooks log + test | `memory_mcp/webhooks.py` (bounded delivery log); `GET /api/webhooks`, `POST /api/webhooks/test`; Tokens-tab Webhooks panel | ✅ shipped |
 | Webhook management | Admin-managed webhook targets (SQLite `webhooks` table) with per-hook event filters + enable toggle; CRUD + per-hook test under `/api/webhooks` (admin cookie); fan-out alongside `MEMORY_WEBHOOK_URL` | ✅ shipped |
 
@@ -42,6 +42,28 @@ Note: usage is counted at the token layer (`touch` on every authenticated
 request). Webhook targets = `MEMORY_WEBHOOK_URL` (env, host-level, always on
 when set) **plus** webhooks added in the Tokens-tab Webhooks panel; the UI
 shows status, managed targets, recent deliveries, and can send tests.
+Writes are lost-update safe: `MemoryStore.update()` always compare-and-swaps on
+the version it read, and a failed explicit-ID create never deletes an R2 object
+that a racing writer may own. `memory repair --dry-run` reports missing R2
+bodies, ETag mismatches, and orphan `memories/*.md` objects without changing
+anything (destructive repair is intentionally not implemented).
+Health probes are split: `/api/health` is process liveness (always 200) while
+`/api/ready` returns 200 only when Mongo and R2 answer, else 503 with stable
+`mongo_unavailable` / `r2_unavailable` codes and no config or exception text.
+Critical endpoint failures (export/import) return explicit status codes with a
+`request_id` correlation token instead of HTTP 200 error envelopes.
+`/metrics` adds a bounded request-latency histogram
+(`memory_http_request_duration_seconds`), dependency-failure counters
+(`memory_dependency_failures_total`, fed by `/api/ready`), and backup outcome
+counters (`memory_backup_operations_total`). The rate limiter sweeps idle
+identities, and `/oauth/register` has its own per-IP fixed-window bucket so
+anonymous client registration stays throttled even with the general limiter
+disabled.
+Deploys are staged: `scripts/deploy-oci.sh` installs each build into
+`/opt/memory-releases/<id>` (own venv), flips the `/opt/memory/current`
+symlink atomically, gates on `/api/ready` plus an optional bearer CRUD smoke,
+and rolls back to the previous release on failure; `MEMORY_DEPLOY_DRY_RUN=1`
+prints every command without SSH or restart.
 
 ## Phase 2 — Semantic search  *(✅ shipped)*
 
@@ -93,6 +115,10 @@ Touches auth, tokens, UI; treat as a project.
 - ✅ **Obsidian / Notion / bookmarks import** — `memory import-notes`.
 - ✅ **`GET /metrics`** Prometheus text + `GET /api/metrics` JSON. Uptime probe remains `scripts/uptime-check.sh`.
 - ✅ **Rate limiting** — `MEMORY_RATE_LIMIT_PER_MIN` (default off).
+- ✅ **Hosted vs self-hosted onboarding** — `memory setup` prompts for a mode;
+  hosted validates a Bearer `GET /api/memories?limit=1` and never asks for
+  Mongo/R2, self-hosted must pass a store→search→get→delete probe (deleted in
+  `finally`) before the config is written.
 - ✅ **PWA** — `/manifest.webmanifest` + `/sw.js` (offline read of cached list).
 - ⬜ Slack bot, Chrome “save this”, save-links wiring.
 - ⬜ Hosted Prometheus scrape + Grafana.

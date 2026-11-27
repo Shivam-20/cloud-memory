@@ -73,11 +73,14 @@ Two stores, clean separation of concerns:
 
 ## Requirements
 
-- **Python 3.9+**
-- **MongoDB Atlas** cluster (free M0 is fine) — [create one](https://www.mongodb.com/atlas)
-- **Cloudflare R2** — account ID + API token (Object Read & Write)
+Choose one shape during `memory setup`:
 
-Detailed provisioning: [`references/setup.md`](references/setup.md)
+| Mode | You need | `memory setup` validates |
+|---|---|---|
+| **Hosted** (remote API) | Python 3.10+, an account token from the hosted UI | `GET /api/memories?limit=1` with your Bearer token |
+| **Self-hosted** | Python 3.10+, MongoDB Atlas, Cloudflare R2 | both connections **and** a store→search→get→delete round trip |
+
+Detailed provisioning (self-hosted): [`references/setup.md`](references/setup.md)
 
 ---
 
@@ -91,7 +94,7 @@ cd memory
 # 2. Install server + CLI
 cd server && pip install -e . && cd ..
 
-# 3. Configure credentials (interactive; tests both connections)
+# 3. Configure (pick "hosted" or "self-hosted" when prompted)
 memory setup
 # modern web UI (opens in your browser: light/dark, validation, memories browser):
 memory setup --web     # or simply:  memory ui
@@ -103,8 +106,10 @@ memory setup --check
 memory config show    # secrets masked
 ```
 
-Config is saved to `~/.config/memory/config.toml` (non-secret settings) and
-`~/.config/memory/creds.db` (backend credentials, SQLite), both mode `0600`.  
+Hosted mode only stores `MEMORY_API_BASE` + `MEMORY_API_TOKEN`; self-hosted mode
+stores the Mongo/R2 credentials below. Config is saved to
+`~/.config/memory/config.toml` (non-secret settings) and
+`~/.config/memory/creds.db` (credentials, SQLite), both mode `0600`.
 Env vars always override both files — see [`.env.example`](.env.example).
 
 ### Wire into your agents
@@ -122,6 +127,7 @@ Bearer token — no local Mongo/R2 credentials required:
 
 export MEMORY_API_BASE="https://llmcontext.duckdns.org"
 export MEMORY_API_TOKEN="mem_tok_…"   # admin UI → API Tokens
+# Remote MCP (Streamable HTTP): https://llmcontext.duckdns.org/api/mcp/
 ```
 
 **Option B — local MCP skill** (stdio tools talking to Mongo + R2 on this machine):

@@ -11,18 +11,72 @@ directly, while a human can run the equivalent CLI command.
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp.server import MCPServer
 
+from .access import (
+    assert_write_allowed,
+    can_access,
+    memory_constraint,
+    memory_owner,
+)
 from .config import Config, ConfigError
-from .store import MemoryStore
+from .store import MemoryStore, NotFound
 
 log = logging.getLogger(__name__)
 
 # Single shared store per server process.
 _store: Optional[MemoryStore] = None
+
+_request_identity: ContextVar[Optional[object]] = ContextVar(
+    "memory_request_identity", default=None
+)
+_remote_request: ContextVar[bool] = ContextVar(
+    "memory_remote_request", default=False
+)
+
+
+def current_identity() -> Optional[object]:
+    """Authenticated identity for the active remote request, if any."""
+    return _request_identity.get()
+
+
+def remote_identity() -> bool:
+    """Whether the active tool call arrived through the remote HTTP MCP proxy."""
+    return _remote_request.get()
+
+
+def set_request_identity(identity: object) -> Tuple[Any, Any]:
+    """Bind request identity for remote MCP execution."""
+    return _request_identity.set(identity), _remote_request.set(True)
+
+
+def reset_request_identity(tokens: Tuple[Any, Any]) -> None:
+    """Restore the pre-request context after the remote MCP call finishes."""
+    identity_token, remote_token = tokens
+    _request_identity.reset(identity_token)
+    _remote_request.reset(remote_token)
+
+
+def _require_identity() -> Optional[object]:
+    """Remote calls fail closed; local stdio calls stay unrestricted."""
+    identity = current_identity()
+    if remote_identity() and identity is None:
+        raise PermissionError("Unauthorized")
+    return identity
+
+
+def _visible_memory(memory_id: str):
+    """Fetch a memory and enforce the caller's ownership/allowlist policy."""
+    identity = _require_identity()
+    store = _store_obj()
+    doc = store.get(memory_id, include_content=False)
+    if not can_access(identity, doc):
+        raise PermissionError("Memory not found or not accessible")
+    return store, doc, identity
 
 
 def _store_obj() -> MemoryStore:
@@ -67,8 +121,16 @@ def create_server() -> MCPServer:
             metadata: Freeform key/value extras.
         Returns the created memory (JSON).
         """
+        identity = _require_identity()
+        store = _store_obj()
+        values = {
+            "project": project,
+            "scope": scope or store.default_scope,
+            "tags": list(tags or []),
+        }
+        assert_write_allowed(identity, values)
         return _json(
-            _store_obj().store(
+            store.store(
                 content=content,
                 title=title,
                 type=type,
@@ -78,6 +140,7 @@ def create_server() -> MCPServer:
                 agent=agent,
                 source=source,
                 metadata=metadata,
+                owner=memory_owner(identity),
             )
         )
 
@@ -106,6 +169,7 @@ def create_server() -> MCPServer:
         mode_v = (mode or "hybrid").strip().lower()
         if mode_v not in ("keyword", "semantic", "hybrid"):
             mode_v = "hybrid"
+        identity = _require_identity()
         return _json(
             _store_obj().search(
                 query,
@@ -115,6 +179,8 @@ def create_server() -> MCPServer:
                 type=type,
                 limit=limit,
                 mode=mode_v,
+                owner=memory_owner(identity),
+                constraint=memory_constraint(identity),
             )
         )
 
@@ -127,7 +193,8 @@ def create_server() -> MCPServer:
             memory_id: The memory id.
             include_content: If False, return metadata only (no R2 fetch).
         """
-        return _json(_store_obj().get(memory_id, include_content=include_content))
+        store, _doc, _identity = _visible_memory(memory_id)
+        return _json(store.get(memory_id, include_content=include_content))
 
     # ── memory_download ──────────────────────────────────────────────
     @mcp.tool()
@@ -139,7 +206,8 @@ def create_server() -> MCPServer:
             url: If True, return a presigned URL (default R2_PRESIGN_TTL) instead
                  of fetching the content inline.
         """
-        return _json(_store_obj().download(memory_id, url=url))
+        store, _doc, _identity = _visible_memory(memory_id)
+        return _json(store.download(memory_id, url=url))
 
     # ── memory_update ────────────────────────────────────────────────
     @mcp.tool()
@@ -159,8 +227,15 @@ def create_server() -> MCPServer:
 
         Only provided fields are changed; omitted fields keep their current value.
         """
+        store, doc, identity = _visible_memory(memory_id)
+        values = {
+            "project": project if project is not None else doc.get("project"),
+            "scope": scope if scope is not None else doc.get("scope"),
+            "tags": list(tags if tags is not None else (doc.get("tags") or [])),
+        }
+        assert_write_allowed(identity, values)
         return _json(
-            _store_obj().update(
+            store.update(
                 memory_id,
                 content=content,
                 title=title,
@@ -178,18 +253,21 @@ def create_server() -> MCPServer:
     @mcp.tool()
     def memory_delete(memory_id: str) -> str:
         """Delete a memory from both MongoDB and R2."""
-        return _json(_store_obj().delete(memory_id))
+        store, _doc, _identity = _visible_memory(memory_id)
+        return _json(store.delete(memory_id))
 
     # ── memory_archive / memory_unarchive ────────────────────────────
     @mcp.tool()
     def memory_archive(memory_id: str) -> str:
         """Archive a memory (soft-delete; content kept and recoverable)."""
-        return _json(_store_obj().archive(memory_id))
+        store, _doc, _identity = _visible_memory(memory_id)
+        return _json(store.archive(memory_id))
 
     @mcp.tool()
     def memory_unarchive(memory_id: str) -> str:
         """Restore an archived memory to the active set."""
-        return _json(_store_obj().unarchive(memory_id))
+        store, _doc, _identity = _visible_memory(memory_id)
+        return _json(store.unarchive(memory_id))
 
     # ── memory_list ──────────────────────────────────────────────────
     @mcp.tool()
@@ -208,10 +286,13 @@ def create_server() -> MCPServer:
             status: "active" (default) | "archived" | "all".
             limit: Max results (1–500, default 50).
         """
+        identity = _require_identity()
         return _json(
             _store_obj().list(
                 tags=tags, scope=scope, project=project, type=type,
                 status=status, limit=limit,
+                owner=memory_owner(identity),
+                constraint=memory_constraint(identity),
             )
         )
 
@@ -219,7 +300,13 @@ def create_server() -> MCPServer:
     @mcp.tool()
     def memory_stats() -> str:
         """Aggregate counts by type / scope / project."""
-        return _json(_store_obj().stats())
+        identity = _require_identity()
+        return _json(
+            _store_obj().stats(
+                owner=memory_owner(identity),
+                constraint=memory_constraint(identity),
+            )
+        )
 
     # ── Tool Change Capability & Notifications ───────────────────────
     # Advertise tools.listChanged per MCP specification and provide

@@ -376,12 +376,23 @@ class MemoryStore:
         try:
             self._coll.insert_one(doc)
         except Exception:
-            # Mongo failed after R2 wrote — clean up the orphan object.
-            log.exception("store: Mongo insert failed for %s; cleaning R2", mid)
+            # Mongo failed after R2 wrote. A concurrent explicit-ID create may
+            # have won the index race and already own the R2 key, so never
+            # delete here: leave the object for `memory repair`.
+            log.exception("store: Mongo insert failed for %s", mid)
             try:
-                self._r2.delete(key)
-            except R2Error:
-                log.warning("store: could not clean orphan R2 object %s", key)
+                existing = self._coll.find_one({"_id": mid}, {"r2_etag": 1})
+            except Exception:  # noqa: BLE001 — deciding whether R2 is shared
+                existing = None
+            if existing is not None:
+                log.error(
+                    "store: explicit-id create for %s lost a race; leaving R2 untouched",
+                    mid,
+                )
+            else:
+                log.warning(
+                    "store: retaining orphan R2 object %s for `memory repair`", key
+                )
             raise StoreError(f"Failed to index memory {mid}") from None
         return schema.public_view(doc)
 
@@ -532,6 +543,33 @@ class MemoryStore:
             return self._keyword_search(q, base_filt, limit_n, skip_n)
 
     # ── Embeddings (semantic search) ─────────────────────────────────
+    def embedding_status(self) -> Dict[str, Any]:
+        """Embedding coverage for the configured model (read-only counts)."""
+        configured = self._embedder is not None
+        model = (self._cfg.embedding_model or "") if configured else ""
+        total = current = missing = stale = 0
+        try:
+            for doc in self._coll.find(
+                {}, {"_id": 0, "embedding": 1, "embedding_model": 1}
+            ):
+                total += 1
+                if not doc.get("embedding"):
+                    missing += 1
+                elif (doc.get("embedding_model") or "") == self._cfg.embedding_model:
+                    current += 1
+                else:
+                    stale += 1
+        except Exception:  # noqa: BLE001 — status must never fail the dashboard
+            log.warning("embedding status failed", exc_info=True)
+        return {
+            "configured": configured,
+            "model": model,
+            "total": total,
+            "current": current,
+            "missing": missing,
+            "stale": stale,
+        }
+
     def embed_backfill(self, *, limit: Optional[int] = None) -> Dict[str, int]:
         """Embed memories that lack an embedding (or use another model)."""
         if self._embedder is None:
@@ -824,13 +862,15 @@ class MemoryStore:
         update_set["version"] = current_ver + 1
 
         mongo_filt: Dict[str, Any] = {"_id": memory_id}
-        if expected_version is not None or expected_etag is not None:
-            if doc.get("version") is None:
-                mongo_filt["version"] = {"$exists": False}
-            else:
-                mongo_filt["version"] = current_ver
-            if expected_etag is not None:
-                mongo_filt["r2_etag"] = expected_etag
+        # Compare-and-swap is unconditional: even without a client-supplied
+        # version, a concurrent writer between our read and this update must
+        # make us lose instead of silently overwriting its result.
+        if doc.get("version") is None:
+            mongo_filt["version"] = {"$exists": False}
+        else:
+            mongo_filt["version"] = current_ver
+        if expected_etag is not None:
+            mongo_filt["r2_etag"] = expected_etag
 
         try:
             updated = self._coll.find_one_and_update(
@@ -843,10 +883,8 @@ class MemoryStore:
             self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
-            if expected_version is not None or expected_etag is not None:
-                self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
-                raise Conflict("version mismatch")
-            raise NotFound(memory_id)
+            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+            raise Conflict("version mismatch")
         return schema.public_view(updated)
 
     def _restore_r2_snapshot(
@@ -900,6 +938,45 @@ class MemoryStore:
         except R2Error:
             log.warning("delete: R2 cleanup failed for %s", key)
         return {"id": memory_id, "deleted": True}
+
+    # ── Integrity report (read-only) ─────────────────────────────────
+    def repair_report(self) -> Dict[str, Any]:
+        """Report index/R2 inconsistencies. Never mutates anything.
+
+        Detects Mongo docs whose R2 body is missing, ETag mismatches between
+        the index and R2, and `memories/*.md` objects with no Mongo doc.
+        """
+        docs = list(
+            self._coll.find({}, {"_id": 1, "r2_key": 1, "r2_etag": 1})
+        )
+        indexed: Dict[str, Any] = {}
+        missing: List[Dict[str, Any]] = []
+        mismatch: List[Dict[str, Any]] = []
+        for doc in docs:
+            mid = doc.get("_id")
+            key = doc.get("r2_key") or schema.r2_key_for(mid)
+            indexed[key] = mid
+            info = self._r2.head(key)
+            if info is None:
+                missing.append({"id": mid, "r2_key": key})
+                continue
+            want = (doc.get("r2_etag") or "").strip('"')
+            got = (info.get("etag") or "").strip('"')
+            if want and got and want != got:
+                mismatch.append(
+                    {"id": mid, "r2_key": key, "index_etag": want, "r2_etag": got}
+                )
+        orphans = [
+            {"r2_key": key} for key in self._r2.list_md() if key not in indexed
+        ]
+        return {
+            "docs": len(docs),
+            "r2_objects": len(indexed) + len(orphans),
+            "missing_objects": missing,
+            "etag_mismatch": mismatch,
+            "orphan_objects": orphans,
+            "consistent": not (missing or mismatch or orphans),
+        }
 
     # ── Archive / restore ────────────────────────────────────────────
     def archive(self, memory_id: str) -> Dict[str, Any]:
@@ -1206,18 +1283,37 @@ class MemoryStore:
         )
         return self.get(memory_id, include_content=False)
 
-    def related(self, memory_id: str, *, include_incoming: bool = True) -> List[Dict[str, Any]]:
-        """Previews of linked memories (outgoing links + incoming, unless disabled)."""
+    def related(
+        self,
+        memory_id: str,
+        *,
+        include_incoming: bool = True,
+        owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Previews of linked memories (outgoing links + incoming, unless disabled).
+
+        ``owner`` and ``constraint`` scope both outgoing and incoming links so a
+        restricted caller never sees memories outside its policy.
+        """
         doc = self._require(memory_id)
         ids = list(doc.get("related_ids") or [])
         if include_incoming:
-            for d in self._coll.find({"related_ids": memory_id}, {"_id": 1}):
+            incoming: Dict[str, Any] = {"related_ids": memory_id}
+            if owner is not None:
+                incoming["owner"] = owner
+            incoming = _with_constraint(incoming, constraint)
+            for d in self._coll.find(incoming, {"_id": 1}):
                 rid = str(d["_id"])
                 if rid not in ids:
                     ids.append(rid)
         out: List[Dict[str, Any]] = []
         for rid in ids:
-            d = self._coll.find_one({"_id": rid})
+            lookup: Dict[str, Any] = {"_id": rid}
+            if owner is not None:
+                lookup["owner"] = owner
+            lookup = _with_constraint(lookup, constraint)
+            d = self._coll.find_one(lookup)
             if not d:
                 continue
             view = schema.public_view(d)

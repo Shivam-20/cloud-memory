@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -88,6 +88,11 @@ class OAuthCode:
     redirect_uri: str
     challenge: str
     expires_at: int
+    source_token_id: Optional[str] = None
+    memory_access: str = "all"
+    allowed_projects: List[str] = field(default_factory=list)
+    allowed_tags: List[str] = field(default_factory=list)
+    allowed_memory_scopes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -101,6 +106,38 @@ class OAuthToken:
     expires_at: int
     revoked_at: Optional[int]
     family_id: str
+    source_token_id: Optional[str] = None
+    memory_access: str = "all"
+    allowed_projects: List[str] = field(default_factory=list)
+    allowed_tags: List[str] = field(default_factory=list)
+    allowed_memory_scopes: List[str] = field(default_factory=list)
+
+
+_CODE_EXTRA = {
+    "source_token_id": "TEXT",
+    "memory_access": "TEXT NOT NULL DEFAULT 'all'",
+    "allowed_projects": "TEXT",
+    "allowed_tags": "TEXT",
+    "allowed_memory_scopes": "TEXT",
+}
+
+_TOKEN_EXTRA = {
+    "source_token_id": "TEXT",
+    "memory_access": "TEXT NOT NULL DEFAULT 'all'",
+    "allowed_projects": "TEXT",
+    "allowed_tags": "TEXT",
+    "allowed_memory_scopes": "TEXT",
+}
+
+
+def _ensure_columns(
+    conn: sqlite3.Connection, table: str, columns: Dict[str, str]
+) -> None:
+    """Add nullable/defaulted columns to pre-existing SQLite tables."""
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, decl in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 class OAuthTokenStore:
@@ -141,7 +178,12 @@ class OAuthTokenStore:
               redirect_uri TEXT NOT NULL,
               challenge TEXT NOT NULL,
               expires_at INTEGER NOT NULL,
-              used_at INTEGER
+              used_at INTEGER,
+              source_token_id TEXT,
+              memory_access TEXT NOT NULL DEFAULT 'all',
+              allowed_projects TEXT,
+              allowed_tags TEXT,
+              allowed_memory_scopes TEXT
             )"""
         )
         conn.execute(
@@ -156,9 +198,16 @@ class OAuthTokenStore:
               expires_at INTEGER NOT NULL,
               revoked_at INTEGER,
               created_at INTEGER NOT NULL,
-              last_used_at INTEGER
+              last_used_at INTEGER,
+              source_token_id TEXT,
+              memory_access TEXT NOT NULL DEFAULT 'all',
+              allowed_projects TEXT,
+              allowed_tags TEXT,
+              allowed_memory_scopes TEXT
             )"""
         )
+        _ensure_columns(conn, "oauth_codes", _CODE_EXTRA)
+        _ensure_columns(conn, "oauth_tokens", _TOKEN_EXTRA)
         conn.execute(
             """CREATE TABLE IF NOT EXISTS oauth_consents (
               subject TEXT NOT NULL,
@@ -263,10 +312,20 @@ class OAuthTokenStore:
         redirect_uri: str,
         challenge: str,
         ttl: int = DEFAULT_CODE_TTL,
+        *,
+        source_token_id: Optional[str] = None,
+        memory_access: str = "all",
+        allowed_projects: Optional[Sequence[str]] = None,
+        allowed_tags: Optional[Sequence[str]] = None,
+        allowed_memory_scopes: Optional[Sequence[str]] = None,
     ) -> None:
         with closing(self._connect()) as conn:
             conn.execute(
-                """INSERT INTO oauth_codes VALUES (?,?,?,?,?,?,?,?,NULL)""",
+                """INSERT INTO oauth_codes
+                   (code_hash, client_id, subject, scopes, resource, redirect_uri,
+                    challenge, expires_at, used_at, source_token_id, memory_access,
+                    allowed_projects, allowed_tags, allowed_memory_scopes)
+                   VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)""",
                 (
                     _hash(code),
                     client_id,
@@ -276,6 +335,11 @@ class OAuthTokenStore:
                     redirect_uri,
                     challenge,
                     _now() + max(1, int(ttl)),
+                    source_token_id,
+                    memory_access,
+                    json.dumps(list(allowed_projects or [])),
+                    json.dumps(list(allowed_tags or [])),
+                    json.dumps(list(allowed_memory_scopes or [])),
                 ),
             )
             conn.commit()
@@ -317,6 +381,11 @@ class OAuthTokenStore:
             redirect_uri=row["redirect_uri"],
             challenge=row["challenge"],
             expires_at=row["expires_at"],
+            source_token_id=row["source_token_id"],
+            memory_access=row["memory_access"] or "all",
+            allowed_projects=_json_list(row["allowed_projects"]),
+            allowed_tags=_json_list(row["allowed_tags"]),
+            allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
         )
 
     # ── tokens ─────────────────────────────────────────────────────────
@@ -329,6 +398,12 @@ class OAuthTokenStore:
         family_id: Optional[str] = None,
         access_ttl: int = DEFAULT_ACCESS_TTL,
         refresh_ttl: int = DEFAULT_REFRESH_TTL,
+        *,
+        source_token_id: Optional[str] = None,
+        memory_access: str = "all",
+        allowed_projects: Optional[Sequence[str]] = None,
+        allowed_tags: Optional[Sequence[str]] = None,
+        allowed_memory_scopes: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         family = family_id or secrets.token_hex(16)
         access = _random(ACCESS_PREFIX)
@@ -336,7 +411,12 @@ class OAuthTokenStore:
         now = _now()
         with closing(self._connect()) as conn:
             conn.executemany(
-                """INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL)""",
+                """INSERT INTO oauth_tokens
+                   (token_hash, family_id, kind, subject, client_id, scopes,
+                    resource, expires_at, revoked_at, created_at, last_used_at,
+                    source_token_id, memory_access, allowed_projects,
+                    allowed_tags, allowed_memory_scopes)
+                   VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,?,?,?,?,?)""",
                 [
                     (
                         _hash(token),
@@ -348,6 +428,11 @@ class OAuthTokenStore:
                         resource,
                         now + ttl,
                         now,
+                        source_token_id,
+                        memory_access,
+                        json.dumps(list(allowed_projects or [])),
+                        json.dumps(list(allowed_tags or [])),
+                        json.dumps(list(allowed_memory_scopes or [])),
                     )
                     for token, kind, ttl in (
                         (access, "access", access_ttl),
@@ -384,6 +469,11 @@ class OAuthTokenStore:
             expires_at=row["expires_at"],
             revoked_at=row["revoked_at"],
             family_id=row["family_id"],
+            source_token_id=row["source_token_id"],
+            memory_access=row["memory_access"] or "all",
+            allowed_projects=_json_list(row["allowed_projects"]),
+            allowed_tags=_json_list(row["allowed_tags"]),
+            allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
         )
 
     @staticmethod
@@ -438,6 +528,11 @@ class OAuthTokenStore:
                 expires_at=row["expires_at"],
                 revoked_at=row["revoked_at"],
                 family_id=row["family_id"],
+                source_token_id=row["source_token_id"],
+                memory_access=row["memory_access"] or "all",
+                allowed_projects=_json_list(row["allowed_projects"]),
+                allowed_tags=_json_list(row["allowed_tags"]),
+                allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
             )
             valid = self._usable(rec, resource) and hmac.compare_digest(
                 str(row["client_id"]), client_id or ""
@@ -457,6 +552,11 @@ class OAuthTokenStore:
             family_id=rec.family_id,
             access_ttl=access_ttl,
             refresh_ttl=refresh_ttl,
+            source_token_id=rec.source_token_id,
+            memory_access=rec.memory_access,
+            allowed_projects=rec.allowed_projects,
+            allowed_tags=rec.allowed_tags,
+            allowed_memory_scopes=rec.allowed_memory_scopes,
         )
 
     def revoke(self, token: str) -> bool:

@@ -11,8 +11,10 @@ import html
 import json
 import os
 import secrets
+import threading
+import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -36,6 +38,36 @@ router = APIRouter()
 
 SCOPES = ("memory:read", "memory:write", "memory:delete")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
+
+# Anonymous dynamic-client registrations get their own fixed-window bucket so
+# they stay throttled even when the general API limiter is disabled.
+REGISTER_LIMIT = 10
+REGISTER_WINDOW_SEC = 60.0
+_register_lock = threading.Lock()
+_register_hits: Dict[str, Tuple[int, float]] = {}
+
+
+def reset_register_limiter_for_tests() -> None:
+    with _register_lock:
+        _register_hits.clear()
+
+
+def _register_allowed(ip: str) -> bool:
+    now = time.time()
+    with _register_lock:
+        count, start = _register_hits.get(ip, (0, now))
+        if now - start >= REGISTER_WINDOW_SEC:
+            count, start = 0, now
+        count += 1
+        _register_hits[ip] = (count, start)
+        if len(_register_hits) > 1024:
+            for key in [
+                k
+                for k, (_n, s) in _register_hits.items()
+                if now - s >= REGISTER_WINDOW_SEC
+            ]:
+                del _register_hits[key]
+        return count <= REGISTER_LIMIT
 
 
 def _env_int(name: str, default: int) -> int:
@@ -228,6 +260,8 @@ def _login_html(
         )
 
     is_token_active = active_tab == "token"
+    password_hidden = ' style="display:none;"' if is_token_active else ""
+    token_hidden = "" if is_token_active else ' style="display:none;"'
 
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
@@ -336,13 +370,13 @@ def _login_html(
         "<form method='post' action='/oauth/authorize' id='auth-form'>"
         f"{hidden}"
         f"<input type='hidden' name='auth_mode' id='auth_mode' value='{'token' if is_token_active else 'password'}'>"
-        f"<div id='section-password' class='auth-section'{' style=\"display:none;\"' if is_token_active else ''}>"
+        f"<div id='section-password' class='auth-section'{password_hidden}>"
         "<div class='field'><label for='username'>Username</label>"
         f"<input id='username' name='username' type='text' autocomplete='username' placeholder='admin'{'' if is_token_active else ' required'}></div>"
         "<div class='field'><label for='password'>Password</label>"
         f"<input id='password' name='password' type='password' autocomplete='current-password' placeholder='••••••••'{'' if is_token_active else ' required'}></div>"
         "</div>"
-        f"<div id='section-token' class='auth-section'{'' if is_token_active else ' style=\"display:none;\"'}>"
+        f"<div id='section-token' class='auth-section'{token_hidden}>"
         "<div class='field'><label for='token'>Personal / Agent API Token</label>"
         f"<input id='token' name='token' type='password' autocomplete='off' placeholder='mem_tok_...' spellcheck='false'{' required' if is_token_active else ''}>"
         "<p class='field-hint'>Paste an existing API token (<code>mem_...</code>) from your console or <code>~/.config/memory/tokens.db</code>.</p></div>"
@@ -415,6 +449,13 @@ async def authorization_server_metadata(request: Request) -> JSONResponse:
 
 @router.post("/oauth/register")
 async def register_client(request: Request) -> JSONResponse:
+    ip = client_ip_from_request(request) or "unknown"
+    if not _register_allowed(ip):
+        return _error(
+            "too_many_requests",
+            "Client registration rate limit exceeded",
+            status=429,
+        )
     params = await _params(request)
     uris = _redirect_uris(params.get("redirect_uris"))
     if not uris or any(not _valid_redirect(uri, request) for uri in uris):
@@ -481,6 +522,11 @@ async def authorize_submit(request: Request) -> Any:
     username = str(params.get("username") or "").strip()
     password = str(params.get("password") or "")
     ip = client_ip_from_request(request)
+    source_token_id = None
+    memory_access = "all"
+    allowed_projects: list = []
+    allowed_tags: list = []
+    allowed_memory_scopes: list = []
 
     if auth.login_rate_limited(ip):
         return HTMLResponse(
@@ -541,6 +587,11 @@ async def authorize_submit(request: Request) -> Any:
         subject = rec.created_by if auth.user_role(rec.created_by) else auth.username()
         auth_method = "token"
         actor_id = rec.id
+        source_token_id = rec.id
+        memory_access = rec.memory_access
+        allowed_projects = list(rec.allowed_projects or [])
+        allowed_tags = list(rec.allowed_tags or [])
+        allowed_memory_scopes = list(rec.allowed_memory_scopes or [])
     else:
         if not username and not password:
             return HTMLResponse(
@@ -612,6 +663,11 @@ async def authorize_submit(request: Request) -> Any:
         values["redirect_uri"],
         values["challenge"],
         ttl=_env_int("MEMORY_OAUTH_CODE_TTL", DEFAULT_CODE_TTL),
+        source_token_id=source_token_id,
+        memory_access=memory_access,
+        allowed_projects=allowed_projects,
+        allowed_tags=allowed_tags,
+        allowed_memory_scopes=allowed_memory_scopes,
     )
     store.save_consent(subject, values["client_id"], scopes)
     audit.record_from_request(
@@ -662,6 +718,11 @@ async def token(request: Request) -> JSONResponse:
             resource,
             access_ttl=_env_int("MEMORY_OAUTH_ACCESS_TTL", DEFAULT_ACCESS_TTL),
             refresh_ttl=_env_int("MEMORY_OAUTH_REFRESH_TTL", DEFAULT_REFRESH_TTL),
+            source_token_id=redeemed.source_token_id,
+            memory_access=redeemed.memory_access,
+            allowed_projects=redeemed.allowed_projects,
+            allowed_tags=redeemed.allowed_tags,
+            allowed_memory_scopes=redeemed.allowed_memory_scopes,
         )
         audit.record_from_request(
             request,

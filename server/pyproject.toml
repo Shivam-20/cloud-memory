@@ -7,7 +7,7 @@ name = "memory-mcp"
 version = "0.1.0"
 description = "Global, searchable memory for all LLMs — MongoDB Atlas index + Cloudflare R2 content. MCP server + CLI."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "memory skill" }]
 keywords = ["mcp", "memory", "mongodb", "cloudflare-r2", "llm", "agents"]
@@ -26,7 +26,7 @@ dependencies = [
     # CLI
     "typer>=0.12",
     "rich>=13.7",
-    # Config file (TOML) — tomli is stdlib in 3.11+ as tomllib; keep for 3.9/3.10
+    # Config file (TOML) — tomli is stdlib in 3.11+ as tomllib; keep for 3.10
     "tomli>=2.0; python_version < '3.11'",
     "tomli_w>=1.0",
     # Web UI (`memory setup --web` / `memory ui`)
@@ -54,8 +54,8 @@ memory-mcp = "memory_mcp.server:main"
 # Manual / ad-hoc use (interactive CLI)
 memory = "memory_mcp.cli:main"
 
-[tool.setuptools]
-packages = ["memory_mcp"]
+[tool.setuptools.packages.find]
+include = ["memory_mcp*"]
 
 [tool.setuptools.package-data]
 memory_mcp = ["web/static/*"]

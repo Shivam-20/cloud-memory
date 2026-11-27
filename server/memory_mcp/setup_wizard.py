@@ -1,8 +1,13 @@
 """Interactive setup wizard: `memory setup`.
 
-Prompts for MongoDB + R2 credentials, live-tests both connections, and
-saves the result: non-secret settings to ~/.config/memory/config.toml and
-backend credentials to ~/.config/memory/creds.db (both mode 0600).
+Two deployment shapes:
+    hosted       — remote HTTP API + Bearer token; no local Mongo/R2
+    self-hosted  — MongoDB + R2 credentials on this machine
+
+Prompts, live-tests the connections (self-hosted also runs a
+store/search/get/delete round trip), and saves the result: non-secret
+settings to ~/.config/memory/config.toml and credentials to
+~/.config/memory/creds.db (both mode 0600).
 
 Modes:
     memory setup                 interactive (default)
@@ -13,8 +18,12 @@ Modes:
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.request
 from dataclasses import replace
-from typing import Optional
+from typing import Optional, Tuple
+from uuid import uuid4
 
 from rich.console import Console
 from rich.panel import Panel
@@ -25,6 +34,15 @@ from .config import Config, config_path, creds_path, mask_secrets
 from .r2 import R2Client, R2Error
 
 console = Console()
+
+MODES = ("hosted", "self-hosted")
+
+
+def _configured_mode(cfg: Config) -> str:
+    """Hosted when a remote token is set and local backends are not."""
+    if cfg.memory_api_token and not cfg.is_complete():
+        return "hosted"
+    return "self-hosted"
 
 
 def run_setup(
@@ -39,7 +57,7 @@ def run_setup(
     console.print(
         Panel.fit(
             "[bold]memory[/bold] — global memory setup\n"
-            "MongoDB Atlas (search index) + Cloudflare R2 (content store)",
+            "hosted: remote HTTP API + token  ·  self-hosted: MongoDB Atlas + R2",
             border_style="cyan",
         )
     )
@@ -48,9 +66,25 @@ def run_setup(
     base = cfg or Config.load(allow_partial=True)
 
     if check_only:
+        if _configured_mode(base) == "hosted":
+            ok = _check_hosted(base, console)
+            console.print()
+            console.print(
+                "[bold green]All checks passed.[/bold green]"
+                if ok
+                else "[bold red]One or more checks failed.[/bold red]"
+            )
+            return 0 if ok else 1
         return _run_checks(base, console)
 
     if non_interactive:
+        if _configured_mode(base) == "hosted":
+            if not base.memory_api_token:
+                console.print(
+                    "[red]Non-interactive hosted setup needs MEMORY_API_TOKEN.[/red]"
+                )
+                return 1
+            return _save_and_check_hosted(base, force, console, mcp=mcp)
         if not base.is_complete():
             console.print(
                 "[red]Non-interactive mode but config is incomplete. Missing: "
@@ -60,11 +94,23 @@ def run_setup(
             return 1
         return _save_and_check(base, force, console, mcp=mcp)
 
-    # Interactive: prompt each section, then test before saving.
+    # Interactive: pick a deployment shape, prompt each section, test before saving.
+    if _choose_mode(base) == "hosted":
+        hosted = _prompt_hosted(base, console)
+        return _save_and_check_hosted(hosted, force, console, mcp=mcp)
+
     cfg = _prompt_mongo(base, console)
     cfg = _prompt_wrangler(cfg, console)
     cfg = _prompt_r2(cfg, console)
     return _save_and_check(cfg, force, console, mcp=mcp)
+
+
+def _choose_mode(base: Config) -> str:
+    """Ask where the memory lives; default to whatever is already configured."""
+    console.print("\n[bold cyan]0) Where does memory live?[/bold cyan]")
+    console.print("  hosted       — remote HTTP API + token (no local Mongo/R2)")
+    console.print("  self-hosted  — MongoDB + R2 credentials on this machine")
+    return Prompt.ask("Setup mode", choices=list(MODES), default=_configured_mode(base))
 
 
 # ── Section prompts ─────────────────────────────────────────────────────
@@ -149,11 +195,66 @@ def _prompt_r2(base: Config, c: Console) -> Config:
     )
 
 
+def _prompt_hosted(base: Config, c: Console) -> Config:
+    c.print("\n[bold cyan]Hosted memory[/bold cyan] (remote HTTP API)")
+    c.print("Create a Bearer token in the hosted UI → Tokens tab.")
+    c.print("No local MongoDB or R2 credentials are needed.")
+    api_base = _prompt_default(
+        "MEMORY_API_BASE",
+        base.memory_api_base or "https://llmcontext.duckdns.org",
+        c=c,
+    )
+    token = _prompt_default("MEMORY_API_TOKEN", base.memory_api_token, secret=True, c=c)
+    return replace(base, memory_api_base=api_base.rstrip("/"), memory_api_token=token)
+
+
 # ── Connection checks ───────────────────────────────────────────────────
+def _http_get_json(
+    url: str, token: str, *, timeout: float = 15.0
+) -> Tuple[int, Optional[object]]:
+    """GET with a Bearer token. Returns (status, parsed-json); 0 = transport error."""
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", "replace") or "{}"
+            return int(resp.status), json.loads(body)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), None
+    except Exception as exc:  # noqa: BLE001 — network/DNS/TLS all mean "unreachable"
+        return 0, str(exc)
+
+
+def _check_hosted(cfg: Config, c: Console) -> bool:
+    base = (cfg.memory_api_base or "").rstrip("/")
+    if not base:
+        c.print("[red]✗ MEMORY_API_BASE not set[/red]")
+        return False
+    if not cfg.memory_api_token:
+        c.print("[red]✗ MEMORY_API_TOKEN not set[/red]")
+        return False
+    c.print(f"[cyan]Testing hosted API at {base}…[/cyan]")
+    status, payload = _http_get_json(f"{base}/api/memories?limit=1", cfg.memory_api_token)
+    if status == 200:
+        c.print("[green]✓ Hosted API reachable and token accepted[/green]")
+        return True
+    if status in (401, 403):
+        c.print("[red]✗ Token rejected — create a new token in the hosted UI.[/red]")
+    elif status == 0:
+        c.print(f"[red]✗ Could not reach hosted API: {payload}[/red]")
+    else:
+        c.print(f"[red]✗ Hosted API returned HTTP {status}[/red]")
+    return False
+
+
 def _run_checks(cfg: Config, c: Console) -> int:
     ok = True
     ok &= _check_mongo(cfg, c)
     ok &= _check_r2(cfg, c)
+    if ok:
+        ok &= _check_roundtrip(cfg, c)
     c.print()
     c.print(
         "[bold green]All checks passed.[/bold green]"
@@ -161,6 +262,43 @@ def _run_checks(cfg: Config, c: Console) -> int:
         else "[bold red]One or more checks failed.[/bold red]"
     )
     return 0 if ok else 1
+
+
+def _check_roundtrip(cfg: Config, c: Console) -> bool:
+    """Store → search → get → delete a throwaway memory.
+
+    Proves both backends handle real reads and writes, not just connects.
+    """
+    from .store import MemoryStore
+
+    title = f"setup-check-{uuid4().hex[:8]}"
+    probe = f"roundtrip{uuid4().hex[:10]}"
+    c.print("[cyan]Round trip: store → search → get → delete…[/cyan]")
+    store: Optional[MemoryStore] = None
+    mid: Optional[str] = None
+    try:
+        store = MemoryStore(cfg)
+        doc = store.store(title=title, content=probe, tags=["setup-check"])
+        mid = doc["id"]
+        hits = store.search(probe, limit=5, mode="keyword")
+        if not any(h.get("id") == mid for h in hits):
+            raise RuntimeError("stored memory was not returned by search")
+        got = store.get(mid)
+        if got.get("title") != title:
+            raise RuntimeError("fetched memory title does not match")
+        c.print("[green]✓ Round trip succeeded[/green]")
+        return True
+    except Exception as exc:  # noqa: BLE001 — any backend failure blocks saving
+        c.print(f"[red]✗ Round trip failed: {exc}[/red]")
+        return False
+    finally:
+        if store is not None and mid:
+            try:
+                store.delete(mid)
+            except Exception:  # noqa: BLE001 — probe cleanup is best effort
+                c.print(
+                    f"[yellow]! Could not delete probe memory {mid}; remove it manually.[/yellow]"
+                )
 
 
 def _check_mongo(cfg: Config, c: Console) -> bool:
@@ -217,7 +355,21 @@ def _save_and_check(cfg: Config, force: bool, c: Console, mcp: bool = True) -> i
             "\n[yellow]Config not saved — fix the issues above and re-run.[/yellow]"
         )
         return 1
+    return _persist(cfg, force, c, mcp=mcp, hosted=False)
 
+
+def _save_and_check_hosted(
+    cfg: Config, force: bool, c: Console, mcp: bool = True
+) -> int:
+    if not _check_hosted(cfg, c):
+        c.print(
+            "\n[yellow]Config not saved — fix the issues above and re-run.[/yellow]"
+        )
+        return 1
+    return _persist(cfg, force, c, mcp=mcp, hosted=True)
+
+
+def _persist(cfg: Config, force: bool, c: Console, *, mcp: bool, hosted: bool) -> int:
     path = config_path()
     if path.exists() and not force:
         if not Confirm.ask(f"\nOverwrite existing config at {path}?", default=False):
@@ -244,6 +396,18 @@ def _save_and_check(cfg: Config, force: bool, c: Console, mcp: bool = True) -> i
                 )
         except Exception:  # noqa: BLE001 — MCP registration must not fail setup
             c.print("[dim]MCP registration skipped (see `memory mcp status`).[/dim]")
+
+    if hosted:
+        base = cfg.memory_api_base.rstrip("/")
+        c.print("\nNext steps:")
+        c.print(f"  • Remote MCP URL: [bold]{base}/api/mcp/[/bold]")
+        c.print(
+            f'  • Try it: [bold]curl -H "Authorization: Bearer $MEMORY_API_TOKEN" '
+            f"{base}/api/memories?limit=1[/bold]"
+        )
+        c.print("  • Point any HTTP client at the API — no local databases involved")
+        c.print("  • Review with [bold]memory config show[/bold] (secrets masked)")
+        return 0
 
     c.print("\nNext steps:")
     c.print("  • [bold]memory store --title ... --content ...[/bold]")

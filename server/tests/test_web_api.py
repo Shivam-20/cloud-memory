@@ -334,6 +334,63 @@ def test_api_guide_includes_patch_update(client) -> None:
     assert any("PATCH" in a for a in write_scope["allows"])
 
 
+def test_api_guide_documents_only_live_routes(client) -> None:
+    import re
+
+    from fastapi.routing import APIRoute, Mount
+
+    guide = client.get("/api/guide").json()["guide"]
+    mounts = [r for r in app_mod.app.routes if isinstance(r, Mount)]
+
+    def resolves(method: str, path: str) -> bool:
+        for mount in mounts:
+            prefix = mount.path.rstrip("/")
+            if path == mount.path or path.startswith(prefix + "/"):
+                return True
+        for route in app_mod.app.routes:
+            if not isinstance(route, APIRoute) or method not in route.methods:
+                continue
+            pattern = "^" + re.sub(r"\{[^/]+\}", "[^/]+", route.path) + "$"
+            if re.match(pattern, path):
+                return True
+        return False
+
+    missing = [
+        (e["method"], e["path"])
+        for e in guide["endpoints"]
+        if not resolves(e["method"], e["path"])
+    ]
+    assert not missing, missing
+
+
+def test_api_guide_includes_memory_maintenance(client) -> None:
+    guide = client.get("/api/guide").json()["guide"]
+    methods = {(e["method"], e["path"]) for e in guide["endpoints"]}
+    for item in [
+        ("GET", "/api/ready"),
+        ("GET", "/api/memories/{memory_id}/history"),
+        ("GET", "/api/memories/{memory_id}/history/{version}"),
+        ("POST", "/api/memories/{memory_id}/restore"),
+        ("POST", "/api/memories/{memory_id}/link"),
+        ("POST", "/api/memories/{memory_id}/unlink"),
+        ("GET", "/api/memories/{memory_id}/related"),
+        ("GET", "/api/graph"),
+        ("GET", "/api/memories/duplicates"),
+        ("POST", "/api/memories/merge"),
+        ("POST", "/api/memories/bulk-edit"),
+        ("GET", "/api/tags"),
+        ("POST", "/api/tags/rename"),
+        ("POST", "/api/tags/delete"),
+    ]:
+        assert item in methods, item
+    listing = next(e for e in guide["endpoints"] if e["path"] == "/api/memories" and e["method"] == "GET")
+    assert "after" in listing["request"]["query"]
+    assert "next_cursor" in listing["response_ok"]
+    prompt = client.get("/api/skill-prompt").json()["prompt"]
+    for needle in ("/history", "/restore", "/link", "duplicates", "/merge", "next_cursor", "expected_version"):
+        assert needle in prompt, needle
+
+
 def test_api_guide_includes_mcp_and_llm_quickstart(client) -> None:
     r = client.get("/api/guide")
     guide = r.json()["guide"]
@@ -756,6 +813,70 @@ def test_download_and_status(web_with_store) -> None:
     r = client.get("/api/status")
     assert r.status_code == 200
     assert "status" in r.json()
+
+
+def test_status_semantic_coverage_counts(web_with_store) -> None:
+    client, store = web_with_store
+    model = store._cfg.embedding_model
+    a = store.store(content="no vector here", title="a", type="note")
+    b = store.store(content="current vector here", title="b", type="note")
+    c = store.store(content="stale vector here", title="c", type="note")
+    store._coll.update_one(
+        {"_id": b["id"]},
+        {"$set": {"embedding": [0.1, 0.2], "embedding_model": model}},
+    )
+    store._coll.update_one(
+        {"_id": c["id"]},
+        {"$set": {"embedding": [0.3, 0.4], "embedding_model": "old-model"}},
+    )
+    sem = client.get("/api/status").json()["status"]["semantic"]
+    assert sem["total"] == 3
+    assert sem["current"] == 1
+    assert sem["missing"] == 1
+    assert sem["stale"] == 1
+    # conftest config leaves the provider disabled.
+    assert sem["configured"] is False
+    assert sem["effective_mode"] == "keyword"
+    assert sem["model"] == ""
+
+
+def test_status_semantic_configured_reports_hybrid(
+    web_with_store, monkeypatch
+) -> None:
+    client, store = web_with_store
+    store.store(content="one memory", title="one", type="note")
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "cloudflare")
+    monkeypatch.setenv("CF_API_TOKEN", "test-token")
+    monkeypatch.setenv("CF_ACCOUNT_ID", "acct")
+    monkeypatch.setattr(
+        app_mod, "diagnose_embedding", lambda cfg: {"ok": True, "message": "ok"}
+    )
+    sem = client.get("/api/status").json()["status"]["semantic"]
+    assert sem["configured"] is True
+    assert sem["provider_ok"] is True
+    assert sem["effective_mode"] == "hybrid"
+    assert sem["model"] == store._cfg.embedding_model
+    assert sem["total"] == 1
+    assert sem["missing"] == 1
+
+
+def test_status_semantic_provider_failure_falls_back_to_keyword(
+    web_with_store, monkeypatch
+) -> None:
+    client, _ = web_with_store
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "cloudflare")
+    monkeypatch.setenv("CF_API_TOKEN", "test-token")
+    monkeypatch.setenv("CF_ACCOUNT_ID", "acct")
+    monkeypatch.setattr(
+        app_mod,
+        "diagnose_embedding",
+        lambda cfg: {"ok": False, "message": "bad token"},
+    )
+    sem = client.get("/api/status").json()["status"]["semantic"]
+    assert sem["configured"] is True
+    assert sem["provider_ok"] is False
+    assert sem["effective_mode"] == "keyword"
+    assert "keyword" in sem["message"]
 
 
 def test_skill_pack_zip(client) -> None:
@@ -1445,3 +1566,27 @@ def test_llm_board_pick_tag_fires_dedicated_webhook(web_with_store, monkeypatch)
     fired.clear()
     client.post("/api/memories", json={"title": "Plain", "content": "no label"})
     assert "llm-board-pick" not in [e for e, _ in fired]
+
+
+# ── Backup upload bounds ───────────────────────────────────────────────────
+def test_import_rejects_oversized_stream(client, monkeypatch) -> None:
+    from memory_mcp import backup
+
+    monkeypatch.setattr(backup, "MAX_ARCHIVE_BYTES", 10)
+    r = client.post("/api/import", content=b"01234567890")
+    assert r.status_code == 413
+
+
+def test_import_rejects_declared_oversize(client, monkeypatch) -> None:
+    from memory_mcp import backup
+
+    monkeypatch.setattr(backup, "MAX_ARCHIVE_BYTES", 10)
+    r = client.post("/api/import", content=b"x", headers={"content-length": "11"})
+    assert r.status_code == 413
+
+
+def test_import_rejects_invalid_zip_with_400(web_with_store) -> None:
+    client, _store = web_with_store
+    r = client.post("/api/import", content=b"not a zip")
+    assert r.status_code == 400
+    assert "Import rejected" in r.json()["error"]
