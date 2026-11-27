@@ -235,19 +235,6 @@
 }
 .hdr-rail .hchip--ok .hchip-label { color: var(--rr-ink); }
 .hdr-rail .hchip--fail .hchip-label { color: var(--rr-crimson); }
-.hdr-clock {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  padding: 0 9px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: var(--rr-slate);
-  font-variant-numeric: tabular-nums;
-}
-.hdr-clock #rr-clock { color: var(--rr-ink-2); }
-.hdr-clock-zone { font-size: 8px; letter-spacing: 0.14em; }
 .hdr-tools { display: inline-flex; gap: 4px; }
 .hdr-tools .icon-button { width: 28px; height: 28px; border-radius: 2px; }
 
@@ -1248,7 +1235,6 @@ textarea.input:focus,
 @media (max-width: 720px) {
   .app-header { padding: 10px 14px; }
   .header-actions { gap: 6px; }
-  .hdr-clock { display: none; }
 }
 
 /* The actions row outgrows a small phone once the sign-out button appears.

@@ -2485,18 +2485,6 @@ async function loadConfigTab() {
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────
-function startReadoutClock() {
-  const el = $("#rr-clock");
-  if (!el) return;
-  const tick = () => {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    el.textContent = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-  };
-  tick();
-  setInterval(tick, 1000);
-}
-
 async function loadDashboard() {
   const isAdmin = isAdminSession();
   const [statsRes, memRes, cfgRes, statusRes] = await Promise.all([
@@ -4031,7 +4019,6 @@ async function init() {
   window.addEventListener("resize", syncChromeMetrics);
   window.addEventListener("hashchange", () => routeFromHash());
   $("#theme-toggle").addEventListener("click", toggleTheme);
-  startReadoutClock();
 
   // Auth.
   $("#login-form").addEventListener("submit", onLoginSubmit);
