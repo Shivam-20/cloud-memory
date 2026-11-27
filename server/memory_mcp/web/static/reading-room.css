@@ -592,6 +592,158 @@ textarea.input:focus,
 }
 
 /* ══════════════════════════════════════════════════════════════════════
+   CONFIGURE — configuration ledger
+   ══════════════════════════════════════════════════════════════════════ */
+
+.cfgv { width: 100%; max-width: 1040px; margin-inline: auto; }
+
+.cfgv-head {
+  align-items: flex-end;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rr-rule);
+}
+.cfgv-sub code {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--rr-rule);
+  border-radius: 2px;
+  background: var(--rr-paper-3);
+  color: var(--rr-ink-2);
+}
+
+/* Status reads as a stamp, not a pill. */
+.cfgv-health { gap: 6px; }
+.cfgv-health-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--rr-rule);
+  border-radius: 2px;
+  background: var(--rr-paper);
+  color: var(--rr-slate);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.cfgv-health-item::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+.cfgv-health-item--ok {
+  color: var(--rr-moss);
+  border-color: color-mix(in srgb, var(--rr-moss) 40%, var(--rr-rule));
+}
+.cfgv-health-item--ok::before { opacity: 1; }
+.cfgv-health-item--fail {
+  color: var(--rr-crimson);
+  border-color: color-mix(in srgb, var(--rr-crimson) 40%, var(--rr-rule));
+}
+.cfgv-health-item--fail::before { opacity: 1; }
+
+/* Setup progress as a three-part docket. */
+.cfgv-guide {
+  gap: 0;
+  padding: 0;
+  border-radius: 2px;
+  background: var(--rr-paper-2);
+  border: 1px solid var(--rr-rule);
+}
+.cfgv-guide .setup-step {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 14px;
+  border: none;
+  border-left: 1px solid var(--rr-rule);
+  border-radius: 0;
+  background: none;
+  color: var(--rr-slate);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.cfgv-guide .setup-step:first-child { border-left: none; }
+.cfgv-guide .setup-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--rr-slate);
+  opacity: 0.4;
+}
+.cfgv-guide .setup-step.done {
+  color: var(--rr-ink);
+  background: var(--rr-paper-3);
+}
+.cfgv-guide .setup-step.done .setup-dot { background: var(--rr-moss); opacity: 1; }
+
+.cfgv-form { gap: 14px; }
+.cfgv-grid { gap: 14px; align-items: stretch; }
+.cfgv-card { gap: 12px; padding: 16px 18px; }
+.cfgv-card-head { gap: 4px; }
+.cfgv-card-desc {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.cfgv-field-hint { font-size: 11px; line-height: 1.3; }
+.cfgv-test { margin-top: auto; }
+
+/* API limits is the odd card out — let it close the grid as a two-field strip. */
+.cfgv-grid > .cfgv-card:last-child:has(> .cfgv-card-head > #cfgv-card-api-limits) {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 18px;
+  align-content: start;
+}
+.cfgv-grid > .cfgv-card:last-child:has(> .cfgv-card-head > #cfgv-card-api-limits) > .cfgv-card-head {
+  grid-column: 1 / -1;
+}
+.cfgv-grid > .cfgv-card:last-child .cfgv-field--narrow { max-width: none; }
+
+/* The save bar rides along instead of hiding below five cards. */
+@media (min-width: 769px) {
+  .cfgv-foot {
+    position: sticky;
+    bottom: 16px;
+    z-index: 20;
+    padding: 12px 14px;
+    border-color: var(--rr-rule-2);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--rr-paper-2) 94%, transparent);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 10px 28px rgba(21, 20, 18, 0.12);
+  }
+}
+.cfgv-foot-primary { gap: 6px; }
+.cfgv-show-secrets {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cfgv-advanced, .cfgv-resolved { border-radius: 3px; }
+.cfgv-advanced-summary, .cfgv-resolved-summary {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--rr-slate);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
    TYPE CHIPS
    ══════════════════════════════════════════════════════════════════════ */
 
