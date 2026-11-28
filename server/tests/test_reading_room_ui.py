@@ -167,3 +167,30 @@ def test_landing_hidden_by_default_and_gate_class() -> None:
     html = _index()
     assert 'id="landing" class="lp hidden"' in html
     assert 'class="login hidden"' in html  # modal starts closed; CTA opens it
+
+
+def test_route_guard_and_logout_land_on_porch() -> None:
+    """routeFromHash ignores hashes while signed out; logout reloads a clean shell."""
+    js = _app_js()
+    start = js.index("function routeFromHash")
+    assert "if (!AUTH.authenticated) return;" in js[start:start + 140]
+
+    onl_start = js.index("async function onLogout")
+    onl = js[onl_start:onl_start + 400]
+    assert "showLanding();" in onl
+    # Private data must not linger in the DOM after sign-out.
+    assert "location.reload()" in onl
+
+
+def test_dismiss_login_returns_focus_to_landing_cta() -> None:
+    js = _app_js()
+    start = js.index("function dismissLogin")
+    block = js[start:js.index("}", start) + 1]
+    assert '$("#landing-signin")?.focus();' in block
+
+
+def test_landing_anchor_hashes_pruned_on_login() -> None:
+    js = _app_js()
+    start = js.index("function hideLanding")
+    block = js[start:js.index("}", start) + 1]
+    assert "/^#lp-/" in block and "history.replaceState" in block

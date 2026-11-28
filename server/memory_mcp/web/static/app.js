@@ -593,6 +593,11 @@ function hideLanding() {
   const landing = $("#landing");
   if (landing) landing.classList.add("hidden");
   document.body.classList.remove("lp-gated");
+  // Landing-internal anchors aren't routes; drop them so they can't shadow
+  // the post-login tab. Real deep links like #/memories are kept.
+  if (/^#lp-/.test(location.hash)) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
 }
 
 function showLogin() {
@@ -613,6 +618,7 @@ function dismissLogin() {
   if (screen) screen.classList.add("hidden");
   const pass = $("#login-password");
   if (pass) pass.value = "";
+  $("#landing-signin")?.focus();
 }
 
 function hideLogin() {
@@ -768,6 +774,8 @@ async function onLogout() {
   AUTH.role = null;
   showLanding();
   showToast("Signed out", "info");
+  // Fresh signed-out shell: no private data left in the DOM.
+  setTimeout(() => location.reload(), 600);
 }
 
 // ── Tabs ─────────────────────────────────────────────────────────────────
