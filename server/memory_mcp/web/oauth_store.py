@@ -518,6 +518,16 @@ class OAuthTokenStore:
             if not row:
                 conn.rollback()
                 return None
+            if row["revoked_at"] is not None:
+                # Reuse of an already-revoked token: assume theft and kill the
+                # whole token family (RFC 6749 refresh-token rotation best
+                # practice), including any sibling minted by earlier rotations.
+                conn.execute(
+                    "UPDATE oauth_tokens SET revoked_at=? WHERE family_id=? AND revoked_at IS NULL",
+                    (_now(), row["family_id"]),
+                )
+                conn.commit()
+                return None
             rec = OAuthToken(
                 token_hash=row["token_hash"],
                 kind=row["kind"],

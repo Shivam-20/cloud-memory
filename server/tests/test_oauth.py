@@ -326,6 +326,46 @@ def test_refresh_token_replay_fails_after_rotation(client) -> None:
     assert replay.json()["error"] == "invalid_grant"
 
 
+def test_refresh_replay_revokes_whole_family(client) -> None:
+    """Replaying a rotated refresh token must kill the new sibling too."""
+    client_id = _register(client)
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+
+    rotated = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": tokens["refresh_token"],
+        },
+    )
+    assert rotated.status_code == 200, rotated.text
+
+    # Reuse of the original token: theft signal -> family revocation.
+    replay = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": tokens["refresh_token"],
+        },
+    )
+    assert replay.status_code == 400
+
+    # The sibling minted by the earlier rotation must now be dead as well.
+    sibling = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": rotated.json()["refresh_token"],
+        },
+    )
+    assert sibling.status_code == 400
+    assert sibling.json()["error"] == "invalid_grant"
+
+
 def test_authorize_with_api_token(client) -> None:
     from memory_mcp.web.api_tokens import TokenStore
 
