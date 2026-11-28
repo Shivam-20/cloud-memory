@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
 import secrets
 import threading
@@ -35,6 +36,8 @@ from .public_url import mcp_resource as _resource, public_base_url as _base_url
 from .users import ROLE_SCOPES
 
 router = APIRouter()
+
+_log = logging.getLogger("memory_mcp.web.oauth")
 
 SCOPES = ("memory:read", "memory:write", "memory:delete")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
@@ -169,11 +172,11 @@ def _valid_redirect(uri: str, request: Request) -> bool:
     return origin in allowed
 
 
-def _error(error: str, description: str, status: int = 400) -> JSONResponse:
+def _error(error: str, description: str, status: int = 400, headers: Optional[Dict[str, str]] = None) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         content={"ok": False, "error": error, "error_description": description},
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", **(headers or {})},
     )
 
 
@@ -451,10 +454,12 @@ async def authorization_server_metadata(request: Request) -> JSONResponse:
 async def register_client(request: Request) -> JSONResponse:
     ip = client_ip_from_request(request) or "unknown"
     if not _register_allowed(ip):
+        _log.warning("oauth register rate-limited ip=%s", ip)
         return _error(
             "too_many_requests",
             "Client registration rate limit exceeded",
             status=429,
+            headers={"Retry-After": str(int(REGISTER_WINDOW_SEC))},
         )
     params = await _params(request)
     uris = _redirect_uris(params.get("redirect_uris"))
@@ -465,7 +470,11 @@ async def register_client(request: Request) -> JSONResponse:
     if not scopes:
         return _error("invalid_scope", "No supported memory scopes requested")
     name = str(params.get("client_name") or "MCP client")
-    client = OAuthTokenStore().register_client(name, uris, scopes)
+    store = OAuthTokenStore()
+    client = store.register_client(name, uris, scopes)
+    swept = store.sweep_stale_clients()
+    if swept:
+        _log.info("oauth stale-client sweep removed %d client(s)", swept)
     return JSONResponse(
         status_code=201,
         content={
