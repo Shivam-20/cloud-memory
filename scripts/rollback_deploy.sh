@@ -31,7 +31,7 @@ say "=== syncing $GOOD to $A1:$APP_DIR ==="
 
 tar czf - -C "$WORK" . | ssh "$A1" "cd $APP_DIR && tar xzf -" || die "tar-sync failed"
 say "=== reinstall + restart ==="
-ssh "$A1" "cd $APP_DIR && .venv/bin/pip install -q -e server >/dev/null 2>&1; systemctl restart memory-ui && sleep 8 && systemctl is-active memory-ui" \
+ssh "$A1" "cd $APP_DIR && .venv/bin/pip install -q -e server >/dev/null 2>&1; systemctl restart memory-ui && for i in \$(seq 1 15); do sleep 2; st=\$(systemctl is-active memory-ui); [ \"\$st\" = active ] && break; done; [ \"\$st\" = active ] || { systemctl is-active memory-ui; exit 1; }; systemctl is-active memory-ui" \
   || die "restart failed"
 
 say "=== smoke gate ==="
