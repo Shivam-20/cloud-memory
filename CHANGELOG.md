@@ -1,3 +1,5 @@
+- scripts/post_deploy_smoke.sh added (078c8e1) — one-command post-deploy verification, validated against prod (11/11 pass @ 591d5b9)
+
 ## [Unreleased] — Rollout #2 (master @ 591d5b9)
 - Deployed: OAuth 2.1 sign-in now live in prod (PR #8 line, first time on a1), refresh-token family-revocation fix (be/refresh-family-revocation @ 591d5b9), mobile masthead padding fix (9bd9592 / master 0d3b190)
 - Verified: pytest 451 passed / 12 skipped on master+591d5b9 (incl. regression test_refresh_replay_revokes_whole_family); smoke: health 200, /.well-known/oauth-protected-resource 200 + no-store (RFC 9728), POST /oauth/register 400 / GET 405 behind caddy TLS, CSS hash eb606a5d6d → 6996c91d75, no-cache HTML headers
