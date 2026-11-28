@@ -9,3 +9,4 @@
 - Rollout #2 (pending): merge fe/mobile-mast-padding (9bd9592), rebase OAuth branch onto master, single tar-sync + one restart; OAuth merge gated on the refresh-token family-revocation fix + regression test.
 
 - Rollout #3 executed (2026-11-28): DCR hardening @ 0e04bd1, gated entirely by scripts/post_deploy_smoke.sh (11/11 pass)
+- Rollback: `scripts/rollback_deploy.sh [HASH]` (b9a643b) — checkout pinned hash → tar-sync → restart → smoke gate. CAUTION: the tarball must not carry the staging dir's 700 perms onto /opt/memory (this crashed memory-ui once, live-patched). Script is code-reviewed but NOT yet exercise-tested end-to-end (incl. the e7b9aea restart-wait loop) — first real use should be QA's controlled rollback run, not an emergency.
