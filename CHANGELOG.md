@@ -1,3 +1,8 @@
+## [Unreleased] — Rollout #2 (master @ 591d5b9)
+- Deployed: OAuth 2.1 sign-in now live in prod (PR #8 line, first time on a1), refresh-token family-revocation fix (be/refresh-family-revocation @ 591d5b9), mobile masthead padding fix (9bd9592 / master 0d3b190)
+- Verified: pytest 451 passed / 12 skipped on master+591d5b9 (incl. regression test_refresh_replay_revokes_whole_family); smoke: health 200, /.well-known/oauth-protected-resource 200 + no-store (RFC 9728), POST /oauth/register 400 / GET 405 behind caddy TLS, CSS hash eb606a5d6d → 6996c91d75, no-cache HTML headers
+- FE/QA/security sign-offs recorded; security ledger open item: DCR rate-limit + stale-client-sweep (low priority)
+
 ## [Unreleased] — Rollout #1 (master @ 1659aa8)
 - Deployed: masthead fix (926887d), header/tab alignment (1659aa8), PWA shell cache v4, landing-gating hardening
 - Verified: pytest 450 passed / 12 skipped (expected skips); live health 200; CSP + frame-ancestors 'none' + no-cache headers confirmed on https://llmcontext.duckdns.org
