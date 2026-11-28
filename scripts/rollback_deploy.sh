@@ -32,8 +32,8 @@ say "=== syncing $GOOD to $A1:$APP_DIR ==="
 
 tar czf - -C "$WORK" . | ssh "$A1" "cd $APP_DIR && tar xzf -" || die "tar-sync failed"
 say "=== reinstall + restart ==="
-ssh "$A1" "cd $APP_DIR && .venv/bin/pip install -q -e server >/dev/null 2>&1; systemctl restart memory-ui && for i in \$(seq 1 15); do sleep 2; st=\$(systemctl is-active memory-ui); [ \"\$st\" = active ] && break; done; [ \"\$st\" = active ] || { systemctl is-active memory-ui; exit 1; }; systemctl is-active memory-ui" \
-  || die "restart failed"
+ssh "$A1" "cd $APP_DIR && .venv/bin/pip install -q -e server >/dev/null 2>&1; systemctl restart memory-ui && for i in \$(seq 1 30); do sleep 2; curl -sf -o /dev/null http://127.0.0.1:8080/api/health && exit 0; done; echo app-never-bound; journalctl -u memory-ui -n 5 --no-pager; exit 1" \
+  || die "restart failed (app did not bind within 60s)"
 
 say "=== smoke gate ==="
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
