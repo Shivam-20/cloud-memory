@@ -25,6 +25,7 @@ say "=== rollback target: $(git log --oneline -1 "$GOOD") ==="
 
 # Work in a detached temp checkout so the branch checkout stays untouched.
 WORK=$(mktemp -d)
+chmod 755 "$WORK"  # mktemp defaults to 700; tar would carry that onto $APP_DIR and break the ubuntu service user (bit 2026-11-28)
 trap 'rm -rf "$WORK"' EXIT
 git archive "$GOOD" | tar -x -C "$WORK" || die "checkout of $GOOD failed"
 say "=== syncing $GOOD to $A1:$APP_DIR ==="
