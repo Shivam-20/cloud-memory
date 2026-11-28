@@ -1472,10 +1472,18 @@ body.lp-gated .config-warning {
   display: none !important;
 }
 
-#landing.lp { display: flex; }
-#landing.lp.hidden { display: none; }
+#landing.lp {
+  /* Outer section spans the viewport; the inner .lp div is the 1080px
+     content column, and the masthead aligns with that same column. */
+  display: block;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
 
 .lp-mast {
+  max-width: 1080px;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
