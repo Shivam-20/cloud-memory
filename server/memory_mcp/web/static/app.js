@@ -306,6 +306,59 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+/** Sanitize markdown-rendered HTML: keep a safe element/attribute allowlist,
+ *  unwrap disallowed tags (preserve text), drop every on* handler, and only
+ *  allow http(s)/mailto: hrefs. */
+function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const allowed = new Set([
+    "p", "br", "h1", "h2", "h3", "ul", "ol", "li",
+    "strong", "em", "code", "pre", "blockquote", "a", "span", "mark",
+  ]);
+  const walker = document.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT);
+  const seen = [];
+  while (walker.currentNode) {
+    seen.push(walker.currentNode);
+    walker.nextNode();
+  }
+  for (const el of seen) {
+    const tag = el.tagName.toLowerCase();
+    if (!allowed.has(tag)) {
+      // Unwrap: move children up instead of deleting text.
+      while (el.firstChild) el.parentNode.insertBefore(el.firstChild, el);
+      el.remove();
+      continue;
+    }
+    // Keep only allow-listed attributes; drop every on* handler.
+    const attrs = [...el.attributes];
+    for (const attr of attrs) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (el.tagName.toLowerCase() === "a") {
+        if (["href", "target", "rel"].includes(name)) {
+          if (name === "href") {
+            const url = attr.value;
+            if (!/^https?:\/\//i.test(url) && !/^mailto:/i.test(url)) {
+              el.removeAttribute(attr.name);
+            }
+          }
+          continue;
+        }
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if ((el.tagName.toLowerCase() === "code" || el.tagName.toLowerCase() === "span") && name === "class") {
+        continue;
+      }
+      el.removeAttribute(attr.name);
+    }
+  }
+  return doc.body.innerHTML;
+}
+
 function escapeRegex(s) {
   return String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -358,7 +411,7 @@ function renderMarkdown(src) {
     /!\[([^\]]*)\]\(([^)\s]+)\)/g,
     (_, alt, url) => {
       const safeUrl = /^https?:\/\//i.test(url) ? url : "";
-      const label = escapeHtml(alt || "image");
+      const label = alt || "image";
       return safeUrl
         ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">🖼 ${label}</a>`
         : `<span>🖼 ${label}</span>`;
@@ -382,7 +435,7 @@ function renderMarkdown(src) {
   if (text.length > MAX_PREVIEW_HTML) {
     text = text.slice(0, MAX_PREVIEW_HTML) + '<p class="muted small">… preview truncated. Use Raw to view the full body.</p>';
   }
-  return text;
+  return sanitizeHtml(text);
 }
 
 function isMobilePreview() {
@@ -491,26 +544,14 @@ function renderDashHeroSub(cfg, stats) {
     const n = stats.total;
     parts.push(`${n.toLocaleString()} memor${n === 1 ? "y" : "ies"}`);
   }
-  if (cfg) {
-    if (cfg.complete) parts.push("Mongo + R2 configured");
-    else if (cfg.status_line) parts.push(cfg.status_line);
-    else parts.push("Backends incomplete");
-  }
+  if (cfg && !cfg.complete) parts.push("Storage incomplete — check Configure");
   el.textContent = parts.length ? parts.join(" · ") : "Your shared memory workspace";
 }
 
 function renderDashConfigChips(cfg) {
   const el = $("#dash-config-status");
   if (!el) return;
-  if (!cfg) {
-    el.innerHTML = "";
-    return;
-  }
-  const chips = [
-    `<span class="chip ${cfg.mongo_configured ? "chip-ok" : "chip-fail"}">mongo ${cfg.mongo_configured ? "✓" : "✗"}</span>`,
-    `<span class="chip ${cfg.r2_configured ? "chip-ok" : "chip-fail"}">r2 ${cfg.r2_configured ? "✓" : "✗"}</span>`,
-  ];
-  el.innerHTML = `<div class="chips">${chips.join(" ")}</div>`;
+  el.innerHTML = "";
 }
 
 function renderAuthGate() {
@@ -1114,9 +1155,10 @@ function tokenRowEl(t) {
     ? `<span title="Extra token limits">${escapeHtml(limitBits.join(" · "))}</span>`
     : "";
   const badge =
-    t.status === "active"
+    (t.status === "active"
       ? `<span class="tokv-badge tokv-badge--ok">active</span>`
-      : `<span class="tokv-badge tokv-badge--idle">${escapeHtml(tokenStatusLabel(t.status))}</span>`;
+      : `<span class="tokv-badge tokv-badge--idle">${escapeHtml(tokenStatusLabel(t.status))}</span>`) +
+    (t.scope_acl ? ` <span class="tokv-badge tokv-badge--acl">scope acl</span>` : "");
   row.innerHTML = `
     <div class="tokv-row-main">
       <span class="tokv-row-name">${escapeHtml(t.name)} ${badge}</span>
@@ -1503,6 +1545,7 @@ async function onCreateToken(e) {
   if (projects.length) body.allowed_projects = projects;
   if (tags.length) body.allowed_tags = tags;
   if (memScopes.length) body.allowed_memory_scopes = memScopes;
+  if ($("#tok-scope-acl")?.checked) body.scope_acl = true;
   if (expVal === "custom") {
     const d = parseInt(($("#tok-expiry-days") || {}).value || "30", 10);
     if (d > 0) body.expires_in_days = d;
@@ -1658,6 +1701,8 @@ function openEditToken(t) {
   set("#tok-edit-projects", (t.allowed_projects || []).join(", "));
   set("#tok-edit-tags", (t.allowed_tags || []).join(", "));
   set("#tok-edit-mem-scopes", (t.allowed_memory_scopes || []).join(", "));
+  const scopeAcl = $("#tok-edit-scope-acl");
+  if (scopeAcl) scopeAcl.checked = !!t.scope_acl;
   const scopes = new Set((t.scopes || []).filter((s) => s !== "admin"));
   $$(".tok-edit-scope").forEach((c) => { c.checked = scopes.has(c.value); });
   const st = $("#tok-edit-status");
@@ -1680,6 +1725,7 @@ async function onSaveEditToken() {
   const body = {
     name,
     memory_access: access,
+    scope_acl: ($("#tok-edit-scope-acl")?.checked || false),
     allowed_ips: ips,
     allowed_projects: parseNameList(($("#tok-edit-projects") || {}).value),
     allowed_tags: parseNameList(($("#tok-edit-tags") || {}).value),
@@ -1814,7 +1860,7 @@ async function loadAudit() {
   const data = listRes.data;
   if (data.enabled === false) {
     tbody.innerHTML =
-      `<tr><td colspan="5" class="audv-empty muted">${escapeHtml(data.message || "Audit requires MongoDB — not configured.")}</td></tr>`;
+      `<tr><td colspan="5" class="audv-empty muted">${escapeHtml(data.message || "Audit unavailable — storage not configured.")}</td></tr>`;
     auditTotal = 0;
     updateAuditPager();
     renderAuditActors(actorsRes, []);
@@ -2520,14 +2566,13 @@ async function loadDashboard() {
           <span class="dash-status-name">${escapeHtml(name)}</span>
           <span class="dash-status-meta" title="${escapeHtml(msg || "")}">${escapeHtml(meta || (ok ? "healthy" : "fail"))}</span>
         </li>`;
-      let html = row("MongoDB Atlas", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
-      html += row("Cloudflare R2", s.r2 && s.r2.ok, s.r2 && s.r2.message);
+      let html = row("Memory store", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
+      html += row("Object store", s.r2 && s.r2.ok, s.r2 && s.r2.message);
       const sem = s.semantic || {};
       const semOk = Boolean(sem.configured && sem.effective_mode === "hybrid");
       const semMeta = sem.configured
         ? `${sem.effective_mode || "keyword"} · ${sem.current || 0}/${sem.total || 0} embedded` +
-          (sem.stale ? ` · ${sem.stale} stale` : "") +
-          (sem.model ? ` · ${sem.model}` : "")
+          (sem.stale ? ` · ${sem.stale} stale` : "")
         : "keyword only";
       const semMsg = `${sem.message || ""}${sem.configured ? " · backfill: memory embed-backfill" : ""}`;
       html += row("Semantic search", semOk, semMsg, semMeta);

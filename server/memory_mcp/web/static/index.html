@@ -133,6 +133,7 @@
     <div class="dash">
       <header class="dash-hero">
         <div class="dash-hero-text">
+          <p class="dash-eyebrow">Overview</p>
           <h2 class="dash-title">Dashboard</h2>
           <p id="dash-sub" class="dash-sub muted">Loading…</p>
         </div>
@@ -146,14 +147,14 @@
       <div class="dash-bento">
         <div class="dash-card dash-kpi">
           <h3 class="dash-card-title">Overview</h3>
-          <div id="dash-stats" class="dash-kpi-grid stats-grid">
+          <div id="dash-stats" class="dash-kpi-grid stats-grid dash-rail">
             <div class="stat-card"><div class="stat-value">—</div><div class="stat-label">Total</div></div>
           </div>
         </div>
 
         <div class="dash-card dash-actions">
           <h3 class="dash-card-title">Quick actions</h3>
-          <div class="dash-action-grid">
+          <div class="dash-action-grid dash-strip">
             <button type="button" class="dash-action btn btn--accent" id="store-memory-btn">
               <span class="dash-action-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg></span>
               <span>Store memory</span>
@@ -479,6 +480,11 @@
                   <input type="text" class="tokv-input input" id="tok-mem-scopes" placeholder="global, project, agent, user — empty = any" />
                   <span class="tokv-help muted small">These stack with memory access. Empty means no extra limit.</span>
                 </label>
+                <label class="tokv-check">
+                  <input type="checkbox" id="tok-scope-acl" />
+                  Enforce memory scope as an access boundary
+                </label>
+                <span class="tokv-help muted small">With this on, project memories need the project allowlist, agent memories need a matching token name, and user memories are owner-only. Global stays visible.</span>
               </div>
             </details>
 
@@ -569,13 +575,14 @@
     <div class="audv">
       <header class="audv-head">
         <div>
+          <p class="audv-eyebrow">Ledger</p>
           <h2 class="audv-title">Audit log</h2>
           <p class="audv-sub muted small">Admin session only · logins + memory &amp; token mutations</p>
         </div>
         <button type="button" class="btn btn--ghost btn--xs" id="audit-refresh">Refresh</button>
       </header>
 
-      <div class="audv-toolbar">
+      <div class="audv-toolbar audv-ledger">
         <div class="audv-filters">
           <label class="audv-filter">
             <span class="audv-label">Actor</span>
@@ -623,7 +630,7 @@
 
       <p id="audit-status" class="audv-status muted small" role="status" aria-live="polite"></p>
 
-      <div class="audv-table-wrap">
+      <div class="audv-table-wrap audv-ledger-table">
         <table class="audv-table" id="audit-table">
           <thead>
             <tr>
@@ -653,6 +660,7 @@
     <div class="sklv">
       <header class="sklv-head">
         <div class="sklv-head-text">
+          <p class="sklv-eyebrow">Dossier</p>
           <h2 class="sklv-title">LLM skill prompt</h2>
           <p class="sklv-sub muted small">Teach agents to use this server via HTTP API or local MCP</p>
         </div>
@@ -665,7 +673,7 @@
       <div class="sklv-toolbar">
         <div class="sklv-toolbar-group">
           <span class="sklv-toolbar-label">Resources</span>
-          <div class="sklv-links">
+          <div class="sklv-links sklv-strip">
             <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-guide" href="/api/guide" target="_blank" rel="noopener">API guide</a>
             <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-docs" href="/docs" target="_blank" rel="noopener">OpenAPI UI</a>
             <a class="sklv-link btn btn--ghost btn--xs" id="skill-link-openapi" href="/openapi.json" target="_blank" rel="noopener">openapi.json</a>
@@ -682,17 +690,18 @@
       <p id="skill-status" class="sklv-status muted small" role="status" aria-live="polite"></p>
 
       <div class="sklv-grid">
-        <section class="sklv-card sklv-card--prompt" aria-labelledby="sklv-prompt-title">
+        <section class="sklv-card sklv-card--prompt sklv-ledger" aria-labelledby="sklv-prompt-title">
           <div class="sklv-card-head">
             <h3 class="sklv-card-title" id="sklv-prompt-title">Prompt preview</h3>
             <span class="sklv-card-meta muted small" id="skill-prompt-meta"></span>
           </div>
+          <span class="sklv-code-cap">Skill prompt</span>
           <pre class="sklv-prompt" id="skill-prompt-body" tabindex="0">Loading…</pre>
         </section>
 
         <section class="sklv-card sklv-card--api" aria-labelledby="sklv-api-title">
           <h3 class="sklv-card-title" id="sklv-api-title">API quick reference</h3>
-          <div id="skill-api-summary" class="sklv-api-body">Loading…</div>
+          <div id="skill-api-summary" class="sklv-api-body sklv-docket">Loading…</div>
         </section>
       </div>
     </div>
@@ -944,6 +953,10 @@
       <label class="tokv-field">
         <span class="tokv-label">Limit to memory scopes</span>
         <input type="text" class="tokv-input input" id="tok-edit-mem-scopes" placeholder="global, project, agent, user — empty = any" />
+      </label>
+      <label class="tokv-check">
+        <input type="checkbox" id="tok-edit-scope-acl" />
+        Enforce memory scope as an access boundary
       </label>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-tok-edit>Cancel</button>

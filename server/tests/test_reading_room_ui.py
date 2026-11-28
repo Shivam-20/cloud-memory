@@ -1,0 +1,124 @@
+"""Source contracts for the Reading Room UI redesign.
+
+These assert the shipped static assets rather than a browser runtime; the
+end-to-end check (computed styles at multiple viewports) is manual via the
+/tmp/memex-preview harness, as the plan requires.
+"""
+
+from pathlib import Path
+
+STATIC = Path(__file__).resolve().parents[1] / "memory_mcp" / "web" / "static"
+
+
+def _index() -> str:
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+def _css() -> str:
+    return (STATIC / "reading-room.css").read_text(encoding="utf-8")
+
+
+def _app_js() -> str:
+    return (STATIC / "app.js").read_text(encoding="utf-8")
+
+
+def test_dashboard_eyebrow_exists() -> None:
+    html = _index()
+    assert '<p class="dash-eyebrow">Overview</p>' in html
+
+
+def test_dash_rail_class_on_stats() -> None:
+    html = _index()
+    assert 'dash-kpi-grid stats-grid dash-rail"' in html
+
+
+def test_dash_strip_class_on_actions() -> None:
+    html = _index()
+    assert 'dash-action-grid dash-strip"' in html
+
+
+def test_dashboard_css_section_exists() -> None:
+    css = _css()
+    assert "DASHBOARD — reading room index" in css
+
+
+def test_dashboard_css_rail_and_strip_rules() -> None:
+    css = _css()
+    assert ".dash-rail .dash-kpi-item" in css
+    assert ".dash-strip .dash-kpi-item" in css
+
+
+def test_audit_css_section_exists() -> None:
+    css = _css()
+    assert "AUDIT — the ruled ledger" in css
+
+
+def test_skill_css_section_exists() -> None:
+    css = _css()
+    assert "SKILL — the dossier" in css
+
+
+def test_admin_only_tabs_unchanged() -> None:
+    js = _app_js()
+    assert "ADMIN_ONLY_TABS" in js
+
+
+def test_admin_only_tabs_contains_configure() -> None:
+    """Sanity: configure stays in ADMIN_ONLY_TABS."""
+    js = _app_js()
+    start = js.index("const ADMIN_ONLY_TABS")
+    end = js.index("]", start) + 1
+    block = js[start:end]
+    assert '"configure"' in block
+
+
+def test_tokens_form_has_scope_acl_checkbox() -> None:
+    html = _index()
+    assert 'id="tok-scope-acl"' in html
+
+
+def test_tokens_edit_modal_has_scope_acl_checkbox() -> None:
+    html = _index()
+    assert 'id="tok-edit-scope-acl"' in html
+
+
+def test_app_js_wires_scope_acl_create() -> None:
+    js = _app_js()
+    assert 'body.scope_acl = true' in js
+
+
+def test_app_js_wires_scope_acl_patch_and_badge() -> None:
+    js = _app_js()
+    assert "scope_acl:" in js
+    assert "tokv-badge--acl" in js
+
+
+def test_dashboard_hero_copy_hides_stack() -> None:
+    js = _app_js()
+    assert "Mongo + R2 configured" not in js
+    assert '">mongo ' not in js  # config chips no longer named per backend
+    assert "Backends incomplete" not in js
+
+
+def test_dashboard_timeline_grid_on_button() -> None:
+    """The two-column timeline grid must target the button, not the li.
+
+    The li's only child is the whole button; a grid on the li crushes every
+    row into the 42px time track (the bug this fixes).
+    """
+    css = _css()
+    li_rule = css.index(".dash-timeline-list li {", css.index("Timeline:"))
+    block = css[li_rule : css.index("}", li_rule)]
+    assert "display: grid" not in block
+    item_rule = css.index(".dash-timeline-item {", css.index("Timeline:"))
+    item_block = css[item_rule : css.index("}", item_rule)]
+    assert "grid-template-columns: 42px 1fr" in item_block
+
+
+def test_infra_card_and_audit_copy_hides_stack() -> None:
+    """Dashboard infra rows and the audit empty-state use neutral names."""
+    js = _app_js()
+    assert 'row("MongoDB Atlas"' not in js
+    assert 'row("Cloudflare R2"' not in js
+    assert "Audit requires MongoDB" not in js
+    assert "sem.model" not in js  # embedding-model id stays out of the UI
