@@ -490,6 +490,7 @@ class CreateTokenBody(BaseModel):
     allowed_projects: Optional[List[str]] = None  # empty/omit = any project
     allowed_tags: Optional[List[str]] = None  # empty/omit = any tag
     allowed_memory_scopes: Optional[List[str]] = None  # empty/omit = any memory scope
+    scope_acl: Optional[bool] = None  # enforce memory scope as access boundary
 
 
 class UpdateTokenBody(BaseModel):
@@ -503,6 +504,7 @@ class UpdateTokenBody(BaseModel):
     allowed_projects: Optional[List[str]] = None  # [] clears the limit
     allowed_tags: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
+    scope_acl: Optional[bool] = None
 
 # ── Field metadata shared with the frontend ───────────────────────────────
 # (label, attr, secret?, help text, section). Kept in sync with setup_gui.FIELDS
@@ -1045,6 +1047,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             allowed_projects=body.allowed_projects,
             allowed_tags=body.allowed_tags,
             allowed_memory_scopes=body.allowed_memory_scopes,
+            scope_acl=bool(body.scope_acl),
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1057,7 +1060,12 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
         action="token.create",
         resource_type="token",
         resource_id=rec.id,
-        details={"name": rec.name, "scopes": list(rec.scopes), "memory_access": rec.memory_access},
+        details={
+            "name": rec.name,
+            "scopes": list(rec.scopes),
+            "memory_access": rec.memory_access,
+            "scope_acl": bool(rec.scope_acl),
+        },
     )
     return _ok(
         token=data,
@@ -1081,6 +1089,7 @@ def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict
             allowed_projects=body.allowed_projects,
             allowed_tags=body.allowed_tags,
             allowed_memory_scopes=body.allowed_memory_scopes,
+            scope_acl=body.scope_acl,
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1091,7 +1100,11 @@ def update_token(token_id: str, body: UpdateTokenBody, request: Request) -> Dict
         action="token.update",
         resource_type="token",
         resource_id=token_id,
-        details={"name": rec.name, "memory_access": rec.memory_access},
+        details={
+            "name": rec.name,
+            "memory_access": rec.memory_access,
+            "scope_acl": bool(rec.scope_acl),
+        },
     )
     return _ok(token=rec.to_public_dict())
 
@@ -2970,7 +2983,21 @@ def web_manifest() -> FileResponse:
 def index() -> HTMLResponse:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     html = re.sub(r"\?v=[A-Za-z0-9._-]+", f"?v={_asset_version()}", html)
-    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
+    return HTMLResponse(html, headers={
+        "Cache-Control": "no-cache, must-revalidate",
+        "Content-Security-Policy": (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'"
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+    })
 
 
 @app.get("/sample")

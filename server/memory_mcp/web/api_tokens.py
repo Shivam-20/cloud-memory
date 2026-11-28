@@ -18,14 +18,17 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
 import uuid
+import base64
+from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..config import config_dir
 from ..schema import SCOPES as MEMORY_SCOPES
@@ -57,13 +60,82 @@ AGENT_TOKEN_PRESETS = [
     {"id": "agent_full", "name": "agent", "preset": "agent_full", "label": "Any agent (full memory)"},
 ]
 
+_TOKEN_PBKDF2_ITERS = 200_000
+_TOKEN_CACHE_MAX = 512
+_token_cache: OrderedDict = OrderedDict()
+
 
 def tokens_path() -> Path:
     return config_dir() / TOKEN_DB_NAME
 
 
-def _hash_secret(secret: str) -> str:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+def _token_pepper() -> str:
+    return (os.environ.get("MEMORY_TOKEN_PEPPER", "") or "").strip()
+
+
+def _pbkdf2(secret: str, salt_b64: str, pepper: str, iters: int) -> bytes:
+    """PBKDF2-HMAC-SHA256 derived key, with a small process-local cache.
+
+    Only derived keys are cached (≤512 entries), never a plaintext secret.
+    Cache is keyed by ``secret:salt:pepper`` so distinct secrets don't collide.
+    """
+    cache_key = f"{secret}:{salt_b64}:{pepper}"
+    dk = _token_cache.get(cache_key)
+    if dk is not None:
+        _token_cache.move_to_end(cache_key)
+        return dk
+    material = f"{secret}\x00{pepper}"
+    dk = hashlib.pbkdf2_hmac(
+        "sha256", material.encode("utf-8"), base64.b64decode(salt_b64), iters
+    )
+    _token_cache[cache_key] = dk
+    if len(_token_cache) > _TOKEN_CACHE_MAX:
+        _token_cache.popitem(last=False)
+    return dk
+
+
+def _hash_secret(secret: str, salt_b64: str = "", pepper: str = "") -> str:
+    """Hash a token secret with PBKDF2 + per-token salt + optional pepper.
+
+    Returns ``pbkdf2$<iters>$<salt_b64>$<dk_b64>`` (or ``pbkdf2p$…`` when a
+    pepper is configured). Reuses the in-repo KDF shape from ``web/users.py``.
+    """
+    pepper = pepper or _token_pepper()
+    if not salt_b64:
+        salt_b64 = base64.b64encode(secrets.token_bytes(16)).decode()
+    iters = _TOKEN_PBKDF2_ITERS
+    dk = _pbkdf2(secret, salt_b64, pepper, iters)
+    scheme = "pbkdf2p" if pepper else "pbkdf2"
+    return f"{scheme}${iters}${salt_b64}${base64.b64encode(dk).decode()}"
+
+
+def _verify_secret(secret: str, stored: str) -> bool:
+    """Constant-time verify of a secret against a stored PBKDF2 hash.
+
+    ``pbkdf2$…`` rows were hashed with no pepper and keep verifying after a
+    pepper is later configured. ``pbkdf2p$…`` rows use the current pepper, or
+    ``MEMORY_TOKEN_PEPPER_PREV`` during a rotation window.
+    """
+    try:
+        parts = (stored or "").split("$")
+        if len(parts) != 4 or parts[0] not in ("pbkdf2", "pbkdf2p"):
+            return False
+        scheme, iters_s, salt_b64, dk_b64 = parts
+        if scheme == "pbkdf2":
+            pepper = ""
+        else:
+            pepper = _token_pepper()
+        dk = _pbkdf2(secret, salt_b64, pepper, int(iters_s))
+        if hmac.compare_digest(base64.b64decode(dk_b64), dk):
+            return True
+        if scheme == "pbkdf2p":
+            prev = (os.environ.get("MEMORY_TOKEN_PEPPER_PREV", "") or "").strip()
+            if prev and prev != pepper:
+                dk_prev = _pbkdf2(secret, salt_b64, prev, int(iters_s))
+                return hmac.compare_digest(base64.b64decode(dk_b64), dk_prev)
+        return False
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _new_id() -> str:
@@ -76,6 +148,19 @@ def _new_secret() -> str:
 
 def _now() -> int:
     return int(time.time())
+
+
+# Legacy SHA-256 shim (kept for one-shot upgrade on first use).
+def _hash_sha256(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+_LEGACY_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_legacy_hash(stored: str) -> bool:
+    """True for pre-PBKDF2 rows stored as a bare SHA-256 hex digest."""
+    return bool(_LEGACY_HASH_RE.fullmatch(stored or ""))
 
 
 def _utc_day(offset_days: int = 0) -> str:
@@ -200,6 +285,7 @@ class TokenRecord:
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
+    scope_acl: int = 0
 
     def __post_init__(self) -> None:
         self.allowed_projects = list(self.allowed_projects or [])
@@ -231,6 +317,7 @@ class TokenRecord:
             "allowed_projects": list(self.allowed_projects or []),
             "allowed_tags": list(self.allowed_tags or []),
             "allowed_memory_scopes": list(self.allowed_memory_scopes or []),
+            "scope_acl": bool(self.scope_acl),
             "status": self.status,
         }
 
@@ -248,6 +335,7 @@ class AuthIdentity:
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
+    scope_acl: bool = False
 
     def __post_init__(self) -> None:
         self.allowed_projects = list(self.allowed_projects or [])
@@ -307,7 +395,8 @@ class TokenStore:
               last_used_ip TEXT,
               allowed_ips TEXT,
               created_by TEXT NOT NULL,
-              memory_access TEXT NOT NULL DEFAULT 'own'
+              memory_access TEXT NOT NULL DEFAULT 'own',
+              scope_acl INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -322,6 +411,10 @@ class TokenStore:
                 conn.execute(
                     f"ALTER TABLE api_tokens ADD COLUMN {col} TEXT NOT NULL DEFAULT '[]'"
                 )
+        if "scope_acl" not in cols:
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN scope_acl INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
         )
@@ -371,6 +464,7 @@ class TokenStore:
             allowed_projects=self._json_str_list(row, "allowed_projects"),
             allowed_tags=self._json_str_list(row, "allowed_tags"),
             allowed_memory_scopes=self._json_str_list(row, "allowed_memory_scopes"),
+            scope_acl=int(row["scope_acl"]),
         )
 
     def create(
@@ -386,6 +480,7 @@ class TokenStore:
         allowed_projects: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
+        scope_acl: bool = False,
     ) -> tuple[TokenRecord, str]:
         """Create a token. Returns (public record, plaintext once)."""
         name = (name or "").strip()
@@ -429,6 +524,7 @@ class TokenStore:
             allowed_projects=project_list,
             allowed_tags=tag_list,
             allowed_memory_scopes=memory_scope_list,
+            scope_acl=scope_acl,
         )
         with closing(self._connect()) as conn, conn:
             conn.execute(
@@ -437,8 +533,8 @@ class TokenStore:
                   id, name, token_hash, token_prefix, scopes, expires_at,
                   created_at, revoked_at, last_used_at, last_used_ip,
                   allowed_ips, created_by, memory_access,
-                  allowed_projects, allowed_tags, allowed_memory_scopes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
+                  allowed_projects, allowed_tags, allowed_memory_scopes, scope_acl
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -454,6 +550,7 @@ class TokenStore:
                     json.dumps(rec.allowed_projects),
                     json.dumps(rec.allowed_tags),
                     json.dumps(rec.allowed_memory_scopes),
+                    int(rec.scope_acl),
                 ),
             )
         try:
@@ -550,6 +647,7 @@ class TokenStore:
         allowed_projects: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
+        scope_acl: Optional[bool] = None,
     ) -> Optional[TokenRecord]:
         rec = self.get(token_id)
         if not rec:
@@ -563,6 +661,8 @@ class TokenStore:
             rec.scopes = normalize_scopes(scopes)
         if memory_access is not None:
             rec.memory_access = normalize_memory_access(memory_access)
+        if scope_acl is not None:
+            rec.scope_acl = 1 if scope_acl else 0
         if clear_expiry:
             rec.expires_at = None
         elif expires_at is not None:
@@ -586,6 +686,7 @@ class TokenStore:
                 UPDATE api_tokens SET
                   name = ?, scopes = ?, expires_at = ?,
                   allowed_ips = ?, revoked_at = ?, memory_access = ?,
+                  scope_acl = ?,
                   allowed_projects = ?, allowed_tags = ?, allowed_memory_scopes = ?
                 WHERE id = ?
                 """,
@@ -596,6 +697,7 @@ class TokenStore:
                     json.dumps(rec.allowed_ips),
                     rec.revoked_at,
                     rec.memory_access,
+                    rec.scope_acl,
                     json.dumps(rec.allowed_projects),
                     json.dumps(rec.allowed_tags),
                     json.dumps(rec.allowed_memory_scopes),
@@ -615,9 +717,13 @@ class TokenStore:
             return None
         if rec.status != "active":
             return None
-        expected = rec.token_hash
-        actual = _hash_secret(full)
-        if not hmac.compare_digest(expected, actual):
+        if _is_legacy_hash(rec.token_hash):
+            # Pre-PBKDF2 row: verify exactly as before, and lazily rewrite the
+            # stored hash (the plaintext is in hand only on a successful use).
+            if not hmac.compare_digest(_hash_sha256(full), rec.token_hash):
+                return None
+            self._upgrade_hash(token_id, full)
+        elif not _verify_secret(full, rec.token_hash):
             return None
         if not ip_allowed(client_ip or "0.0.0.0", rec.allowed_ips):
             return None
@@ -625,6 +731,14 @@ class TokenStore:
         rec.last_used_at = _now()
         rec.last_used_ip = client_ip or None
         return rec
+
+    def _upgrade_hash(self, token_id: str, plaintext: str) -> None:
+        thash = _hash_secret(plaintext)
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE api_tokens SET token_hash = ? WHERE id = ?",
+                (thash, token_id),
+            )
 
     def touch(self, token_id: str, client_ip: str = "") -> None:
         try:

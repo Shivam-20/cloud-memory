@@ -155,11 +155,17 @@ When the web UI is exposed with `MEMORY_ADMIN_PASSWORD`, issue **Bearer API
 tokens** for LLMs instead of sharing the admin password. See
 `references/api-tokens.md`.
 
-- Secrets are stored as SHA-256 hashes in `~/.config/memory/tokens.db` (0600).
+- Secrets are stored as PBKDF2-HMAC-SHA256 hashes (200k iterations, per-token
+  random salt, optional server pepper via `MEMORY_TOKEN_PEPPER`) in
+  `~/.config/memory/tokens.db` (0600). Legacy SHA-256 rows upgrade lazily on
+  first successful verify.
 - Plaintext is shown **once** at create time.
 - Scopes: `memory:read`, `memory:write`, `memory:delete` (config stays admin-cookie-only).
 - Optional per-token IP/CIDR allowlist; set `MEMORY_TRUST_PROXY=1` only behind a
   trusted reverse proxy so `X-Forwarded-For` is honoured.
+- Optional memory-scope ACL (`scope_acl`, default off) that enforces the memory
+  `scope` field as an access boundary; admins and `memory_access: all` tokens
+  are unaffected. Flip per token via `PATCH /api/tokens/{id}`.
 - Revoke immediately if a token leaks; prefer expiry for LLM keys.
 
 ## Hosted web UI hardening

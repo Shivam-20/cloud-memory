@@ -41,6 +41,37 @@ def allowlists(identity: Any) -> Tuple[List[str], List[str], List[str]]:
     )
 
 
+def scope_acl_active(identity: Any) -> bool:
+    """True when the caller opted into treating ``scope`` as an access boundary."""
+    if identity is None or getattr(identity, "kind", None) in ("admin", "user"):
+        return False
+    return bool(getattr(identity, "scope_acl", 0))
+
+
+def scope_acl_branches(identity: Any) -> Optional[List[Dict[str, Any]]]:
+    """Mongo ``$or`` branches implementing the memory-scope ACL.
+
+    Returns ``None`` when the ACL is off (so callers add no filter). When on:
+
+    - ``global`` memories stay visible to everyone;
+    - ``project`` memories require the project to be in the project allowlist
+      (an empty allowlist ⇒ matches nothing, fail closed);
+    - ``agent`` memories are visible only to a token of the same name;
+    - ``user`` memories are visible only to their owner (the token id).
+    """
+    if not scope_acl_active(identity):
+        return None
+    projects = list(getattr(identity, "allowed_projects", None) or [])
+    name = getattr(identity, "name", None)
+    token_id = getattr(identity, "token_id", None)
+    return [
+        {"scope": "global"},
+        {"scope": "project", "project": {"$in": projects}},
+        {"scope": "agent", "agent": {"$in": [name] if name else []}},
+        {"scope": "user", "owner": token_id},
+    ]
+
+
 def memory_constraint(identity: Any) -> Optional[Dict[str, Any]]:
     """Mongo match that ANDs a caller's allowlists onto list/search queries."""
     projects, tags, scopes = allowlists(identity)
@@ -51,7 +82,26 @@ def memory_constraint(identity: Any) -> Optional[Dict[str, Any]]:
         parts["tags"] = {"$in": tags}
     if scopes:
         parts["scope"] = {"$in": scopes}
+    branches = scope_acl_branches(identity)
+    if branches:
+        parts["$or"] = branches
     return parts or None
+
+
+def _scope_acl_allows(identity: Any, doc: Dict[str, Any]) -> bool:
+    """Python mirror of :func:`scope_acl_branches` for point reads."""
+    scope = (doc.get("scope") or "global").strip().lower()
+    if scope == "global":
+        return True
+    if scope == "project":
+        projects = list(getattr(identity, "allowed_projects", None) or [])
+        return (doc.get("project") or None) in projects
+    if scope == "agent":
+        name = getattr(identity, "name", None)
+        return name is not None and (doc.get("agent") or None) == name
+    if scope == "user":
+        return (doc.get("owner") or None) == getattr(identity, "token_id", None)
+    return False
 
 
 def within_limits(identity: Any, doc: Dict[str, Any]) -> bool:
@@ -62,6 +112,8 @@ def within_limits(identity: Any, doc: Dict[str, Any]) -> bool:
     if scopes and (doc.get("scope") or None) not in scopes:
         return False
     if tags and not (set(doc.get("tags") or []) & set(tags)):
+        return False
+    if scope_acl_active(identity) and not _scope_acl_allows(identity, doc):
         return False
     return True
 

@@ -731,3 +731,111 @@ def test_mcp_batch_delete_requires_delete_scope(authed_client) -> None:
         )
         assert denied.status_code == 403
         assert "memory:delete" in denied.json()["error"]
+
+
+# ── B2: legacy SHA-256 lazy migration ────────────────────────────────────
+def _seed_legacy(store, plaintext: str, token_id: str = "tok_legacy01") -> str:
+    """Seed a pre-migration DB row whose hash is bare SHA-256 of the plaintext."""
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from memory_mcp.web.api_tokens import _hash_sha256
+
+    legacy_hash = _hash_sha256(plaintext)
+    with closing(sqlite3.connect(str(store.path))) as conn, conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS api_tokens (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL,
+                 token_prefix TEXT NOT NULL, scopes TEXT NOT NULL, expires_at INTEGER,
+                 created_at INTEGER NOT NULL, revoked_at INTEGER, last_used_at INTEGER,
+                 last_used_ip TEXT, allowed_ips TEXT, created_by TEXT NOT NULL)"""
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO api_tokens VALUES "
+            "(?, 'old', ?, 'mem_tok_l…', '[\"memory:read\"]', NULL, ?, NULL, NULL, "
+            "NULL, '[]', 'admin')",
+            (token_id, legacy_hash, int(time.time())),
+        )
+    return legacy_hash
+
+
+def test_legacy_sha256_token_verifies_and_upgrades(store) -> None:
+    plaintext = "mem_tok_legacy01_oldsecret"
+    _seed_legacy(store, plaintext)
+
+    rec = store.verify(plaintext, client_ip="1.2.3.4")
+    assert rec is not None and rec.id == "tok_legacy01"
+
+    upgraded = store.get("tok_legacy01")
+    assert upgraded.token_hash.startswith("pbkdf2")
+    assert upgraded.token_hash != plaintext
+    # The upgraded row keeps authenticating with the same plaintext.
+    assert store.verify(plaintext) is not None
+
+
+def test_legacy_sha256_wrong_secret_fails_and_stays_legacy(store) -> None:
+    plaintext = "mem_tok_legacy01_oldsecret"
+    legacy_hash = _seed_legacy(store, plaintext)
+
+    assert store.verify("mem_tok_legacy01_wrong") is None
+    assert store.get("tok_legacy01").token_hash == legacy_hash  # not upgraded
+
+
+# ── B3: scope_acl flag ───────────────────────────────────────────────────
+def test_scope_acl_create_roundtrip(store) -> None:
+    rec, _pt = store.create(name="acl", scopes=["memory:read"], scope_acl=True)
+    assert rec.scope_acl == 1
+    assert store.get(rec.id).scope_acl == 1
+    assert rec.to_public_dict()["scope_acl"] is True
+
+    off, _pt2 = store.create(name="noacl", scopes=["memory:read"])
+    assert store.get(off.id).scope_acl == 0
+    assert off.to_public_dict()["scope_acl"] is False
+
+
+def test_scope_acl_update_roundtrip(store) -> None:
+    rec, _pt = store.create(name="flip", scopes=["memory:read"])
+    assert store.update(rec.id, scope_acl=True).scope_acl == 1
+    # Omitting the flag must not change it.
+    assert store.update(rec.id, memory_access="all").scope_acl == 1
+    assert store.update(rec.id, scope_acl=False).scope_acl == 0
+
+
+def test_scope_acl_column_migration_on_old_db(token_dir) -> None:
+    """A tokens.db created before scope_acl gets the column via guarded ALTER."""
+    import sqlite3
+    from contextlib import closing
+
+    path = token_dir / "tokens.db"
+    with closing(sqlite3.connect(str(path))) as conn, conn:
+        conn.execute(
+            """CREATE TABLE api_tokens (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL,
+                 token_prefix TEXT NOT NULL, scopes TEXT NOT NULL, expires_at INTEGER,
+                 created_at INTEGER NOT NULL, revoked_at INTEGER, last_used_at INTEGER,
+                 last_used_ip TEXT, allowed_ips TEXT, created_by TEXT NOT NULL,
+                 memory_access TEXT NOT NULL DEFAULT 'own')"""
+        )
+    store = TokenStore()
+    rec, pt = store.create(name="post", scopes=["memory:read"], scope_acl=True)
+    assert store.get(rec.id).scope_acl == 1
+    assert store.verify(pt) is not None
+
+
+def test_create_token_api_scope_acl(authed_client) -> None:
+    r = authed_client.post(
+        "/api/tokens",
+        json={"name": "acl", "preset": "read", "scope_acl": True},
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    assert tok["scope_acl"] is True
+    tid = tok["id"]
+
+    listed = authed_client.get("/api/tokens").json()["tokens"]
+    assert next(t for t in listed if t["id"] == tid)["scope_acl"] is True
+
+    off = authed_client.patch(f"/api/tokens/{tid}", json={"scope_acl": False})
+    assert off.status_code == 200
+    assert off.json()["token"]["scope_acl"] is False

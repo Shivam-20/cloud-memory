@@ -315,6 +315,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     allowed_projects=list(rec.allowed_projects or []),
                     allowed_tags=list(rec.allowed_tags or []),
                     allowed_memory_scopes=list(rec.allowed_memory_scopes or []),
+                    scope_acl=bool(rec.scope_acl),
                 ),
                 None,
             )
