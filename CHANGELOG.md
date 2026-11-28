@@ -1,3 +1,8 @@
+## [Unreleased] — Rollout #3 (master @ 0e04bd1)
+- Deployed: DCR hardening — POST /oauth/register 429s now send Retry-After: 60 with IP-only logging; stale-client sweep (clients ≥30d with zero tokens issued and no consent records, deleted transactionally after registrations)
+- Verified: pytest 452 passed / 12 skipped on aae59c6 (incl. Retry-After + sweep regression tests); security re-review + deviation bless on record (kept master's stricter 10-req/60s cap in place of the drafted 10/hour); deploy gated by scripts/post_deploy_smoke.sh — 11/11 pass, first window with no manual checks
+- Security ledger now clear of open items
+
 - scripts/post_deploy_smoke.sh added (078c8e1) — one-command post-deploy verification, validated against prod (11/11 pass @ 591d5b9)
 
 ## [Unreleased] — Rollout #2 (master @ 591d5b9)
