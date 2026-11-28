@@ -81,6 +81,58 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# Token-endpoint abuse control: failures are tracked per (IP, client_id) pair
+# so a shared-NAT IP is never punished for one bad client. In-memory only —
+# this is friction, not a security boundary; family revocation is the boundary.
+TOKEN_FAILURE_LIMIT = 10
+TOKEN_FAILURE_WINDOW_SEC = 600.0
+TOKEN_LOCKOUT_SEC = 600.0
+_token_lock = threading.Lock()
+_token_failures: Dict[Tuple[str, str], List[float]] = {}
+_token_locks: Dict[Tuple[str, str], float] = {}
+
+
+def reset_token_limiter_for_tests() -> None:
+    with _token_lock:
+        _token_failures.clear()
+        _token_locks.clear()
+
+
+def _token_lockout_remaining(ip: str, client_id: str) -> int:
+    now = time.time()
+    with _token_lock:
+        for key in [k for k, until in _token_locks.items() if now >= until]:
+            del _token_locks[key]
+            _token_failures.pop(key, None)
+        until = _token_locks.get((ip, client_id), 0.0)
+        if now < until:
+            return int(until - now) + 1
+        return 0
+
+
+def _token_failure(ip: str, client_id: str) -> int:
+    """Record an invalid-grant failure; returns lockout seconds if this
+    failure tripped the lock (0 otherwise)."""
+    now = time.time()
+    key = (ip, client_id)
+    with _token_lock:
+        hits = [t for t in _token_failures.get(key, []) if now - t < TOKEN_FAILURE_WINDOW_SEC]
+        hits.append(now)
+        _token_failures[key] = hits
+        if len(hits) >= TOKEN_FAILURE_LIMIT:
+            _token_locks[key] = now + TOKEN_LOCKOUT_SEC
+            _token_failures[key] = []
+            return int(TOKEN_LOCKOUT_SEC)
+        return 0
+
+
+def _token_success(ip: str, client_id: str) -> None:
+    key = (ip, client_id)
+    with _token_lock:
+        _token_failures.pop(key, None)
+        _token_locks.pop(key, None)
+
+
 def _canonical(value: Optional[str]) -> str:
     return (value or "").strip().rstrip("/")
 
@@ -178,6 +230,24 @@ def _error(error: str, description: str, status: int = 400, headers: Optional[Di
         content={"ok": False, "error": error, "error_description": description},
         headers={"Cache-Control": "no-store", **(headers or {})},
     )
+
+
+def _deny_token(ip: str, client_id: str, reason: str) -> JSONResponse:
+    """Log an invalid-grant token failure (no secrets) and record it; the
+    10th failure inside the window trips a 10-minute lockout for the pair."""
+    lockout = _token_failure(ip, client_id)
+    if lockout:
+        _log.warning(
+            "oauth token lockout tripped client_id=%s ip=%s (%s)", client_id, ip, reason
+        )
+        return _error(
+            "too_many_requests",
+            "Too many failed token requests; try again later",
+            status=429,
+            headers={"Retry-After": str(lockout)},
+        )
+    _log.info("oauth token invalid_grant client_id=%s ip=%s (%s)", client_id, ip, reason)
+    return _error("invalid_grant", "Invalid or expired grant")
 
 
 def _html_error(message: str, status: int = 400) -> HTMLResponse:
@@ -702,6 +772,16 @@ async def token(request: Request) -> JSONResponse:
     params = await _params(request)
     grant = str(params.get("grant_type") or "")
     client_id = str(params.get("client_id") or "").strip()
+    ip = client_ip_from_request(request) or "unknown"
+    lock_remaining = _token_lockout_remaining(ip, client_id)
+    if lock_remaining:
+        _log.warning("oauth token lockout active client_id=%s ip=%s", client_id, ip)
+        return _error(
+            "too_many_requests",
+            "Too many failed token requests; try again later",
+            status=429,
+            headers={"Retry-After": str(lock_remaining)},
+        )
     client = OAuthTokenStore().get_client(client_id)
     if not client or not client.active:
         return _error("invalid_client", "Unknown or revoked client", 401)
@@ -719,7 +799,7 @@ async def token(request: Request) -> JSONResponse:
             code, client_id, str(params.get("redirect_uri") or ""), verifier, resource
         )
         if redeemed is None or redeemed.client_id != client_id:
-            return _error("invalid_grant", "Invalid or expired authorization code")
+            return _deny_token(ip, client_id, "bad authorization code")
         result = OAuthTokenStore().issue_tokens(
             redeemed.subject,
             client_id,
@@ -739,6 +819,7 @@ async def token(request: Request) -> JSONResponse:
             actor=("oauth", redeemed.subject, None),
             details={"client_id": client_id, "grant": grant},
         )
+        _token_success(ip, client_id)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     if grant == "refresh_token":
@@ -751,7 +832,8 @@ async def token(request: Request) -> JSONResponse:
             refresh_ttl=_env_int("MEMORY_OAUTH_REFRESH_TTL", DEFAULT_REFRESH_TTL),
         )
         if result is None:
-            return _error("invalid_grant", "Invalid or expired refresh token")
+            return _deny_token(ip, client_id, "bad refresh token")
+        _token_success(ip, client_id)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return _error("unsupported_grant_type", "Only authorization_code and refresh_token are supported")
