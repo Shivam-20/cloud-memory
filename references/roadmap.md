@@ -104,7 +104,13 @@ Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent
   scoped tokens, RFC 9728/8414 discovery. See
   `references/mcp-oauth-plan.md` and `references/security.md`.
 - ⬜ **SSO / OIDC** for the admin UI (replaces the shared password).
-- ⬜ **Scoped tokens beyond own/all** — restrict a token to a project/tag/scope set.
+- ✅ **Scoped tokens beyond own/all** — project/tag/scope allowlists
+  (`allowed_projects` / `allowed_tags` / `allowed_memory_scopes`) plus the
+  `scope_acl` flag that turns the memory `scope` field into an access
+  boundary (global visible, project needs the allowlist, agent needs a
+  matching token name, user owner-only). See
+  `rd/http-metadata-scoped-tokens.md`. *(Follow-up: move allowlist/ACL
+  enforcement into `MemoryStore` so Mongo and Python predicates can't drift.)*
 
 Touches auth, tokens, UI; treat as a project.
 
@@ -128,8 +134,10 @@ Details: `rd/phase-5-integrations.md`, `references/phase-5.md`.
 ## Suggested immediate next step
 
 Phases 0–4 are largely shipped (Phase 2 semantic search + Phase 3 dedup/merge
-landed). Next up: **scoped tokens** (project/tag-restricted) or **Phase 4 SSO**,
-then remaining Phase 5 (Slack/browser capture, Prometheus scrape).
+landed; scoped tokens + scope ACL closed 2026-11-28). Next up: **Phase 4 SSO**
+or the remaining Phase 5 items (Slack/browser capture, Prometheus scrape),
+plus the small follow-ups: raw-`uvicorn` bind guard and moving token
+enforcement into `MemoryStore`.
 
 To activate semantic search + dedup on prod: set `embedding_provider =
 "cloudflare"` + a Workers AI token in **Configure → Semantic search**, then run

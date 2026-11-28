@@ -174,10 +174,19 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 ## Out of scope (follow-up, not this PR)
 
-- HTML sanitizer on rendered memory bodies (XSS)
-- Pepper / salted hashes for API tokens (today: SHA-256 of secret)
-- Bind guard inside a raw `uvicorn` entrypoint
-- Scope-as-ACL (scope is still a filter, not tenancy)
+- Bind guard inside a raw `uvicorn` entrypoint *(still open)*
+
+### Closed since (2026-11-28, `591500d` + `f748fae`)
+
+- ~~HTML sanitizer on rendered memory bodies (XSS)~~ — client-side
+  `sanitizeHtml()` allowlist as the last step of `renderMarkdown`, plus CSP /
+  nosniff / Referrer-Policy on the SPA shell (`tests/test_ui_security.py`).
+- ~~Pepper / salted hashes for API tokens~~ — PBKDF2-HMAC-SHA256 (200k iters,
+  per-token salt, optional `MEMORY_TOKEN_PEPPER`); legacy SHA-256 rows verify
+  and lazily rewrite on first successful use (`references/security.md`).
+- ~~Scope-as-ACL~~ — per-token `scope_acl` flag (default off) enforces the
+  memory `scope` field as a boundary via `access.py`
+  (`rd/http-metadata-scoped-tokens.md` addendum).
 
 ---
 

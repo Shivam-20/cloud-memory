@@ -33,6 +33,38 @@ on top of existing `memory_access` own|all and read/write/delete scopes.
 - Admin cookie sessions are not allowlisted.
 - Tag match is OR (memory has any allowed tag).
 
+## Addendum: scope as an access boundary (2026-11-28)
+
+The memory `scope` field (`global|project|agent|user`) was a label, not a
+boundary: a `memory_access: "all"` token could read every `scope: user`
+memory. Shipped behind a per-token flag, **`scope_acl` (default off → zero
+behaviour change)**:
+
+- `global` memories stay visible to every caller;
+- `project` memories require the memory's project to be in the token's
+  `allowed_projects` (empty allowlist ⇒ matches nothing, fail closed);
+- `agent` memories are visible only to a token whose name matches the
+  memory's `agent` field;
+- `user` memories are visible only to their owner (`owner == token_id`).
+
+Enforced in one place — `memory_mcp/access.py`: `memory_constraint()` adds
+the Mongo `$or` branches to every list/search/stats/graph query, and
+`within_limits()` mirrors the same predicate in Python so point reads (get /
+download / history / restore / link / batch / merge) agree. Admin sessions
+and `memory_access: "own"` identities are unaffected. Flip per token via the
+UI checkbox or `PATCH /api/tokens/{id}` (`{"scope_acl": true}`); flipping it
+off restores the old view immediately, no redeploy.
+
+Tests: flag round-trip, old-DB column migration, and API pass-through in
+`tests/test_api_tokens.py`. Still open from the original plan: a dedicated
+`memory_constraint()` / `within_limits()` pairing test, the
+`allowed_memory_scopes` read test in `tests/test_web_api.py`, and the MCP
+`memory_get` denial test in `tests/test_mcp_authorization.py`. Moving
+enforcement into `MemoryStore` remains a roadmap follow-up.
+
+Token secrets are also PBKDF2-hashed now (salt + optional server pepper) with
+a lazy legacy-SHA-256 migration — see `references/security.md`.
+
 ## References
 
 - Store already accepts `metadata` (`store.py` `store`/`update`). CLI and MCP
