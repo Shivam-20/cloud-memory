@@ -698,13 +698,14 @@ def test_login_rate_limited_after_repeated_failures(tmp_path, monkeypatch) -> No
 
 
 def test_login_overlay_visible_in_index_html() -> None:
-    """The committed login screen must not start hidden (first paint is the gate)."""
+    """First paint is the public landing; the sign-in dialog starts hidden and
+    opens only via the landing CTA (front-porch flow, 2026-11-28)."""
     from memory_mcp.web.app import STATIC_DIR
 
     html = (STATIC_DIR / "index.html").read_text()
-    assert '<div class="login" id="login-screen"' in html
-    assert "id=\"login-screen\" hidden" not in html
-    assert 'class="login hidden"' not in html
+    assert '<div class="login hidden" id="login-screen"' in html
+    assert 'id="landing" class="lp hidden"' in html
+    assert 'id="landing-signin"' in html
 
 
 def test_tokens_error_row_escaped_in_app_js() -> None:

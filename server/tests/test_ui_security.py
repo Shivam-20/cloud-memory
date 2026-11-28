@@ -102,3 +102,14 @@ def test_password_set_gives_remote_normal_auth(monkeypatch) -> None:
     monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "pw")
     remote = TestClient(app_mod.app, client=("203.0.113.5", 1000))
     assert remote.get("/api/memories").status_code == 401
+
+
+def test_landing_section_has_no_inline_script() -> None:
+    """The production landing must satisfy script-src 'self' — no inline JS."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    start = html.index('id="landing"')
+    end = html.index('<nav class="tabs', start)
+    section = html[start:end]
+    assert "<script" not in section
+    assert " onclick=" not in section
+    assert "javascript:" not in section

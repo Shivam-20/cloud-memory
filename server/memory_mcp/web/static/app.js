@@ -76,6 +76,7 @@ function applyMemParams(params) {
 }
 
 function routeFromHash() {
+  if (!AUTH.authenticated) return; // stay on the landing; boot() routes after login
   const { tab, id, params } = parseHash();
   if (!VALID_TABS.includes(tab)) {
     activateTab("dashboard");
@@ -470,7 +471,7 @@ async function api(path, opts = {}) {
     return { ok: false, error: `Network error: ${err.message || err}`, status: 0 };
   }
   if (res.status === 401) {
-    if (path !== "/api/login" && path !== "/api/me") showLogin();
+    if (path !== "/api/login" && path !== "/api/me") showLanding();
     return { ok: false, error: "Unauthorized", status: 401 };
   }
   let data = null;
@@ -580,7 +581,22 @@ function renderAuthGate() {
   }
 }
 
+function showLanding() {
+  // Public front porch: hide the app chrome while signed out. Token-session
+  // users and cookie users both converge here via showLogin()/hideLogin().
+  const landing = $("#landing");
+  if (landing) landing.classList.remove("hidden");
+  document.body.classList.add("lp-gated");
+}
+
+function hideLanding() {
+  const landing = $("#landing");
+  if (landing) landing.classList.add("hidden");
+  document.body.classList.remove("lp-gated");
+}
+
 function showLogin() {
+  showLanding();
   const screen = $("#login-screen");
   if (screen) screen.classList.remove("hidden");
   AUTH.authenticated = false;
@@ -591,7 +607,16 @@ function showLogin() {
   if (uname && !uname.disabled) uname.focus();
 }
 
+function dismissLogin() {
+  // Close the modal without signing in — the landing stays up underneath.
+  const screen = $("#login-screen");
+  if (screen) screen.classList.add("hidden");
+  const pass = $("#login-password");
+  if (pass) pass.value = "";
+}
+
 function hideLogin() {
+  hideLanding();
   const screen = $("#login-screen");
   if (screen) screen.classList.add("hidden");
   AUTH.authenticated = true;
@@ -647,14 +672,14 @@ async function checkAuth() {
       kind: "admin",
     };
     if (AUTH.auth_enabled && !AUTH.authenticated) {
-      showLogin();
+      showLanding();
     } else {
       hideLogin();
     }
   } else {
-    // /api/me failed (network / server error): fail closed, stay on login.
+    // /api/me failed (network / server error): fail closed, stay on landing.
     AUTH = { auth_enabled: true, authenticated: false, username: null, kind: "admin" };
-    showLogin();
+    showLanding();
   }
   return AUTH.authenticated;
 }
@@ -741,7 +766,7 @@ async function onLogout() {
   clearPrivateCaches();
   AUTH.authenticated = false;
   AUTH.role = null;
-  showLogin();
+  showLanding();
   showToast("Signed out", "info");
 }
 
@@ -4086,6 +4111,8 @@ async function init() {
     });
   }
   $("#logout-btn").addEventListener("click", onLogout);
+  $("#landing-signin")?.addEventListener("click", () => showLogin());
+  $("#login-dismiss")?.addEventListener("click", () => dismissLogin());
   const authed = await checkAuth();
   if (!authed) return;
   await boot();

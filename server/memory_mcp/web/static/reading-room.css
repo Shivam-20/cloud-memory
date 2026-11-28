@@ -1457,6 +1457,204 @@ textarea.input:focus,
 }
 
 /* ══════════════════════════════════════════════════════════════════════
+   LANDING — the front porch
+   Signed-out visitors read the ledger; the app waits behind the lock.
+   body.lp-gated hides the chrome; #landing holds masthead + hero + docket
+   sections, ported from the approved /sample/landing mock.
+   ══════════════════════════════════════════════════════════════════════ */
+
+body.lp-gated header.app-header,
+body.lp-gated .tabs,
+body.lp-gated .tabs-more-menu,
+body.lp-gated .app-shell,
+body.lp-gated .config-warning {
+  /* !important: styles.css's mobile nav rule pins .tabs with display:flex !important. */
+  display: none !important;
+}
+
+#landing.lp { display: flex; }
+#landing.lp.hidden { display: none; }
+
+.lp-mast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--rr-rule);
+}
+.lp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--rr-serif);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--rr-ink);
+}
+body.lp-gated .lp-brand { color: var(--rr-ink); }
+
+/* Dismiss the sign-in dialog back to the landing. */
+.login-card { position: relative; }
+.login-dismiss {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--rr-rule);
+  border-radius: 2px;
+  background: none;
+  color: var(--rr-slate);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.login-dismiss:hover { color: var(--rr-oxide); border-color: var(--rr-oxide); }
+
+body.lp-gated { background: var(--rr-paper); }
+
+.lp {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 40px 20px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.lp section { scroll-margin-top: 20px; }
+
+.lp-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--rr-rule);
+}
+.lp-title {
+  margin: 0;
+  max-width: 21ch;
+  font-family: var(--rr-serif);
+  font-size: clamp(30px, 5vw, 44px);
+  font-weight: 640;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  color: var(--rr-ink);
+}
+.lp-sub {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--rr-slate);
+}
+.lp-cta-row { display: flex; align-items: center; gap: 14px; margin-top: 4px; }
+#landing .lp-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border: none;
+  border-radius: 2px;
+  background: var(--rr-oxide);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+}
+#landing .lp-cta:hover { filter: brightness(0.92); }
+#landing .lp-cta:focus-visible {
+  outline: 2px solid var(--rr-oxide);
+  outline-offset: 2px;
+}
+.lp-cta-note { font-family: var(--mono); }
+
+.lp-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid var(--rr-rule);
+  border-radius: 3px;
+  background: var(--rr-paper-2);
+}
+.lp-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-left: 1px solid var(--rr-rule);
+}
+.lp-feature:first-child { border-left: none; }
+.lp-feature-name {
+  font-family: var(--rr-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--rr-ink);
+}
+.lp-feature-desc { line-height: 1.5; }
+
+.lp-lede { margin: 0 0 4px; max-width: 70ch; line-height: 1.55; }
+
+.lp-benefits { display: flex; flex-direction: column; }
+.lp-benefit {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 14px;
+  align-items: baseline;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--rr-rule);
+}
+.lp-benefit:last-child { border-bottom: none; }
+.lp-benefit > span:first-child {
+  font-family: var(--rr-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--rr-ink);
+}
+.lp-benefit .muted { line-height: 1.5; }
+
+.lp-security { display: flex; flex-direction: column; }
+.lp-security-row {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 14px;
+  align-items: baseline;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--rr-rule);
+}
+.lp-security-row:last-child { border-bottom: none; }
+.lp-security-row > span:first-child {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rr-oxide);
+}
+
+@media (max-width: 640px) {
+  .lp { padding: 28px 16px 48px; gap: 18px; }
+  #landing .helpv-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #landing .helpv-index-item:nth-child(3) { border-left: none; }
+  #landing .helpv-index-item:nth-child(n+3) { border-top: 1px solid var(--rr-rule); }
+  .lp-features { grid-template-columns: 1fr; }
+  .lp-feature { border-left: none; border-top: 1px solid var(--rr-rule); }
+  .lp-feature:first-child { border-top: none; }
+  .lp-security-row { grid-template-columns: 1fr; gap: 2px; }
+  .lp-benefit { grid-template-columns: 1fr; gap: 2px; }
+  .lp-cta-row { flex-wrap: wrap; }
+}
+
+/* ══════════════════════════════════════════════════════════════════════
    AUDIT — the ruled ledger
    ══════════════════════════════════════════════════════════════════════ */
 

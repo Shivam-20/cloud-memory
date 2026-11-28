@@ -122,3 +122,48 @@ def test_infra_card_and_audit_copy_hides_stack() -> None:
     assert 'row("Cloudflare R2"' not in js
     assert "Audit requires MongoDB" not in js
     assert "sem.model" not in js  # embedding-model id stays out of the UI
+
+
+# ── Public landing (front porch) ─────────────────────────────────────────
+def _landing_section() -> str:
+    html = _index()
+    start = html.index('id="landing"')
+    end = html.index('<nav class="tabs', start)
+    return html[start:end]
+
+
+def test_landing_section_exists() -> None:
+    html = _index()
+    assert 'id="landing"' in html
+    assert 'id="landing-signin"' in html
+    assert "One shared memory for every AI coding" in html
+
+
+def test_landing_css_section_exists() -> None:
+    css = _css()
+    assert "LANDING — the front porch" in css
+    assert "body.lp-gated header.app-header" in css
+
+
+def test_app_js_landing_gating() -> None:
+    js = _app_js()
+    assert "function showLanding()" in js
+    assert "function dismissLogin()" in js
+    # The sign-in modal opens only from the landing CTA (plus its definition
+    # and a comment) — never automatically on load, 401, or logout.
+    assert js.count("showLogin()") == 3
+    assert "checkAuth" in js and "showLanding();" in js
+    assert '$("#landing-signin")?.addEventListener("click", () => showLogin());' in js
+    assert '$("#login-dismiss")?.addEventListener("click", () => dismissLogin());' in js
+
+
+def test_landing_copy_no_stack_names() -> None:
+    section = _landing_section()
+    for stack in ("MongoDB", "Mongo", "Cloudflare R2", "R2"):
+        assert stack not in section
+
+
+def test_landing_hidden_by_default_and_gate_class() -> None:
+    html = _index()
+    assert 'id="landing" class="lp hidden"' in html
+    assert 'class="login hidden"' in html  # modal starts closed; CTA opens it
