@@ -1,3 +1,8 @@
+## [Unreleased] — Rollout #4 (master @ cd6d778)
+- Deployed: token-endpoint lockout — 10 consecutive invalid-grant attempts from one (IP, client_id) pair → 10-min lockout with 429 + Retry-After; failures logged (IP + client_id only); authorize/consent path never blocked; success resets counter
+- Rollback script declared trusted: first end-to-end exercise passed (revert to 0e04bd1 → smoke 11/11 → redeploy → smoke 11/11); readiness bug fixed during exercise (2937b75) — script now polls /api/health up to 60s instead of trusting systemd active
+- Verified: pytest 455 passed / 12 skipped pre-merge on ef47622; deploy + rollback both smoke-gated (11/11)
+
 ## [Unreleased] — Rollout #3 (master @ 0e04bd1)
 - Deployed: DCR hardening — POST /oauth/register 429s now send Retry-After: 60 with IP-only logging; stale-client sweep (clients ≥30d with zero tokens issued and no consent records, deleted transactionally after registrations)
 - Verified: pytest 452 passed / 12 skipped on aae59c6 (incl. Retry-After + sweep regression tests); security re-review + deviation bless on record (kept master's stricter 10-req/60s cap in place of the drafted 10/hour); deploy gated by scripts/post_deploy_smoke.sh — 11/11 pass, first window with no manual checks
