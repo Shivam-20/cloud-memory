@@ -40,10 +40,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS", raising=False)
     auth_mod.reset_login_limiter_for_tests()
     oauth_mod.reset_register_limiter_for_tests()
+    oauth_mod.reset_token_limiter_for_tests()
     with TestClient(app_mod.app) as test_client:
         yield test_client
     auth_mod.reset_login_limiter_for_tests()
     oauth_mod.reset_register_limiter_for_tests()
+    oauth_mod.reset_token_limiter_for_tests()
 
 
 def _register(client, scope="memory:read memory:write", redirect=REDIRECT):
@@ -634,3 +636,81 @@ def test_stale_client_sweep_removes_only_dead_registrations(client) -> None:
     assert store.get_client(dead.client_id) is None
     assert store.get_client(used.client_id) is not None
     assert store.get_client(fresh.client_id) is not None
+
+
+def test_token_lockout_trips_and_isolates_by_pair(client) -> None:
+    """10 consecutive invalid-grant token requests lock the (IP, client_id)
+    pair; other client_ids at the same IP and same client_id from a different
+    IP are unaffected."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    bad = {
+        "grant_type": "refresh_token",
+        "client_id": client_id,
+        "refresh_token": "mor_not-a-real-token",
+    }
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 1):
+        r = client.post("/oauth/token", data=bad)
+        assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    # 10th failure trips the lockout -> 429 with Retry-After
+    r = client.post("/oauth/token", data=bad)
+    assert r.status_code == 429, r.text
+    assert "Retry-After" in r.headers
+    # Further requests from the same pair are locked even with valid-shaped data
+    assert client.post("/oauth/token", data=bad).status_code == 429
+
+    # A different client_id from the same test-client IP is not locked
+    other = _register(client)
+    r = client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "client_id": other, "refresh_token": "mor_nope"},
+    )
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+
+
+def test_token_lockout_resets_on_success(client) -> None:
+    """A successful token issuance clears the failure counter for the pair."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 1):
+        client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_x"},
+        )
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+    assert tokens["refresh_token"]
+
+    # Counter reset: another batch of failures below the limit stays 400, not 429
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 2):
+        r = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_y"},
+        )
+        assert r.status_code == 400
+
+
+def test_token_lockout_never_blocks_authorize(client, monkeypatch) -> None:
+    """A locked token-endpoint pair (attacker IP) doesn't stop a human at a
+    different IP from completing authorize + code exchange on the same client."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    monkeypatch.setattr(oauth_mod, "client_ip_from_request", lambda req: "203.0.113.66")
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT):
+        client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_z"},
+        )
+    assert client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_z"},
+    ).status_code == 429
+
+    # Human logs in from their own IP: full code exchange succeeds
+    monkeypatch.setattr(oauth_mod, "client_ip_from_request", lambda req: "198.51.100.9")
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+    assert tokens["access_token"]
