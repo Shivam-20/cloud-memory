@@ -26,7 +26,7 @@ say "=== rollback target: $(git log --oneline -1 "$GOOD") ==="
 # Work in a detached temp checkout so the branch checkout stays untouched.
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-git --work-tree="$WORK" checkout --detach "$GOOD" -- . 2>/dev/null || die "checkout of $GOOD failed"
+git archive "$GOOD" | tar -x -C "$WORK" || die "checkout of $GOOD failed"
 say "=== syncing $GOOD to $A1:$APP_DIR ==="
 
 tar czf - -C "$WORK" . | ssh "$A1" "cd $APP_DIR && tar xzf -" || die "tar-sync failed"
