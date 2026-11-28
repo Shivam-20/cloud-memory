@@ -1590,3 +1590,108 @@ def test_import_rejects_invalid_zip_with_400(web_with_store) -> None:
     r = client.post("/api/import", content=b"not a zip")
     assert r.status_code == 400
     assert "Import rejected" in r.json()["error"]
+
+
+def test_memory_scope_allowlist_read_path(authed_web_with_store) -> None:
+    """allowed_memory_scopes=["global"] limits reads to global memories."""
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="global-only",
+        scopes=["memory:read"],
+        memory_access="all",
+        allowed_memory_scopes=["global"],
+    )
+    h = {"Authorization": f"Bearer {pt}"}
+    glob = s.store(content="public note", scope="global", owner="tok_x")
+    proj = s.store(
+        content="project note", scope="project", project="memory", owner="tok_x"
+    )
+
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert [row["id"] for row in rows] == [glob["id"]]
+    assert client.get(f"/api/memories/{glob['id']}", headers=h).status_code == 200
+    assert client.get(f"/api/memories/{proj['id']}", headers=h).status_code == 403
+    # Asking for a disallowed scope filter is 403; an allowed one works.
+    assert client.get(
+        "/api/memories", headers=h, params={"scope": "project"}
+    ).status_code == 403
+    ok = client.get("/api/memories", headers=h, params={"scope": "global"})
+    assert ok.status_code == 200
+    assert ok.json()["total"] == 1
+    # Storing into a disallowed scope is denied as well.
+    denied = client.post(
+        "/api/memories", headers=h, json={"content": "x", "scope": "project"}
+    )
+    assert denied.status_code == 403
+
+
+def test_scope_acl_token_end_to_end(authed_web_with_store) -> None:
+    """scope_acl turns the memory scope field into a read boundary."""
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    rec, pt = TokenStore().create(
+        name="acl-bot",
+        scopes=["memory:read"],
+        memory_access="all",
+        scope_acl=True,
+    )
+    h = {"Authorization": f"Bearer {pt}"}
+    glob = s.store(content="g", scope="global", owner="tok_other")
+    proj = s.store(
+        content="project", scope="project", project="alpha", owner="tok_other"
+    )
+    agent_own = s.store(content="agent mine", scope="agent", agent="acl-bot", owner="tok_other")
+    agent_other = s.store(
+        content="agent other", scope="agent", agent="someone-else", owner="tok_other"
+    )
+    user_mine = s.store(content="user mine", scope="user", owner=rec.id)
+    user_other = s.store(content="user other", scope="user", owner="tok_other")
+
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert {r["id"] for r in rows} == {glob["id"], agent_own["id"], user_mine["id"]}
+
+    expected_status = {
+        glob["id"]: 200,
+        proj["id"]: 403,  # project scope without an allowlist → fail closed
+        agent_own["id"]: 200,
+        agent_other["id"]: 403,
+        user_mine["id"]: 200,
+        user_other["id"]: 403,
+    }
+    for mid, status in expected_status.items():
+        assert client.get(f"/api/memories/{mid}", headers=h).status_code == status, mid
+
+    # Flipping the flag off restores the unrestricted view immediately.
+    TokenStore().update(rec.id, scope_acl=False)
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert len(rows) == 6
+
+
+def test_scope_acl_with_project_allowlist_end_to_end(authed_web_with_store) -> None:
+    """A scope-ACL token with a project allowlist reads allowed project memories."""
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    _rec, pt = TokenStore().create(
+        name="acl-proj",
+        scopes=["memory:read"],
+        memory_access="all",
+        allowed_projects=["alpha"],
+        scope_acl=True,
+    )
+    h = {"Authorization": f"Bearer {pt}"}
+    glob = s.store(content="g", scope="global", project="alpha", owner="tok_other")
+    in_p = s.store(content="in", scope="project", project="alpha", owner="tok_other")
+    out_p = s.store(content="out", scope="project", project="beta", owner="tok_other")
+    projectless = s.store(content="no project", scope="global", owner="tok_other")
+
+    rows = client.get("/api/memories", headers=h).json()["rows"]
+    assert {r["id"] for r in rows} == {glob["id"], in_p["id"]}
+    assert client.get(f"/api/memories/{glob['id']}", headers=h).status_code == 200
+    assert client.get(f"/api/memories/{in_p['id']}", headers=h).status_code == 200
+    assert client.get(f"/api/memories/{out_p['id']}", headers=h).status_code == 403
+    # Allowlist semantics still hide projectless docs (pre-ACL behavior).
+    assert client.get(f"/api/memories/{projectless['id']}", headers=h).status_code == 403

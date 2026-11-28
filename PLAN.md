@@ -174,7 +174,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 ## Out of scope (follow-up, not this PR)
 
-- Bind guard inside a raw `uvicorn` entrypoint *(still open)*
+*(nothing open — the items below were the original follow-up list)*
 
 ### Closed since (2026-11-28, `591500d` + `f748fae`)
 
@@ -187,6 +187,10 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 - ~~Scope-as-ACL~~ — per-token `scope_acl` flag (default off) enforces the
   memory `scope` field as a boundary via `access.py`
   (`rd/http-metadata-scoped-tokens.md` addendum).
+- ~~Bind guard inside a raw `uvicorn` entrypoint~~ — the app cannot see the
+  bind host, so `auth_middleware` denies non-loopback clients while
+  `MEMORY_ADMIN_PASSWORD` is unset (open mode stays localhost-only;
+  `tests/test_ui_security.py::test_open_mode_*`).
 
 ---
 

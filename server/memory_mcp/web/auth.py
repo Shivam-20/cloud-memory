@@ -60,6 +60,22 @@ def is_loopback_host(host: str) -> bool:
     return h in {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
 
 
+def open_mode_allows(client_host: str) -> bool:
+    """True when a request may proceed while auth is disabled (open mode).
+
+    ``run.py`` refuses public binds, but a raw ``uvicorn … --host 0.0.0.0``
+    bypasses that check and the app cannot see the bind host — so the
+    middleware denies non-loopback *clients* instead. The TestClient
+    sentinel is treated as loopback so the test suite keeps working.
+    """
+    h = (client_host or "").strip().lower()
+    if not h or h == "testclient":
+        return True
+    if h.startswith("127.") or h.endswith("::1"):
+        return True
+    return is_loopback_host(h)
+
+
 def assert_bind_allowed(host: str) -> None:
     if is_loopback_host(host) or is_enabled():
         return

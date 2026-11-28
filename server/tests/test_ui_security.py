@@ -62,3 +62,43 @@ def test_csp_headers_in_app_py() -> None:
     assert "X-Content-Type-Options" in src
     assert 'nosniff' in src
 
+
+
+# ── Open-mode bind guard (raw uvicorn backstop) ──────────────────────────
+def test_open_mode_rejects_remote_client(monkeypatch) -> None:
+    """No MEMORY_ADMIN_PASSWORD + a non-loopback client → 403 everywhere.
+
+    run.py refuses public binds, but a raw ``uvicorn memory_mcp.web.app:app
+    --host 0.0.0.0`` bypasses that; the middleware is the backstop.
+    """
+    from fastapi.testclient import TestClient
+
+    from memory_mcp.web import app as app_mod
+
+    monkeypatch.delenv("MEMORY_ADMIN_PASSWORD", raising=False)
+    remote = TestClient(app_mod.app, client=("203.0.113.5", 1000))
+    assert remote.get("/api/health").status_code == 403
+    assert remote.get("/").status_code == 403
+    body = remote.get("/api/health").json()
+    assert "MEMORY_ADMIN_PASSWORD" in body["error"]
+
+
+def test_open_mode_allows_loopback_client(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from memory_mcp.web import app as app_mod
+
+    monkeypatch.delenv("MEMORY_ADMIN_PASSWORD", raising=False)
+    local = TestClient(app_mod.app, client=("127.0.0.1", 1000))
+    assert local.get("/api/health").status_code == 200
+
+
+def test_password_set_gives_remote_normal_auth(monkeypatch) -> None:
+    """With a password set, a remote client gets the normal 401, not the guard 403."""
+    from fastapi.testclient import TestClient
+
+    from memory_mcp.web import app as app_mod
+
+    monkeypatch.setenv("MEMORY_ADMIN_PASSWORD", "pw")
+    remote = TestClient(app_mod.app, client=("203.0.113.5", 1000))
+    assert remote.get("/api/memories").status_code == 401

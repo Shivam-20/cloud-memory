@@ -233,3 +233,28 @@ def test_local_stdio_tools_remain_unrestricted(mcp_auth) -> None:
     _store, doc, identity = server_mod._visible_memory(foreign["id"])
     assert doc["id"] == foreign["id"]
     assert identity is None
+
+
+def test_scope_acl_denies_foreign_user_scope_memory_get(mcp_auth) -> None:
+    """With scope_acl on, MCP memory_get cannot read another owner's user-scope memory."""
+    client, store = mcp_auth
+    rec, headers = _token(name="acl-mcp", memory_access="all", scope_acl=True)
+    mine = store.store(content="acl mine", scope="user", owner=rec.id)
+    theirs = store.store(content="acl secret", scope="user", owner="tok_human")
+
+    own = _call(client, headers, "memory_get", {"memory_id": mine["id"]})
+    assert _payload(own)["content"].strip() == "acl mine"
+
+    response = client.post(
+        "/api/mcp/",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "memory_get", "arguments": {"memory_id": theirs["id"]}},
+        },
+    )
+    assert response.status_code == 200
+    assert "acl secret" not in response.text
+    assert response.json()["result"]["isError"] is True

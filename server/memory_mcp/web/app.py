@@ -283,6 +283,18 @@ DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     started = time.perf_counter()
+    if not auth.is_enabled() and not auth.open_mode_allows(
+        request.client.host if request.client else ""
+    ):
+        # Open mode is localhost-only; a raw uvicorn public bind bypasses the
+        # run.py bind guard, so non-loopback clients are denied here.
+        return JSONResponse(
+            status_code=403,
+            content=_err(
+                "Forbidden: server is in localhost-only mode — "
+                "set MEMORY_ADMIN_PASSWORD for remote access"
+            ),
+        )
     docs_path = (
         path == "/openapi.json"
         or path.startswith("/docs")

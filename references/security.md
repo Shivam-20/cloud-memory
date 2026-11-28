@@ -174,8 +174,10 @@ When exposing the web UI (`memory ui --host 0.0.0.0`) or via a reverse proxy:
 
 - **Public bind requires auth.** `python -m memory_mcp.web.run --host 0.0.0.0`
   refuses to start unless `MEMORY_ADMIN_PASSWORD` is set (see
-  `web/run.py::assert_bind_allowed`). A raw `uvicorn` invocation bypasses that
-  guard, so always set the password anyway.
+  `web/run.py::assert_bind_allowed`). A raw `uvicorn` invocation bypasses
+  that check and the app cannot see the bind host — as a backstop, the auth
+  middleware then denies non-loopback clients whenever the password is
+  unset, so open mode stays localhost-only either way.
 - **Bind policy:** bind `127.0.0.1` for local-only use. Bind a public interface
   only behind a firewall + reverse proxy that terminates TLS.
 - **Reverse proxy:** set `MEMORY_TRUST_PROXY=1` **only** behind a proxy you
