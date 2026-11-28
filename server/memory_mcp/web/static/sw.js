@@ -1,5 +1,5 @@
 /* memory PWA — keep the shell fresh online, cached offline; API is network-first. */
-const SHELL = "memory-shell-v3";
+const SHELL = "memory-shell-v4";
 const DATA = "memory-data-v1";
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/static/logo.svg"];
 
