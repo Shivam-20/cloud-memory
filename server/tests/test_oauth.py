@@ -605,3 +605,32 @@ def test_oauth_registration_is_throttled_per_ip(client, monkeypatch) -> None:
     r = client.post("/oauth/register", json=payload)
     assert r.status_code == 429
     assert r.json()["error"] == "too_many_requests"
+    assert "Retry-After" in r.headers
+
+
+def test_stale_client_sweep_removes_only_dead_registrations(client) -> None:
+    from memory_mcp.web.oauth_store import STALE_CLIENT_MAX_AGE_SEC, OAuthTokenStore
+
+    store = OAuthTokenStore()
+
+    # Old, never-used client -> swept.
+    dead = store.register_client("dead", [REDIRECT], ["memory:read"])
+    # Old client with issued tokens -> survives.
+    used = store.register_client("used", [REDIRECT], ["memory:read"])
+    verifier = secrets.token_urlsafe(48)
+    _token(client, used.client_id, _code(client, used.client_id, verifier), verifier)
+    # Fresh, never-used client -> survives (age guard).
+    fresh = store.register_client("fresh", [REDIRECT], ["memory:read"])
+
+    with store._connect() as conn:  # noqa: SLF001 - test-only backdate
+        conn.execute(
+            "UPDATE oauth_clients SET created_at=? WHERE client_id IN (?, ?)",
+            (int(__import__("time").time()) - STALE_CLIENT_MAX_AGE_SEC - 1, dead.client_id, used.client_id),
+        )
+        conn.commit()
+
+    removed = store.sweep_stale_clients()
+    assert removed == 1
+    assert store.get_client(dead.client_id) is None
+    assert store.get_client(used.client_id) is not None
+    assert store.get_client(fresh.client_id) is not None
