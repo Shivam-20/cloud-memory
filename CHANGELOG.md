@@ -1,3 +1,5 @@
+- Ops: a1 journald retention set to 100M/30d for durable OAuth failure/lockout logs (config-only, no app change); durable path proven live (3 invalid_grant probe events landed in journald, probe client revoked after)
+
 ## [Unreleased] — Rollout #5 (master @ 0425619)
 - Added scripts/deploy.sh — one-command deploy: fetch → resolve pinned commit (ancestor-of-master only; rollback via hash) → tar-sync → pip install → restart with 60s bind-wait → smoke-gated (11/11 PASS on first run; includes the staging-perms fix)
 - deploy.sh exercise-trusted on this window (same standard as rollback_deploy.sh)
