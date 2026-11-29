@@ -1,3 +1,8 @@
+## [Unreleased] — Rollout #5 (master @ 0425619)
+- Added scripts/deploy.sh — one-command deploy: fetch → resolve pinned commit (ancestor-of-master only; rollback via hash) → tar-sync → pip install → restart with 60s bind-wait → smoke-gated (11/11 PASS on first run; includes the staging-perms fix)
+- deploy.sh exercise-trusted on this window (same standard as rollback_deploy.sh)
+- Note: the parked CI trigger-fix commit (62bb73e) was moved to branch parked/ci-trigger and master rebuilt clean — CI still blocked on GitHub token workflow scope
+
 ## [Unreleased] — Rollout #4 (master @ cd6d778)
 - Deployed: token-endpoint lockout — 10 consecutive invalid-grant attempts from one (IP, client_id) pair → 10-min lockout with 429 + Retry-After; failures logged (IP + client_id only); authorize/consent path never blocked; success resets counter
 - Rollback script declared trusted: first end-to-end exercise passed (revert to 0e04bd1 → smoke 11/11 → redeploy → smoke 11/11); readiness bug fixed during exercise (2937b75) — script now polls /api/health up to 60s instead of trusting systemd active
