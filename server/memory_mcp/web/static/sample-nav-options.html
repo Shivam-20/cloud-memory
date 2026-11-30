@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>memory — nav redesign options</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="sample-nav-options.css" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+</head>
+<body>
+  <header class="gallery-head">
+    <div>
+      <h1>Nav redesign — option gallery</h1>
+      <p>Current nav vs four directions. Click any tab to move the active state. Demo only — nothing here is wired to the real app.</p>
+    </div>
+    <div class="gallery-head-actions">
+      <button type="button" class="btn btn--ghost btn--xs" id="theme-toggle">Toggle theme</button>
+      <a class="btn btn--ghost btn--xs" href="sample-design.html">Full sample</a>
+    </div>
+  </header>
+
+  <main class="gallery" id="gallery"></main>
+
+  <p class="gal-legend">
+    <span>Desktop frames ≈ 1440px (scaled into the frame).</span>
+    <span>Phone frames ≈ 360px.</span>
+    <span>Admin-only tabs (Configure / Tokens / Audit) are hidden for viewer sessions in every option.</span>
+  </p>
+
+  <script>
+    "use strict";
+
+    const ICONS = {
+      dashboard: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+      configure: '<path d="M4 8h8"/><circle cx="15.5" cy="8" r="2.5"/><path d="M4 16h3"/><circle cx="10.5" cy="16" r="2.5"/><path d="M13 16h7"/>',
+      memories: '<path d="M12 3.5l8 4.5-8 4.5-8-4.5 8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5"/><path d="M4 17l8 4.5 8-4.5"/>',
+      tokens: '<circle cx="7.5" cy="12" r="3.5"/><path d="M11 12h9"/><path d="M17 12v3.5"/><path d="M20 12v2.5"/>',
+      audit: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.5 2"/>',
+      skill: '<path d="M12 3.5l2.2 6.3 6.3 2.2-6.3 2.2L12 20.5l-2.2-6.3-6.3-2.2 6.3-2.2L12 3.5z"/>',
+      help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.4a2.4 2.4 0 1 1 3.5 2.2c-.8.4-1.2 1-1.2 1.9v.3"/><path d="M12 17h0"/>'
+    };
+
+    const EMOJI = { dashboard: "⌂", configure: "⚙", memories: "☰", tokens: "🔑", audit: "🕘", skill: "✦", help: "?" };
+
+    const TABS = [
+      { k: "dashboard", label: "Dashboard", short: "Home" },
+      { k: "configure", label: "Configure", short: "Config", admin: true },
+      { k: "memories", label: "Memories", short: "Mem" },
+      { k: "tokens", label: "Tokens", short: "Keys", admin: true },
+      { k: "audit", label: "Audit", short: "Log", admin: true },
+      { k: "skill", label: "Skill", short: "Skill" },
+      { k: "help", label: "Help", short: "Help" }
+    ];
+
+    const GROUPS = [
+      { label: "Workspace", tabs: ["dashboard", "memories"] },
+      { label: "Administration", tabs: ["configure", "tokens", "audit"] },
+      { label: "Resources", tabs: ["skill", "help"] }
+    ];
+
+    const svg = (k) =>
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`;
+
+    const tabBtn = (t, active) =>
+      `<button type="button" class="dtab${active ? " is-active" : ""}" data-tab="${t.k}" data-label="${t.label}"${
+        t.admin ? ' data-admin="1"' : ""
+      }><span class="dico" aria-hidden="true">${svg(t.k)}</span><span class="dlabel">${t.label}</span><span class="dshort">${t.short}</span></button>`;
+
+    function beforeNav(activeKey) {
+      const items = TABS.map(
+        (t) =>
+          `<button type="button" class="btab${t.k === activeKey ? " is-active" : ""}" data-tab="${t.k}"${
+            t.admin ? ' data-admin="1"' : ""
+          }><span class="bico" aria-hidden="true">${EMOJI[t.k]}</span>${t.label}</button>`
+      ).join("");
+      return `<nav class="before">${items}</nav>`;
+    }
+
+    function pillNav(variant, activeKey) {
+      const items = TABS.map((t) => tabBtn(t, t.k === activeKey)).join("");
+      return `<nav class="dnav pill-nav" data-variant="${variant}"><span class="pill" aria-hidden="true"></span>${items}</nav>`;
+    }
+
+    function railNav(activeKey) {
+      const items = TABS.map((t) => tabBtn(t, t.k === activeKey)).join("");
+      return `<div class="rail-wrap"><nav class="dnav rail">${items}</nav></div>`;
+    }
+
+    function sideNav(activeKey) {
+      const groups = GROUPS.map(
+        (g) =>
+          `<div class="side-group"><div class="side-label">${g.label}</div>${g.tabs
+            .map((k) => {
+              const t = TABS.find((x) => x.k === k);
+              return tabBtn(t, t.k === activeKey).replace('class="dtab', 'class="dtab' + (t.admin ? " is-admin" : ""));
+            })
+            .join("")}</div>`
+      ).join("");
+      return `<nav class="dnav side">${groups}</nav>`;
+    }
+
+    /* ── Archive instrument directions ──────────────────────────────── */
+    function indexCardsNav(activeKey) {
+      const items = TABS.map(
+        (t) =>
+          `<button type="button" class="dtab icard${t.k === activeKey ? " is-active" : ""}" data-tab="${t.k}">${t.label}</button>`
+      ).join("");
+      return `<nav class="dnav icards">${items}</nav>`;
+    }
+
+    function cmdStripNav(activeKey) {
+      const chips = TABS.map(
+        (t) =>
+          `<button type="button" class="dtab cmd-chip${t.k === activeKey ? " is-active" : ""}" data-tab="${t.k}">${t.label}<span class="cmd-block"></span></button>`
+      ).join("");
+      return `<nav class="dnav cmdstrip"><span class="cmd-prompt">memory</span><span class="cmd-sep">▸</span>${chips}</nav>`;
+    }
+
+    function stampNav(activeKey) {
+      const rots = [-2.6, 1.5, -1.2, 2.3, -0.9, 1.7, -2.1];
+      const items = TABS.map(
+        (t, i) =>
+          `<button type="button" class="dtab stamp${t.k === activeKey ? " is-active" : ""}" data-tab="${t.k}" style="--rot:${rots[i]}deg">${t.label}</button>`
+      ).join("");
+      return `<nav class="dnav stamps">${items}</nav>`;
+    }
+
+    function spineNav(activeKey) {
+      const items = TABS.map(
+        (t) =>
+          `<button type="button" class="dtab spine-item${t.k === activeKey ? " is-active" : ""}" data-tab="${t.k}">${t.label}</button>`
+      ).join("");
+      return `<div class="spine-shell"><nav class="dnav spine">${items}</nav><div class="spine-body"><div class="ph-line"></div><div class="ph-line"></div><div class="ph-line short"></div></div></div>`;
+    }
+
+    const OPTIONS = [
+      {
+        id: "before",
+        badge: "Today",
+        title: "Current nav — underline tabs + emoji icons",
+        desc: "What ships today: a flat underline tab bar with platform emoji glyphs.",
+        trade:
+          "<strong>Keeps:</strong> zero churn, existing keyboard behaviour. <strong>Costs:</strong> emoji clash with the theme, underline reads as a document tab, 7 × 18px padding crowds at 781px, hidden scrollbar hides overflow, and tabs silently reflow when admin tabs vanish.",
+        render: beforeNav
+      },
+      {
+        id: "a1",
+        badge: "A1",
+        title: "Segmented pill — tinted",
+        desc: "Rounded track, accent-washed pill on the active tab, monochrome SVG icons.",
+        trade:
+          "<strong>Keeps:</strong> one row, all labels visible, current tab obvious without colour alone (icon + weight + pill). <strong>Costs:</strong> ~40px of track padding, needs a JS-driven pill for the slide.",
+        render: (active) => pillNav("tinted", active)
+      },
+      {
+        id: "a2",
+        badge: "A2",
+        title: "Segmented pill — elevated",
+        desc: "Same track, but the pill is a raised neutral chip with an accent icon.",
+        trade:
+          "<strong>Keeps:</strong> the quietest read of the three; pill matches existing panel elevation. <strong>Costs:</strong> the current tab is less obvious at a glance; shadow-in-dark-theme needs tuning.",
+        render: (active) => pillNav("elevated", active)
+      },
+      {
+        id: "a3",
+        badge: "A3",
+        title: "Segmented pill — filled accent",
+        desc: "Same track, but the pill is a solid accent block with white text.",
+        trade:
+          "<strong>Keeps:</strong> strongest contrast, unmistakable current tab, works in both themes without shadow games. <strong>Costs:</strong> heaviest visually; accent colour does more work than the rest of the UI does.",
+        render: (active) => pillNav("filled", active)
+      },
+      {
+        id: "b",
+        badge: "B",
+        title: "Icon rail + label chip",
+        desc: "Compact icon-only rail; the active icon shows a floating label chip.",
+        trade:
+          "<strong>Keeps:</strong> narrowest footprint (~240px), leaves room for a top-bar search. <strong>Costs:</strong> labels are hidden most of the time, chip needs hover/focus to be useful, weakest for first-time users and for scanning.",
+        render: railNav
+      },
+      {
+        id: "c",
+        badge: "C",
+        title: "Grouped sidebar",
+        desc: "Left sidebar with Workspace / Administration / Resources groups.",
+        trade:
+          "<strong>Keeps:</strong> groups make admin-vs-user distinction structural, room for descriptions and badges. <strong>Costs:</strong> biggest change — replaces the top bar with a second column, no horizontal pattern to reuse on phones, hides the label problem entirely.",
+        render: sideNav
+      },
+      {
+        id: "d",
+        badge: "D",
+        title: "Index cards",
+        desc: "Catalogue tabs: square, ruled, mono — the active card physically joins the content below.",
+        break: "Archive instrument — directions from the product's own world",
+        trade:
+          "<strong>Keeps:</strong> the top-bar pattern, but with a catalogue voice; the active card's oxide rule and torn notch read instantly. <strong>Costs:</strong> uppercase mono at 11px scans slower than sentence-case sans, needs horizontal scroll on phones, and the 3px rule is a weak signal in peripheral vision.",
+        render: indexCardsNav
+      },
+      {
+        id: "f",
+        badge: "F",
+        title: "Command strip",
+        desc: "One mono line — `memory ▸ section` — with a block caret that travels to the active section.",
+        trade:
+          "<strong>Keeps:</strong> echoes the CLI and MCP surface most people meet this product through; zero chrome, and the caret states exactly where you are. <strong>Costs:</strong> chips read as commands, so “Configure” feels like a verb; no shape to scan visually, and mono labels are slower to read for everyone new.",
+        render: cmdStripNav
+      },
+      {
+        id: "g",
+        badge: "G",
+        title: "Rubber stamps",
+        desc: "Each section is a hand-rotated stamp; the active one is inked in oxide red.",
+        trade:
+          "<strong>Keeps:</strong> the strongest personality here — oxide ink makes the current section unmistakable and the rotation keeps it from looking component-library bland. <strong>Costs:</strong> this is the risk: rotated stamps read playful/editorial and may undercut a serious ops tool; inactive contrast is low, and stamps look like badges rather than navigation.",
+        chosen: true,
+        render: stampNav
+      },
+      {
+        id: "e",
+        badge: "E",
+        title: "Ledger spine",
+        desc: "A full-height spine down the left edge carrying the sections, content offset to the right.",
+        trade:
+          "<strong>Keeps:</strong> admin-vs-user becomes structural, never overflows horizontally, room for counts down the spine. <strong>Costs:</strong> a permanent 52px column and a content reflow; vertical text needs a tilted head, and it has no familiar phone pattern.",
+        render: spineNav
+      }
+    ];
+
+    const frame = (kind, title, inner, noBody) =>
+      `<figure class="frame frame--${kind}"><figcaption>${title}</figcaption><div class="frame-inner">${inner}${
+        noBody
+          ? ""
+          : '<div class="frame-body"><div class="ph-line"></div><div class="ph-line"></div><div class="ph-line short"></div></div>'
+      }</div></figure>`;
+
+    function mountPill(nav) {
+      const pill = nav.querySelector(".pill");
+      const active = nav.querySelector(".dtab.is-active");
+      if (!pill || !active) return;
+      pill.style.transition = "none";
+      pill.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+      pill.style.width = `${active.offsetWidth}px`;
+      pill.style.height = `${active.offsetHeight}px`;
+      pill.style.opacity = "1";
+      requestAnimationFrame(() => { pill.style.transition = ""; });
+    }
+
+    const gallery = document.getElementById("gallery");
+    OPTIONS.forEach((opt) => {
+      const section = document.createElement("section");
+      section.className = "opt";
+      section.innerHTML = `
+        <div class="opt-head">
+          <h2>${opt.title}</h2>
+          <span class="opt-badge${opt.chosen ? " opt-badge--pick" : ""}">${opt.badge}</span>
+          <p>${opt.desc}</p>
+          <p class="opt-tradeoffs">${opt.trade}</p>
+        </div>
+        <div class="opt-frames">
+          ${frame("desktop", "Desktop · 1440", opt.render("memories"), opt.id === "e")}
+          ${frame("phone", "Phone · 360", opt.render("dashboard"), opt.id === "e")}
+        </div>`;
+      if (opt.break) {
+        const br = document.createElement("div");
+        br.className = "sec-break";
+        br.textContent = opt.break;
+        gallery.appendChild(br);
+      }
+      gallery.appendChild(section);
+    });
+
+    gallery.addEventListener("click", (e) => {
+      const btn = e.target.closest(".dtab, .btab");
+      if (!btn) return;
+      const nav = btn.closest(".before, .dnav");
+      if (!nav) return;
+      nav.querySelectorAll(".dtab, .btab").forEach((b) => b.classList.remove("is-active"));
+      btn.classList.add("is-active");
+      if (nav.classList.contains("pill-nav")) mountPill(nav);
+    });
+
+    document.querySelectorAll(".pill-nav").forEach(mountPill);
+
+    document.getElementById("theme-toggle")?.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      document.querySelectorAll(".pill-nav").forEach(mountPill);
+    });
+  </script>
+</body>
+</html>

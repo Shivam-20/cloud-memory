@@ -1,0 +1,584 @@
+/* ══════════════════════════════════════════════════════════════════════
+   NAV REDESIGN — OPTION GALLERY (demo only)
+   Side-by-side comparison of the current nav and four redesign
+   directions, each rendered at desktop and phone width.
+   ══════════════════════════════════════════════════════════════════════ */
+
+body {
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.gallery-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 24px;
+  background: var(--header);
+  border-bottom: 1px solid var(--border);
+}
+.gallery-head h1 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+.gallery-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.gallery-head-actions { display: flex; gap: 8px; align-items: center; }
+
+.gallery {
+  display: grid;
+  gap: 22px;
+  padding: 24px;
+  max-width: 1280px;
+}
+
+/* ── Option block ──────────────────────────────────────────────────── */
+.opt {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.opt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.opt-head h2 { margin: 0; font-size: 14px; }
+.opt-badge {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.opt-badge--pick {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.opt-head p { margin: 0; font-size: 12px; color: var(--muted); flex: 1 1 260px; }
+.opt-tradeoffs {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.55;
+}
+.opt-tradeoffs strong { color: var(--fg); font-weight: 600; }
+
+.opt-frames {
+  display: flex;
+  gap: 18px;
+  padding: 18px;
+  flex-wrap: wrap;
+}
+.frame { margin: 0; flex: 1 1 420px; min-width: 0; }
+.frame figcaption {
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.frame-inner {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.frame--phone { flex: 0 0 372px; }
+.frame--phone .frame-inner { height: 320px; }
+.frame--phone .frame-body {
+  height: 100%;
+  padding: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+}
+.frame--desktop .frame-inner { min-height: 132px; }
+.frame--desktop .frame-body {
+  padding: 16px 18px;
+  color: var(--muted);
+  font-size: 12px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  min-height: 92px;
+}
+.ph-line {
+  height: 9px;
+  border-radius: 999px;
+  background: var(--border);
+  margin-bottom: 8px;
+}
+.ph-line.short { width: 42%; }
+
+/* ── Shared demo nav pieces ────────────────────────────────────────── */
+.dnav { display: flex; align-items: center; }
+.dnav .dtab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.dnav .dtab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dnav .dico { display: inline-flex; }
+.dnav .dico svg { width: 15px; height: 15px; }
+.dnav .dtab.is-active { color: var(--accent); font-weight: 600; }
+.dnav .dtab.is-active .dico { opacity: 1; }
+.dnav .dico { opacity: 0.85; }
+.dnav .dshort { display: none; }
+
+/* ── Option 0 — current production nav ─────────────────────────────── */
+.before {
+  display: flex;
+  gap: 2px;
+  padding: 0 16px;
+  background: var(--header);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.before::-webkit-scrollbar { display: none; }
+.before .btab {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 12px 18px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.before .btab .bico { font-size: 13px; opacity: 0.85; }
+.before .btab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
+.before .btab:hover { color: var(--fg); }
+
+/* ── Option A — segmented pill ─────────────────────────────────────── */
+.pill-nav {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 6%, var(--panel));
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.045);
+}
+.pill-nav .pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  border-radius: 999px;
+  background: var(--pill-bg, transparent);
+  box-shadow: var(--pill-shadow, none);
+  pointer-events: none;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 120ms ease,
+    background-color 180ms ease;
+}
+.pill-nav .dtab { position: relative; z-index: 1; padding: 7px 14px; border-radius: 999px; font-size: 13px; }
+.pill-nav .dtab:hover { color: var(--fg); }
+.pill-nav .dtab.is-active { color: var(--pill-fg, var(--accent)); }
+
+.pill-nav[data-variant="tinted"] {
+  --pill-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+  --pill-fg: var(--accent);
+}
+.pill-nav[data-variant="elevated"] {
+  --pill-bg: var(--panel);
+  --pill-fg: var(--fg);
+  --pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--border);
+}
+.pill-nav[data-variant="elevated"] .dtab.is-active .dico { color: var(--accent); }
+.pill-nav[data-variant="filled"] {
+  --pill-bg: var(--accent);
+  --pill-fg: #ffffff;
+  --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+/* ── Option B — icon rail with label chip ──────────────────────────── */
+.rail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--fg) 6%, var(--panel));
+  border: 1px solid var(--border);
+}
+.rail .dlabel { display: none; }
+.rail .dtab {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 10px;
+}
+.rail .dtab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.rail .dtab.is-active {
+  color: var(--accent);
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--border);
+}
+.rail .dtab.is-active::after {
+  content: attr(data-label);
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+.rail-wrap { position: relative; }
+
+/* ── Option C — grouped sidebar ────────────────────────────────────── */
+.side {
+  flex-direction: column;
+  width: 216px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.side-group + .side-group { margin-top: 12px; }
+.side-label {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 4px 10px 6px;
+}
+.side .dtab {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.side .dtab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.side .dtab.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+.side .dtab.is-admin { color: var(--muted); }
+
+/* ── Phone variants ────────────────────────────────────────────────── */
+.frame--phone .pill-nav { width: 100%; }
+.frame--phone .pill-nav .dtab {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 2px;
+  font-size: 10px;
+}
+.frame--phone .pill-nav .dlabel { display: none; }
+.frame--phone .pill-nav .dshort { display: block; }
+.frame--phone .before { padding: 0 8px; }
+.frame--phone .before .btab { padding: 10px 10px; font-size: 11px; }
+.frame--phone .before .bico { display: none; }
+.frame--phone .rail { width: 100%; justify-content: space-between; }
+.frame--phone .rail .dtab { width: 100%; height: 40px; }
+.frame--phone .rail .dtab.is-active::after {
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+}
+.frame--phone .side { width: 100%; }
+.frame--phone .rail-wrap { width: 100%; }
+
+.gal-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 0 24px 26px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   ARCHIVE INSTRUMENT — four further directions (demo only)
+   Vocabulary: index cards, command strips, rubber stamps, ledger spine.
+   Square corners, hairline rules, mono utility face, one oxide accent.
+   ══════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --arc-ink: #16202a;
+  --arc-ink-2: #33414e;
+  --arc-slate: #77869a;
+  --arc-paper: #eaeef2;
+  --arc-paper-2: #f6f8fa;
+  --arc-rule: #c2ccd6;
+  --arc-oxide: #b23a17;
+  --arc-spine: #16202a;
+  --arc-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* The archive materials invert in dark mode: paper becomes slate, ink becomes light. */
+[data-theme="dark"] {
+  --arc-ink: #e8eef5;
+  --arc-ink-2: #c2ccd8;
+  --arc-slate: #8a97a5;
+  --arc-paper: #171d25;
+  --arc-paper-2: #1f262f;
+  --arc-rule: #333d49;
+  --arc-oxide: #e0784c;
+  --arc-spine: #0e141a;
+}
+
+.sec-break {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 6px 0 -6px;
+  font: 600 11px/1 var(--arc-mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--arc-slate);
+}
+.sec-break::after { content: ""; flex: 1; height: 1px; background: var(--arc-rule); }
+
+/* Focus ring follows the archive accent, not the app accent. */
+.icards .dtab:focus-visible,
+.cmdstrip .dtab:focus-visible,
+.stamps .dtab:focus-visible,
+.spine .dtab:focus-visible { outline-color: var(--arc-oxide); }
+
+/* ── D — Index cards ───────────────────────────────────────────────── */
+.icards {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 8px 16px 0;
+  background: var(--arc-paper);
+  border-bottom: 1px solid var(--arc-rule);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.icards::-webkit-scrollbar { display: none; }
+.icards .icard {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  font: 600 11px/1 var(--arc-mono);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--arc-ink-2);
+  padding: 11px 14px 10px;
+  cursor: pointer;
+  position: relative;
+  top: 0;
+  white-space: nowrap;
+}
+.icards .icard::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: transparent;
+}
+.icard:hover { color: var(--arc-ink); }
+.icards .icard.is-active {
+  color: var(--arc-ink);
+  background: var(--arc-paper-2);
+  border-color: var(--arc-rule);
+  margin-bottom: -1px;
+  padding-bottom: 12px;
+}
+.icard.is-active::before { background: var(--arc-oxide); }
+/* torn notch on the active card */
+.icards .icard.is-active::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 8px;
+  width: 10px;
+  height: 4px;
+  background: var(--arc-paper);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 0);
+}
+.icard .dico { display: none; }
+
+/* ── F — Command strip ─────────────────────────────────────────────── */
+.cmdstrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--arc-paper);
+  border-bottom: 1px solid var(--arc-rule);
+  font: 500 12.5px/1 var(--arc-mono);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cmdstrip::-webkit-scrollbar { display: none; }
+.cmd-prompt { color: var(--arc-oxide); font-weight: 700; letter-spacing: 0.04em; }
+.cmd-sep { color: var(--arc-slate); }
+.cmdstrip .cmd-chip {
+  appearance: none;
+  border: 1px solid var(--arc-rule);
+  background: transparent;
+  color: var(--arc-ink-2);
+  font: 500 12.5px/1 var(--arc-mono);
+  padding: 6px 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.cmd-chip:hover { border-color: var(--arc-ink-2); color: var(--arc-ink); }
+.cmdstrip .cmd-chip.is-active {
+  background: var(--arc-ink);
+  border-color: var(--arc-ink);
+  color: var(--arc-paper-2);
+}
+.cmd-chip .dico { display: none; }
+.cmd-block {
+  width: 7px;
+  height: 13px;
+  background: var(--arc-oxide);
+  animation: cmd-blink 1.15s steps(1, end) infinite;
+}
+.cmd-chip:not(.is-active) .cmd-block { display: none; }
+@keyframes cmd-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+
+/* ── G — Rubber stamps ─────────────────────────────────────────────── */
+.stamps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  background: var(--arc-paper-2);
+  border-bottom: 1px solid var(--arc-rule);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.stamps::-webkit-scrollbar { display: none; }
+.stamps .stamp {
+  appearance: none;
+  border: 2px solid var(--arc-slate);
+  background: transparent;
+  color: var(--arc-slate);
+  font: 700 11px/1 var(--arc-mono);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  padding: 9px 13px;
+  cursor: pointer;
+  transform: rotate(var(--rot, -1.4deg));
+  opacity: 0.72;
+  transition: transform 180ms ease, opacity 180ms ease, color 180ms ease, border-color 180ms ease;
+  white-space: nowrap;
+}
+.stamp:hover { opacity: 0.95; color: var(--arc-ink-2); }
+.stamps .stamp.is-active {
+  border-color: var(--arc-oxide);
+  color: var(--arc-oxide);
+  transform: rotate(-3.4deg) scale(1.06);
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--arc-oxide) 30%, transparent);
+}
+.stamp .dico { display: none; }
+
+/* ── E — Ledger spine ──────────────────────────────────────────────── */
+.spine-shell { display: flex; align-items: stretch; min-height: 132px; }
+.spine {
+  width: 52px;
+  flex: 0 0 52px;
+  background: var(--arc-spine);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  padding: 14px 0;
+}
+.spine .spine-item {
+  appearance: none;
+  border: none;
+  background: none;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font: 600 10.5px/1 var(--arc-mono);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--arc-slate);
+  cursor: pointer;
+  padding: 0;
+}
+.spine-item:hover { color: var(--arc-paper-2); }
+.spine-item.is-active { color: var(--arc-oxide); }
+.spine-item .dico { display: none; }
+.spine-body {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 18px;
+  background: linear-gradient(180deg, var(--arc-paper-2), var(--arc-paper));
+}
+.frame--phone .spine-shell { min-height: 100%; }
+.frame--phone .spine {
+  width: 44px;
+  flex-basis: 44px;
+  gap: 15px;
+  justify-content: flex-start;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.frame--phone .spine::-webkit-scrollbar { display: none; }
+.frame--phone .spine-item { font-size: 9.5px; letter-spacing: 0.14em; }
+
+/* Phone tuning */
+.frame--phone .icards { padding: 6px 10px 0; }
+.frame--phone .icard { padding: 9px 9px 8px; font-size: 10px; }
+.frame--phone .icard.is-active { padding-bottom: 10px; }
+.frame--phone .cmdstrip { padding: 8px 10px; font-size: 11.5px; }
+.frame--phone .cmd-chip { padding: 5px 8px; font-size: 11.5px; }
+.frame--phone .stamps { padding: 10px 12px; gap: 8px; }
+.frame--phone .stamp { font-size: 9.5px; padding: 7px 9px; letter-spacing: 0.1em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cmd-block { animation: none; }
+  .stamp { transition: none; }
+}
