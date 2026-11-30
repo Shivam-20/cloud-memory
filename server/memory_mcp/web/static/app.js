@@ -1300,7 +1300,14 @@ function renderRegister() {
     if (t) tokenActionButtons(t, host);
   });
   const count = $("#arv-count");
-  if (count) count.textContent = filtered.length;
+  if (count) {
+    count.textContent = filtered.length;
+    const label = count.parentElement;
+    if (label) {
+      label.childNodes[label.childNodes.length - 1].textContent =
+        filtered.length === 1 ? " entry" : " entries";
+    }
+  }
   const listCount = $("#tok-list-count");
   if (listCount) {
     const start = filtered.length ? (regPage - 1) * REG_PAGE_SIZE + 1 : 0;
@@ -1531,7 +1538,7 @@ function setUsersStatus(text, kind = "muted") {
 
 // ── arv modals (confirm / person / reset / credentials / signup) ─────────
 function arvOpenModal(id) {
-  const m = $(id);
+  const m = document.getElementById(id);
   if (!m) return;
   m.classList.remove("hidden");
   const f = m.querySelector("input, select, button");
@@ -1565,7 +1572,7 @@ function openPersonModal(username) {
   if (!u) return;
   regPerson = u;
   const set = (id, v) => {
-    const el = $(id);
+    const el = document.getElementById(id);
     if (el) el.textContent = v || "—";
   };
   const title = $("#arv-person-title");
@@ -1646,7 +1653,7 @@ async function onAddUser(e) {
   }
   setUsersStatus(`✓ Created ${name}.`, "status-ok");
   const set = (id, v) => {
-    const el = $(id);
+    const el = document.getElementById(id);
     if (el) el.textContent = v || "—";
   };
   set("arv-cred-user", name);
@@ -1800,7 +1807,7 @@ function openSignupModal() {
 
 async function onSignupSubmit(e) {
   e.preventDefault();
-  const val = (id) => (($(id) || {}).value || "").trim();
+  const val = (id) => ((document.getElementById(id) || {}).value || "").trim();
   const body = {
     username: val("arv-su-user"),
     password: ($("#arv-su-pw") || {}).value || "",
