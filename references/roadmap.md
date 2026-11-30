@@ -15,7 +15,8 @@ own. "Locked" decisions are settled; everything else is a proposal.
 - **Semantic search:** Cloudflare Workers AI `@cf/baai/bge-base-en-v1.5`,
   **768-dim**, in-app cosine in the existing `embedding` field, hybrid with
   `$text`, no Atlas M10+ upgrade. (`references/semantic-search-plan.md`)
-- **Deploy:** OCI `ubuntu@161.118.181.5:/opt/memory`, `memory-ui.service`,
+- **Deploy:** OCI SSH `ubuntu@100.78.111.76:/opt/memory` (Tailscale; public
+  `:22` is REJECT), `memory-ui.service`,
   `./scripts/deploy-oci.sh sync`. (`references/deploy-oci.md`)
 
 ## Phase 0 — Hardening & quick wins  *(✅ shipped)*

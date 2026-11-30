@@ -130,7 +130,7 @@ ubuntu@a1-watcher:/home/ubuntu/memory.git   (bare)
 ./scripts/deploy-oci.sh setup-git
 # - installs git on the host if needed
 # - creates bare repo ~/memory.git + post-receive hook
-# - adds local git remote "oci" → ubuntu@161.118.181.5:/home/ubuntu/memory.git
+# - adds local git remote "oci" → ubuntu@100.78.111.76:/home/ubuntu/memory.git
 # - auto-pushes only if the worktree is clean; otherwise use sync first
 ```
 
