@@ -28,6 +28,7 @@ CODE_PREFIX = "moc_"
 DEFAULT_ACCESS_TTL = 3600
 DEFAULT_REFRESH_TTL = 60 * 60 * 24 * 30
 DEFAULT_CODE_TTL = 60
+STALE_CLIENT_MAX_AGE_SEC = 60 * 60 * 24 * 30
 
 
 def oauth_path() -> Path:
@@ -248,6 +249,31 @@ class OAuthTokenStore:
             )
             conn.commit()
         return client
+
+    def sweep_stale_clients(self, max_age_sec: int = STALE_CLIENT_MAX_AGE_SEC) -> int:
+        """Delete clients older than max_age_sec that never issued a token or
+        earned consent — dead registration spam, not real users."""
+        cutoff = int(time.time()) - max_age_sec
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """SELECT c.client_id FROM oauth_clients c
+                   WHERE c.revoked_at IS NULL AND c.created_at < ?
+                     AND NOT EXISTS (
+                       SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id
+                     )
+                     AND NOT EXISTS (
+                       SELECT 1 FROM oauth_consents s WHERE s.client_id = c.client_id
+                     )""",
+                (cutoff,),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "DELETE FROM oauth_clients WHERE client_id=? AND revoked_at IS NULL",
+                    (row["client_id"],),
+                )
+            conn.commit()
+            return len(rows)
 
     def get_client(self, client_id: str) -> Optional[OAuthClient]:
         with closing(self._connect()) as conn:
@@ -517,6 +543,16 @@ class OAuthTokenStore:
             ).fetchone()
             if not row:
                 conn.rollback()
+                return None
+            if row["revoked_at"] is not None:
+                # Reuse of an already-revoked token: assume theft and kill the
+                # whole token family (RFC 6749 refresh-token rotation best
+                # practice), including any sibling minted by earlier rotations.
+                conn.execute(
+                    "UPDATE oauth_tokens SET revoked_at=? WHERE family_id=? AND revoked_at IS NULL",
+                    (_now(), row["family_id"]),
+                )
+                conn.commit()
                 return None
             rec = OAuthToken(
                 token_hash=row["token_hash"],

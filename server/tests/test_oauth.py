@@ -40,10 +40,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS", raising=False)
     auth_mod.reset_login_limiter_for_tests()
     oauth_mod.reset_register_limiter_for_tests()
+    oauth_mod.reset_token_limiter_for_tests()
     with TestClient(app_mod.app) as test_client:
         yield test_client
     auth_mod.reset_login_limiter_for_tests()
     oauth_mod.reset_register_limiter_for_tests()
+    oauth_mod.reset_token_limiter_for_tests()
 
 
 def _register(client, scope="memory:read memory:write", redirect=REDIRECT):
@@ -326,6 +328,46 @@ def test_refresh_token_replay_fails_after_rotation(client) -> None:
     assert replay.json()["error"] == "invalid_grant"
 
 
+def test_refresh_replay_revokes_whole_family(client) -> None:
+    """Replaying a rotated refresh token must kill the new sibling too."""
+    client_id = _register(client)
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+
+    rotated = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": tokens["refresh_token"],
+        },
+    )
+    assert rotated.status_code == 200, rotated.text
+
+    # Reuse of the original token: theft signal -> family revocation.
+    replay = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": tokens["refresh_token"],
+        },
+    )
+    assert replay.status_code == 400
+
+    # The sibling minted by the earlier rotation must now be dead as well.
+    sibling = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": rotated.json()["refresh_token"],
+        },
+    )
+    assert sibling.status_code == 400
+    assert sibling.json()["error"] == "invalid_grant"
+
+
 def test_authorize_with_api_token(client) -> None:
     from memory_mcp.web.api_tokens import TokenStore
 
@@ -565,3 +607,110 @@ def test_oauth_registration_is_throttled_per_ip(client, monkeypatch) -> None:
     r = client.post("/oauth/register", json=payload)
     assert r.status_code == 429
     assert r.json()["error"] == "too_many_requests"
+    assert "Retry-After" in r.headers
+
+
+def test_stale_client_sweep_removes_only_dead_registrations(client) -> None:
+    from memory_mcp.web.oauth_store import STALE_CLIENT_MAX_AGE_SEC, OAuthTokenStore
+
+    store = OAuthTokenStore()
+
+    # Old, never-used client -> swept.
+    dead = store.register_client("dead", [REDIRECT], ["memory:read"])
+    # Old client with issued tokens -> survives.
+    used = store.register_client("used", [REDIRECT], ["memory:read"])
+    verifier = secrets.token_urlsafe(48)
+    _token(client, used.client_id, _code(client, used.client_id, verifier), verifier)
+    # Fresh, never-used client -> survives (age guard).
+    fresh = store.register_client("fresh", [REDIRECT], ["memory:read"])
+
+    with store._connect() as conn:  # noqa: SLF001 - test-only backdate
+        conn.execute(
+            "UPDATE oauth_clients SET created_at=? WHERE client_id IN (?, ?)",
+            (int(__import__("time").time()) - STALE_CLIENT_MAX_AGE_SEC - 1, dead.client_id, used.client_id),
+        )
+        conn.commit()
+
+    removed = store.sweep_stale_clients()
+    assert removed == 1
+    assert store.get_client(dead.client_id) is None
+    assert store.get_client(used.client_id) is not None
+    assert store.get_client(fresh.client_id) is not None
+
+
+def test_token_lockout_trips_and_isolates_by_pair(client) -> None:
+    """10 consecutive invalid-grant token requests lock the (IP, client_id)
+    pair; other client_ids at the same IP and same client_id from a different
+    IP are unaffected."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    bad = {
+        "grant_type": "refresh_token",
+        "client_id": client_id,
+        "refresh_token": "mor_not-a-real-token",
+    }
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 1):
+        r = client.post("/oauth/token", data=bad)
+        assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    # 10th failure trips the lockout -> 429 with Retry-After
+    r = client.post("/oauth/token", data=bad)
+    assert r.status_code == 429, r.text
+    assert "Retry-After" in r.headers
+    # Further requests from the same pair are locked even with valid-shaped data
+    assert client.post("/oauth/token", data=bad).status_code == 429
+
+    # A different client_id from the same test-client IP is not locked
+    other = _register(client)
+    r = client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "client_id": other, "refresh_token": "mor_nope"},
+    )
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+
+
+def test_token_lockout_resets_on_success(client) -> None:
+    """A successful token issuance clears the failure counter for the pair."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 1):
+        client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_x"},
+        )
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+    assert tokens["refresh_token"]
+
+    # Counter reset: another batch of failures below the limit stays 400, not 429
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT - 2):
+        r = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_y"},
+        )
+        assert r.status_code == 400
+
+
+def test_token_lockout_never_blocks_authorize(client, monkeypatch) -> None:
+    """A locked token-endpoint pair (attacker IP) doesn't stop a human at a
+    different IP from completing authorize + code exchange on the same client."""
+    from memory_mcp.web import oauth as oauth_mod
+
+    client_id = _register(client)
+    monkeypatch.setattr(oauth_mod, "client_ip_from_request", lambda req: "203.0.113.66")
+    for _ in range(oauth_mod.TOKEN_FAILURE_LIMIT):
+        client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_z"},
+        )
+    assert client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": "mor_z"},
+    ).status_code == 429
+
+    # Human logs in from their own IP: full code exchange succeeds
+    monkeypatch.setattr(oauth_mod, "client_ip_from_request", lambda req: "198.51.100.9")
+    verifier = secrets.token_urlsafe(48)
+    tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
+    assert tokens["access_token"]
