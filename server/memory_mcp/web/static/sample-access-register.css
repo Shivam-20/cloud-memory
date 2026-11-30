@@ -102,6 +102,11 @@ body {
   cursor: pointer;
 }
 .arv-chip:hover { border-color: var(--rr-ink-2); }
+.arv-chip:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--rr-oxide);
+  outline-offset: 2px;
+}
 .arv-chip.is-active {
   background: var(--rr-ink);
   border-color: var(--rr-ink);
@@ -292,7 +297,7 @@ body {
 }
 
 /* ── small screens: ledger collapses to cards ────────────────── */
-@media (max-width: 760px) {
+@media (max-width: 880px) {
   body { padding: 18px 12px 60px; }
   .arv-card { padding: 16px 14px 18px; }
   .arv-head { flex-direction: column; align-items: flex-start; gap: 2px; }
