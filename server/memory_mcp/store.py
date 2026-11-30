@@ -43,6 +43,10 @@ from .r2 import R2Client, R2Error
 
 log = logging.getLogger(__name__)
 
+# Per-process guard: ensure_indexes() is idempotent at the DB level but still
+# costs a round-trip on every new MemoryStore instance without this.
+_INDEXES_ENSURED: set[tuple[str, str]] = set()
+
 # Workers AI context is far smaller than stored skill dumps (multi-MB).
 _EMBED_MAX_CHARS = 8000
 
@@ -229,7 +233,9 @@ class MemoryStore:
     # ── Indexes ──────────────────────────────────────────────────────
     def ensure_indexes(self) -> None:
         """Create Mongo indexes if missing. Idempotent."""
-        if self._indexes_ready:
+        coll_key = (self._cfg.mongodb_db, self._cfg.memory_collection)
+        if coll_key in _INDEXES_ENSURED or self._indexes_ready:
+            self._indexes_ready = True
             return
         coll = self._coll
         # Text index across the searchable fields (weights favour content).
@@ -255,6 +261,7 @@ class MemoryStore:
             [("expires_at", ASCENDING)], name="expires_ttl", expireAfterSeconds=0
         )
         self._indexes_ready = True
+        _INDEXES_ENSURED.add(coll_key)
 
     def _validate_id(self, memory_id: str) -> str:
         """Reject ids that are malformed or already present."""
@@ -549,16 +556,33 @@ class MemoryStore:
         model = (self._cfg.embedding_model or "") if configured else ""
         total = current = missing = stale = 0
         try:
-            for doc in self._coll.find(
-                {}, {"_id": 0, "embedding": 1, "embedding_model": 1}
-            ):
-                total += 1
-                if not doc.get("embedding"):
-                    missing += 1
-                elif (doc.get("embedding_model") or "") == self._cfg.embedding_model:
-                    current += 1
-                else:
-                    stale += 1
+            total = self._coll.count_documents({})
+            missing = self._coll.count_documents(
+                {
+                    "$or": [
+                        {"embedding": {"$exists": False}},
+                        {"embedding": None},
+                        {"embedding": []},
+                    ]
+                }
+            )
+            has_vec = {"embedding.0": {"$exists": True}}
+            if configured and model:
+                current = self._coll.count_documents(
+                    {**has_vec, "embedding_model": model}
+                )
+                stale = self._coll.count_documents(
+                    {
+                        **has_vec,
+                        "$or": [
+                            {"embedding_model": {"$exists": False}},
+                            {"embedding_model": None},
+                            {"embedding_model": {"$ne": model}},
+                        ],
+                    }
+                )
+            else:
+                stale = self._coll.count_documents(has_vec)
         except Exception:  # noqa: BLE001 — status must never fail the dashboard
             log.warning("embedding status failed", exc_info=True)
         return {
@@ -1408,7 +1432,6 @@ class MemoryStore:
 
         Pass ``owner`` to scope the counts to a single owner (own-only tokens).
         """
-        self.ensure_indexes()
         match: Dict[str, Any] = {"archived_at": None}
         if owner is not None:
             match["owner"] = owner

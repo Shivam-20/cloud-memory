@@ -237,18 +237,27 @@
 
         <div class="dash-card dash-actions">
           <h3 class="dash-card-title">Quick actions</h3>
-          <div class="dash-action-grid dash-strip">
-            <button type="button" class="dash-action btn btn--accent" id="store-memory-btn">
+          <div class="dash-action-list">
+            <button type="button" class="dash-action dash-action--primary" id="store-memory-btn">
               <span class="dash-action-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg></span>
-              <span>Store memory</span>
+              <span class="dash-action-text">
+                <span class="dash-action-label">Store memory</span>
+                <span class="dash-action-hint muted small">Add a note, decision, or fact</span>
+              </span>
             </button>
-            <button type="button" class="dash-action btn" id="browse-memories-btn">
+            <button type="button" class="dash-action" id="browse-memories-btn">
               <span class="dash-action-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8L20 20"/></svg></span>
-              <span>Browse all</span>
+              <span class="dash-action-text">
+                <span class="dash-action-label">Browse all</span>
+                <span class="dash-action-hint muted small">Open the full memory list</span>
+              </span>
             </button>
-            <button type="button" class="dash-action btn" id="test-connections-btn">
+            <button type="button" class="dash-action" id="test-connections-btn">
               <span class="dash-action-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h4l3-7 4 13.5 3-6.5h4"/></svg></span>
-              <span>Test connections</span>
+              <span class="dash-action-text">
+                <span class="dash-action-label">Test connections</span>
+                <span class="dash-action-hint muted small">Ping MongoDB, R2, and embeddings</span>
+              </span>
             </button>
           </div>
         </div>
@@ -270,22 +279,24 @@
           </ul>
         </div>
 
-        <div class="dash-card dash-recent">
-          <div class="dash-card-head">
-            <h3 class="dash-card-title">Recent memories</h3>
+        <div class="dash-bento-pair">
+          <div class="dash-card dash-recent">
+            <div class="dash-card-head">
+              <h3 class="dash-card-title">Recent memories</h3>
+            </div>
+            <div class="card-list dash-feed" id="dash-memories">
+              <p class="muted small empty-inline">Loading…</p>
+            </div>
           </div>
-          <div class="card-list dash-feed" id="dash-memories">
-            <p class="muted small empty-inline">Loading…</p>
-          </div>
-        </div>
 
-        <div class="dash-card dash-timeline">
-          <div class="dash-card-head">
-            <h3 class="dash-card-title">Activity</h3>
-            <button type="button" class="btn btn--ghost btn--xs" id="dash-activity-all">View all</button>
-          </div>
-          <div id="dash-activity" class="dash-activity">
-            <p class="muted small">Loading…</p>
+          <div class="dash-card dash-timeline">
+            <div class="dash-card-head">
+              <h3 class="dash-card-title">Activity</h3>
+              <button type="button" class="memv-link dash-card-link" id="dash-activity-all">View all</button>
+            </div>
+            <div id="dash-activity" class="dash-activity" aria-live="polite">
+              <p class="muted small">Loading…</p>
+            </div>
           </div>
         </div>
       </div>
@@ -440,36 +451,57 @@
 
         <article class="memv-detail">
           <div class="mem-detail-wrap" id="mem-detail-wrap">
-            <header class="memv-detail-head mem-detail-bar">
-              <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="mem-back">← Back</button>
-              <div class="memv-detail-actions mem-detail-actions">
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-id">Copy ID</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-copy-content">Copy content</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-raw-toggle" disabled>Raw</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-meta-toggle" aria-expanded="false">Meta</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-history" disabled>History</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-graph-btn">Graph</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-view-md" disabled>View .md</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-download" disabled>Download .md</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-edit" disabled>Edit</button>
-                <button type="button" class="btn btn--ghost btn--xs" id="mem-archive" disabled>Archive</button>
-                <button type="button" class="btn btn--danger btn--xs" id="mem-delete" disabled>Delete</button>
+            <header class="memv-detail-head mem-detail-bar" id="mem-detail-head">
+              <div class="mem-detail-bar-top">
+                <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="mem-back">← Back</button>
+                <div class="mem-detail-intro" id="mem-detail-intro">
+                  <h3 class="memv-detail-title" id="mem-detail-title">Select a memory</h3>
+                  <p id="mem-detail-meta" class="memv-detail-meta mem-detail-meta muted small">Choose a row in the list to read the full markdown.</p>
+                </div>
+              </div>
+              <div class="mem-detail-toolbar memv-detail-actions" role="toolbar" aria-label="Memory actions">
+                <div class="mem-toolbar-group" role="group" aria-label="View">
+                  <button type="button" class="memv-link" id="mem-raw-toggle" disabled title="Toggle raw markdown">Raw</button>
+                  <button type="button" class="memv-link" id="mem-meta-toggle" aria-expanded="false" title="Show index fields">Meta</button>
+                </div>
+                <span class="memv-actions-sep" aria-hidden="true"></span>
+                <div class="mem-toolbar-group" role="group" aria-label="Copy">
+                  <button type="button" class="memv-link" id="mem-copy-id" disabled title="Copy memory ID">ID</button>
+                  <button type="button" class="memv-link" id="mem-copy-content" disabled title="Copy body">Copy</button>
+                </div>
+                <span class="memv-actions-sep" aria-hidden="true"></span>
+                <div class="mem-toolbar-group" role="group" aria-label="Edit">
+                  <button type="button" class="memv-link" id="mem-edit" disabled>Edit</button>
+                  <button type="button" class="memv-link" id="mem-archive" disabled>Archive</button>
+                </div>
+                <span class="memv-actions-sep" aria-hidden="true"></span>
+                <details class="mem-detail-more">
+                  <summary class="memv-link">More</summary>
+                  <div class="mem-detail-more-menu" role="menu">
+                    <button type="button" class="mem-detail-more-item" id="mem-history" role="menuitem" disabled>History</button>
+                    <button type="button" class="mem-detail-more-item" id="mem-graph-btn" role="menuitem">Link graph</button>
+                    <button type="button" class="mem-detail-more-item" id="mem-view-md" role="menuitem" disabled>View .md</button>
+                    <button type="button" class="mem-detail-more-item" id="mem-download" role="menuitem" disabled>Download .md</button>
+                  </div>
+                </details>
+                <button type="button" class="memv-link memv-link--danger" id="mem-delete" disabled>Delete</button>
               </div>
             </header>
-            <div id="mem-detail-meta" class="memv-detail-meta mem-detail-meta muted small">Select a memory to preview.</div>
-            <div id="mem-detail" class="memv-detail-body mem-detail md-body muted">Select a memory to preview.</div>
+            <div class="mem-detail-scroll" id="mem-detail-scroll">
+              <div id="mem-detail" class="memv-detail-body mem-detail md-body muted">Select a memory to preview.</div>
+              <div id="mem-related" class="mem-related muted small"></div>
+              <div id="mem-links" class="mem-links muted small"></div>
+              <div class="mem-link-add">
+                <input id="mem-link-input" class="input input--sm" type="text" placeholder="link to memory id…" aria-label="Memory id to link" />
+                <button type="button" class="btn btn--ghost btn--xs" id="mem-link-add" disabled>Link</button>
+              </div>
+            </div>
             <div id="mem-inline-edit-wrap" class="mem-inline-edit hidden">
               <textarea id="mem-inline-textarea" class="input" rows="12" spellcheck="false" aria-label="Edit memory content"></textarea>
               <div class="mem-inline-actions">
                 <button type="button" class="btn btn--accent btn--xs" id="mem-inline-save">Save</button>
                 <button type="button" class="btn btn--ghost btn--xs" id="mem-inline-cancel">Cancel</button>
               </div>
-            </div>
-            <div id="mem-related" class="mem-related muted small"></div>
-            <div id="mem-links" class="mem-links muted small"></div>
-            <div class="mem-link-add">
-              <input id="mem-link-input" class="input input--sm" type="text" placeholder="link to memory id…" aria-label="Memory id to link" />
-              <button type="button" class="btn btn--ghost btn--xs" id="mem-link-add" disabled>Link</button>
             </div>
           </div>
         </article>

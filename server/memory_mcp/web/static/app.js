@@ -253,6 +253,46 @@ function showToast(message, kind = "info", ms = 3500) {
 }
 
 // ── Time / markdown helpers ──────────────────────────────────────────────
+function formatMemDetailSubtitle(doc) {
+  if (!doc || typeof doc !== "object") return "";
+  const parts = [];
+  if (doc.type) parts.push(String(doc.type));
+  let scopeLabel = doc.scope || "";
+  if (doc.project) scopeLabel = scopeLabel ? `${scopeLabel}/${doc.project}` : String(doc.project);
+  if (scopeLabel && scopeLabel !== "global") parts.push(scopeLabel);
+  if (doc.agent) parts.push(String(doc.agent));
+  const when = relativeTime(doc.updated_at || doc.created_at);
+  if (when) parts.push(when);
+  if (doc.archived_at) parts.push("archived");
+  return parts.length ? parts.join(" · ") : "—";
+}
+
+function setMemDetailHeader(docOrNull, { loading = false } = {}) {
+  const titleEl = $("#mem-detail-title");
+  const meta = $("#mem-detail-meta");
+  if (loading) {
+    if (titleEl) titleEl.textContent = "Loading…";
+    if (meta) meta.textContent = "Fetching markdown…";
+    return;
+  }
+  if (!docOrNull) {
+    if (titleEl) titleEl.textContent = "Select a memory";
+    if (meta) meta.textContent = "Choose a row in the list to read the full markdown.";
+    return;
+  }
+  const doc = docOrNull;
+  const title = (doc.title || "").trim() || (doc.snippet || "").trim().slice(0, 120) || "(untitled)";
+  if (titleEl) {
+    titleEl.textContent = title;
+    titleEl.title = (doc.title || doc.snippet || doc.id || "").trim();
+  }
+  if (meta) {
+    meta.textContent = formatMemDetailSubtitle(doc);
+    const idHint = doc.id ? ` · ${String(doc.id).slice(0, 12)}…` : "";
+    if (idHint && meta.textContent !== "—") meta.textContent += idHint;
+  }
+}
+
 function relativeTime(iso) {
   if (!iso) return "—";
   // Naive ISO (no Z/offset) is UTC from our API — force Z so local TZ is correct.
@@ -318,9 +358,12 @@ function sanitizeHtml(html) {
   ]);
   const walker = document.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT);
   const seen = [];
-  while (walker.currentNode) {
-    seen.push(walker.currentNode);
-    walker.nextNode();
+  // Advance with nextNode()'s return value — currentNode can stay on the last
+  // element after nextNode() returns null (infinite loop if we only test it).
+  let node = walker.nextNode();
+  while (node) {
+    seen.push(node);
+    node = walker.nextNode();
   }
   for (const el of seen) {
     const tag = el.tagName.toLowerCase();
@@ -2242,6 +2285,50 @@ function auditRowHtml(r) {
     <td><span class="audv-outcome ${outcomeClass}">${escapeHtml(outcomeLabel)}</span></td>`;
 }
 
+const AUDIT_ACTOR_CHIP_LIMIT = 6;
+
+function normalizeAuditActorDisplay(name) {
+  let n = String(name ?? "").trim();
+  if (
+    n.length >= 2 &&
+    ((n[0] === "'" && n[n.length - 1] === "'") || (n[0] === '"' && n[n.length - 1] === '"'))
+  ) {
+    n = n.slice(1, -1).trim();
+  }
+  if (/^admin$/i.test(n)) return "admin";
+  return n || "?";
+}
+
+function mergeAuditActors(actors) {
+  const map = new Map();
+  (actors || []).forEach((a) => {
+    const display = normalizeAuditActorDisplay(a.actor_name);
+    const kind = a.actor_kind || "";
+    const key = `${kind}\t${display.toLowerCase()}`;
+    const prev = map.get(key);
+    const n = Number(a.count) || 0;
+    const rawName = a.actor_name == null ? "" : String(a.actor_name);
+    if (prev) {
+      prev.count += n;
+      if (n >= (prev._peak || 0)) {
+        prev._peak = n;
+        prev.filter_name = rawName || display;
+      }
+    } else {
+      map.set(key, {
+        actor_name: display,
+        actor_kind: kind,
+        count: n,
+        filter_name: rawName || display,
+        _peak: n,
+      });
+    }
+  });
+  return Array.from(map.values())
+    .map(({ _peak, ...rest }) => rest)
+    .sort((a, b) => b.count - a.count);
+}
+
 function renderAuditActors(res, listRows = []) {
   const host = $("#audit-chips");
   const sel = $("#audit-user");
@@ -2265,10 +2352,13 @@ function renderAuditActors(res, listRows = []) {
     actors = Array.from(counts.values()).sort((a, b) => b.count - a.count);
   }
 
+  const mergedActors = mergeAuditActors(actors);
+  const dropdownActors = [...actors].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+
   // Keep the active name filter even if that actor fell out of the summary.
   const cur = auditUser || sel.value || "";
-  if (cur && !actors.some((a) => a.actor_name === cur)) {
-    actors = [{ actor_name: cur, actor_kind: "", count: "?" }, ...actors];
+  if (cur && !dropdownActors.some((a) => String(a.actor_name) === cur)) {
+    dropdownActors.unshift({ actor_name: cur, actor_kind: "", count: "?" });
   }
 
   // Rebuild with DOM APIs so option values are exact (no HTML-entity mismatches).
@@ -2277,12 +2367,12 @@ function renderAuditActors(res, listRows = []) {
   allOpt.value = "";
   allOpt.textContent = "All actors";
   sel.appendChild(allOpt);
-  actors.forEach((a) => {
+  dropdownActors.forEach((a) => {
     const name = a.actor_name == null ? "" : String(a.actor_name);
     if (!name) return;
     const o = document.createElement("option");
     o.value = name;
-    o.textContent = `${name} (${a.count})`;
+    o.textContent = `${normalizeAuditActorDisplay(name)} (${a.count})`;
     if (name === cur) o.selected = true;
     sel.appendChild(o);
   });
@@ -2302,22 +2392,56 @@ function renderAuditActors(res, listRows = []) {
   });
   host.appendChild(allBtn);
 
-  actors.slice(0, 12).forEach((a) => {
+  const chipActors = mergedActors.slice(0, AUDIT_ACTOR_CHIP_LIMIT);
+  const extra = Math.max(0, mergedActors.length - chipActors.length);
+
+  chipActors.forEach((a) => {
     const name = a.actor_name == null ? "" : String(a.actor_name);
+    const filterName = a.filter_name || name;
     if (!name) return;
     const el = document.createElement("button");
     el.type = "button";
-    el.className = "audv-actor-chip" + (cur === name ? " is-active" : "");
+    const active =
+      cur === filterName || cur === name || normalizeAuditActorDisplay(cur) === name;
+    el.className = "audv-actor-chip" + (active ? " is-active" : "");
     el.innerHTML = `${escapeHtml(name)} <span class="audv-actor-count">${escapeHtml(String(a.count))}</span>`;
     el.title = `Filter to ${name}`;
     el.addEventListener("click", () => {
-      auditUser = cur === name ? "" : name;
+      const on = auditUser === filterName || auditUser === name;
+      auditUser = on ? "" : filterName;
       sel.value = auditUser;
       auditPage = 1;
       loadAudit();
     });
     host.appendChild(el);
   });
+
+  if (extra > 0) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "audv-actor-chip audv-actor-chip--more";
+    more.textContent = `${extra} more…`;
+    more.title = "Open the full actor list";
+    more.addEventListener("click", () => {
+      sel.focus();
+      try {
+        sel.showPicker();
+      } catch {
+        /* showPicker unsupported */
+      }
+    });
+    host.appendChild(more);
+  }
+
+  if (mergedActors.length) {
+    const hint = document.createElement("p");
+    hint.className = "audv-actors-hint muted small";
+    hint.textContent =
+      extra > 0
+        ? `Showing top ${chipActors.length} of ${mergedActors.length} actors · use the Actor dropdown for the full list.`
+        : "Quick filter by actor in this window.";
+    host.appendChild(hint);
+  }
 }
 
 function updateAuditPager() {
@@ -2675,6 +2799,8 @@ async function onSave(e) {
     : `\n\nStill incomplete (optional for now): ${missing}. You can Test Mongo / Test R2 for fields you filled.`;
   setStatus(`✓ Saved to ${data.path} (chmod 0600)${next}`, "ok");
   showToast(data.complete ? "Config saved" : "Partial config saved", "ok");
+  invalidateDashConfigCache();
+  if (data) dashConfigCache = data;
   refreshConfigSummary();
 }
 
@@ -2860,13 +2986,80 @@ async function loadConfigTab() {
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────
+let dashConfigCache = null;
+let dashStatusProbeTimer = null;
+
+function invalidateDashConfigCache() {
+  dashConfigCache = null;
+}
+
+function renderDashHealthFromStatus(statusRes) {
+  const health = $("#dash-health");
+  if (!health) return;
+  if (statusRes.ok && statusRes.data.status) {
+    const s = statusRes.data.status;
+    const row = (name, ok, msg, meta = "") =>
+      `<li class="dash-status-row">
+        <span class="dash-status-dot dash-status-dot--${ok ? "ok" : "fail"}"></span>
+        <span class="dash-status-name">${escapeHtml(name)}</span>
+        <span class="dash-status-meta" title="${escapeHtml(msg || "")}">${escapeHtml(meta || (ok ? "healthy" : "fail"))}</span>
+      </li>`;
+    let html = row("Memory store", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
+    html += row("Object store", s.r2 && s.r2.ok, s.r2 && s.r2.message);
+    const sem = s.semantic || {};
+    const semOk = Boolean(sem.configured && sem.effective_mode === "hybrid");
+    const semMeta = sem.configured
+      ? `${sem.effective_mode || "keyword"} · ${sem.current || 0}/${sem.total || 0} embedded` +
+        (sem.stale ? ` · ${sem.stale} stale` : "")
+      : "keyword only";
+    const semMsg = `${sem.message || ""}${sem.configured ? " · backfill: memory embed-backfill" : ""}`;
+    html += row("Semantic search", semOk, semMsg, semMeta);
+    html += row("API", true, "", "healthy");
+    if (s.public_base) {
+      html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
+        <span class="dash-status-name">Public base</span>
+        <a class="dash-status-meta" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
+    }
+    if (s.webhook_configured) {
+      html += row("Webhook", true, "", "on");
+    }
+    health.innerHTML = `<ul class="dash-status-list">${html}</ul>`;
+  } else {
+    health.innerHTML = `<span class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</span>`;
+  }
+}
+
+async function loadDashboardStatus({ quick = true, scheduleFull = true } = {}) {
+  const health = $("#dash-health");
+  if (health && quick) {
+    health.innerHTML = `<span class="muted small">Checking infrastructure…</span>`;
+  }
+  const statusRes = await api(quick ? "/api/status?quick=1" : "/api/status");
+  renderDashHealthFromStatus(statusRes);
+  if (quick && scheduleFull) {
+    clearTimeout(dashStatusProbeTimer);
+    dashStatusProbeTimer = setTimeout(() => {
+      loadDashboardStatus({ quick: false, scheduleFull: false });
+    }, 350);
+  }
+}
+
 async function loadDashboard() {
   const isAdmin = isAdminSession();
-  const [statsRes, memRes, cfgRes, statusRes] = await Promise.all([
+  const cfgPromise =
+    isAdmin && dashConfigCache
+      ? Promise.resolve({ ok: true, data: dashConfigCache })
+      : isAdmin
+        ? api("/api/config").then((res) => {
+            if (res.ok && res.data) dashConfigCache = res.data;
+            return res;
+          })
+        : Promise.resolve({ ok: false, data: null, status: 403 });
+
+  const [statsRes, memRes, cfgRes] = await Promise.all([
     api("/api/stats"),
     api("/api/memories?limit=5"),
-    isAdmin ? api("/api/config") : Promise.resolve({ ok: false, data: null, status: 403 }),
-    api("/api/status"),
+    cfgPromise,
   ]);
 
   const cfgData = cfgRes.ok ? cfgRes.data : null;
@@ -2885,40 +3078,7 @@ async function loadDashboard() {
     renderDashHeroSub(null, statsData);
   }
 
-  const health = $("#dash-health");
-  if (health) {
-    if (statusRes.ok && statusRes.data.status) {
-      const s = statusRes.data.status;
-      const row = (name, ok, msg, meta = "") =>
-        `<li class="dash-status-row">
-          <span class="dash-status-dot dash-status-dot--${ok ? "ok" : "fail"}"></span>
-          <span class="dash-status-name">${escapeHtml(name)}</span>
-          <span class="dash-status-meta" title="${escapeHtml(msg || "")}">${escapeHtml(meta || (ok ? "healthy" : "fail"))}</span>
-        </li>`;
-      let html = row("Memory store", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
-      html += row("Object store", s.r2 && s.r2.ok, s.r2 && s.r2.message);
-      const sem = s.semantic || {};
-      const semOk = Boolean(sem.configured && sem.effective_mode === "hybrid");
-      const semMeta = sem.configured
-        ? `${sem.effective_mode || "keyword"} · ${sem.current || 0}/${sem.total || 0} embedded` +
-          (sem.stale ? ` · ${sem.stale} stale` : "")
-        : "keyword only";
-      const semMsg = `${sem.message || ""}${sem.configured ? " · backfill: memory embed-backfill" : ""}`;
-      html += row("Semantic search", semOk, semMsg, semMeta);
-      html += row("API", true, "", "healthy");
-      if (s.public_base) {
-        html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
-          <span class="dash-status-name">Public base</span>
-          <a class="dash-status-meta" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
-      }
-      if (s.webhook_configured) {
-        html += row("Webhook", true, "", "on");
-      }
-      health.innerHTML = `<ul class="dash-status-list">${html}</ul>`;
-    } else {
-      health.innerHTML = `<span class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</span>`;
-    }
-  }
+  loadDashboardStatus();
 
   renderDashboardStats(statsRes.ok ? statsRes.data.stats : null, statsRes.error);
 
@@ -2944,15 +3104,60 @@ async function loadDashboard() {
   }
 }
 
+function dashKpiShareBar(pct, fillClass, label) {
+  const w = Math.max(4, Math.min(100, Math.round(pct)));
+  return `<div class="dash-kpi-chart dash-kpi-chart--bar" role="img" aria-label="${escapeHtml(label)}">
+    <div class="dash-kpi-bar-track"><div class="dash-kpi-bar-fill ${fillClass}" style="width:${w}%"></div></div>
+    <span class="dash-kpi-bar-pct muted small">${w}%</span>
+  </div>`;
+}
+
+function dashKpiTypeStack(byType, total) {
+  const order = [
+    "note", "task", "decision", "fact", "reference", "code", "preference", "conversation",
+  ];
+  const denom = total || 1;
+  let segs = "";
+  order.forEach((type) => {
+    const n = byType[type] || 0;
+    if (!n) return;
+    const w = (n / denom) * 100;
+    segs += `<span class="dash-kpi-stack-seg dash-bar-fill--${escapeHtml(type)}" style="width:${w}%" title="${escapeHtml(type)}: ${n}"></span>`;
+  });
+  if (!segs) segs = `<span class="dash-kpi-stack-seg dash-kpi-stack-seg--empty"></span>`;
+  return `<div class="dash-kpi-chart dash-kpi-chart--stack" role="img" aria-label="Memory mix by type">${segs}</div>`;
+}
+
+function dashKpiProjectSpark(byProject, projectCount) {
+  const rows = Object.entries(byProject || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5);
+  if (!rows.length) {
+    return `<div class="dash-kpi-chart dash-kpi-chart--spark" role="img" aria-hidden="true"><span class="dash-kpi-spark-empty muted small">—</span></div>`;
+  }
+  const max = rows[0][1] || 1;
+  const bars = rows
+    .map(([name, n]) => {
+      const h = Math.max(12, Math.round((n / max) * 100));
+      return `<span class="dash-kpi-spark-col" style="--h:${h}%" title="${escapeHtml(name)}: ${n}"></span>`;
+    })
+    .join("");
+  const label = `Top projects of ${projectCount}`;
+  return `<div class="dash-kpi-chart dash-kpi-chart--spark" role="img" aria-label="${escapeHtml(label)}">${bars}</div>`;
+}
+
 function renderDashboardStats(stats, err) {
   const grid = $("#dash-stats");
   if (!grid) return;
   grid.innerHTML = "";
-  const add = (value, label, extraClass = "") => {
+  const add = (value, label, chartHtml = "", extraClass = "") => {
     const item = document.createElement("div");
-    item.className = `dash-kpi-item stat-card ${extraClass}`.trim();
-    item.innerHTML = `<span class="dash-kpi-value stat-value">${escapeHtml(String(value))}</span>
-      <span class="dash-kpi-label stat-label">${escapeHtml(label)}</span>`;
+    item.className = `dash-kpi-item stat-card dash-kpi-item--charted ${extraClass}`.trim();
+    item.innerHTML = `<div class="dash-kpi-body">
+        <span class="dash-kpi-value stat-value">${escapeHtml(String(value))}</span>
+        <span class="dash-kpi-label stat-label">${escapeHtml(label)}</span>
+      </div>
+      ${chartHtml}`;
     grid.appendChild(item);
   };
   if (!stats) {
@@ -2960,13 +3165,33 @@ function renderDashboardStats(stats, err) {
     renderDashTypeBars(null);
     return;
   }
-  add(stats.total, "Total");
+  const total = stats.total || 0;
   const byType = stats.by_type || {};
-  if (byType.decision) add(byType.decision, "Decisions");
+  const byProject = stats.by_project || {};
+  add(stats.total, "Total", dashKpiTypeStack(byType, total));
+  if (byType.decision) {
+    add(
+      byType.decision,
+      "Decisions",
+      dashKpiShareBar(
+        total ? (byType.decision / total) * 100 : 0,
+        "dash-kpi-bar-fill--decision",
+        "Share of all memories that are decisions"
+      )
+    );
+  }
   const weekish = (byType.task || 0) + (byType.note || 0);
-  if (weekish) add(weekish, "Notes & tasks");
-  const agents = Object.keys(stats.by_project || {}).length;
-  if (agents) add(agents, "Projects");
+  if (weekish) {
+    add(
+      weekish,
+      "Notes & tasks",
+      dashKpiShareBar(total ? (weekish / total) * 100 : 0, "dash-kpi-bar-fill--note-task", "Share of all memories that are notes or tasks")
+    );
+  }
+  const projectCount = Object.keys(byProject).length;
+  if (projectCount) {
+    add(projectCount, "Projects", dashKpiProjectSpark(byProject, projectCount));
+  }
   if (!grid.children.length) add(stats.total || 0, "Total");
   renderDashTypeBars(stats);
 }
@@ -3205,25 +3430,33 @@ function renderDashboardActivity(rows) {
   }
   const ol = document.createElement("ol");
   ol.className = "dash-timeline-list";
-  rows.slice(0, 6).forEach((r) => {
+  rows.slice(0, 5).forEach((r) => {
     const type = r.type || "note";
     const title = r.title || r.snippet || "(untitled)";
     const when = shortRelativeTime(r.updated_at || r.created_at);
+    const whenFull = relativeTime(r.updated_at || r.created_at);
     const verb = memoryActivityVerb(r);
-    const meta = [r.agent, (r.tags || []).slice(0, 2).join(", ")].filter(Boolean).join(" · ");
+    const metaParts = [
+      `<span class="dash-timeline-verb">${escapeHtml(verb)}</span>`,
+      `<span class="badge badge--${escapeHtml(type)} badge--xs">${escapeHtml(type)}</span>`,
+    ];
+    if (r.agent) metaParts.push(`<span class="dash-timeline-agent">${escapeHtml(r.agent)}</span>`);
+    const tagStr = (r.tags || []).slice(0, 2).join(", ");
+    if (tagStr) metaParts.push(`<span class="dash-timeline-tags">${escapeHtml(tagStr)}</span>`);
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "dash-timeline-item";
-    btn.innerHTML = `<span class="dash-timeline-time" title="${escapeHtml(relativeTime(r.updated_at || r.created_at))}">${escapeHtml(when)}</span>
+    btn.className = `dash-timeline-item dash-timeline-item--${escapeHtml(type)}`;
+    btn.dataset.id = r.id || "";
+    btn.innerHTML = `<span class="dash-timeline-rail" aria-hidden="true">
+        <span class="dash-timeline-time" title="${escapeHtml(whenFull)}">${escapeHtml(when)}</span>
+        <span class="dash-timeline-dot"></span>
+      </span>
       <span class="dash-timeline-body">
-        <span class="dash-timeline-row">
-          <span class="badge badge--${escapeHtml(type)} badge--xs">${escapeHtml(type)}</span>
-          <span class="dash-timeline-action">${escapeHtml(verb)}</span>
-        </span>
         <span class="dash-timeline-title">${escapeHtml(title)}</span>
-        ${meta ? `<span class="dash-timeline-meta muted small">${escapeHtml(meta)}</span>` : ""}
-      </span>`;
+        <span class="dash-timeline-meta">${metaParts.join("")}</span>
+      </span>
+      <span class="dash-timeline-chevron" aria-hidden="true">›</span>`;
     btn.addEventListener("click", () => {
       activateTab("memories");
       selectMemory(r.id);
@@ -3451,47 +3684,68 @@ async function selectMemory(id) {
   });
 
   const detail = $("#mem-detail");
-  const meta = $("#mem-detail-meta");
   detail.classList.add("muted");
   detail.textContent = "Loading content…";
-  if (meta) meta.textContent = "Loading…";
+  setMemDetailHeader(null, { loading: true });
+  const more = $(".mem-detail-more");
+  if (more) more.removeAttribute("open");
 
   if (isMobilePreview()) openMemoryPreview();
 
-  const { ok, data, error } = await api(`/api/memories/${encodeURIComponent(id)}`);
-  if (!ok) {
-    detail.textContent = `Could not load content: ${error}`;
-    showToast(error || "Load failed", "err");
+  try {
+    const { ok, data, error } = await api(`/api/memories/${encodeURIComponent(id)}`);
+    if (!ok) {
+      detail.textContent = `Could not load content: ${error}`;
+      showToast(error || "Load failed", "err");
+      return;
+    }
+    detail.classList.remove("muted");
+    const doc = data.memory || {};
+    selectedMemoryDoc = doc;
+    selectedMemoryContent = doc.content || "";
+
+    setMemDetailHeader(doc);
+
+    previewMode = "rendered";
+    const rawToggle = $("#mem-raw-toggle");
+    if (rawToggle) {
+      rawToggle.dataset.raw = "false";
+      rawToggle.textContent = "Raw";
+      rawToggle.classList.remove("memv-link--on");
+      rawToggle.disabled = !doc.content;
+    }
+    const metaBtn = $("#mem-meta-toggle");
+    if (metaBtn) {
+      metaBtn.classList.toggle("memv-link--on", !metaCollapsed);
+    }
+    refreshDetailActions();
+    renderMemoryDetail();
+  } catch (err) {
+    detail.textContent = `Could not render preview: ${err.message || err}`;
+    showToast(err.message || "Render failed", "err");
     return;
   }
-  detail.classList.remove("muted");
-  const doc = data.memory || {};
-  selectedMemoryDoc = doc;
-  selectedMemoryContent = doc.content || "";
-
-  if (meta) {
-    meta.innerHTML = "";
-    const type = doc.type || "note";
-    meta.innerHTML = `
-      <span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
-      ${doc.scope ? `<span class="chip chip-idle">${escapeHtml(doc.scope)}</span>` : ""}
-      <span class="muted">${escapeHtml(relativeTime(doc.updated_at || doc.created_at))}</span>
-      <code class="small">${escapeHtml(String(doc.id || id).slice(0, 16))}</code>`;
-  }
-
-  previewMode = "rendered";
-  const rawToggle = $("#mem-raw-toggle");
-  if (rawToggle) {
-    rawToggle.dataset.raw = "false";
-    rawToggle.textContent = "Raw";
-    rawToggle.disabled = !doc.content;
-  }
-  refreshDetailActions();
-  renderMemoryDetail();
   loadRelated(id);
   if ($("#mem-link-input")) $("#mem-link-input").value = "";
   updateMemLinkAddBtn();
   loadMemoryLinks();
+}
+
+function memSidePanelOpen(host, key) {
+  const panel = host?.querySelector(`details.mem-side-panel[data-panel="${key}"]`);
+  return panel ? panel.open : false;
+}
+
+function buildMemSidePanel(title, key, count, bodyHtml, open) {
+  const countHtml =
+    count != null ? `<span class="mem-side-count muted">${escapeHtml(String(count))}</span>` : "";
+  return `<details class="mem-side-panel" data-panel="${escapeHtml(key)}"${open ? " open" : ""}>
+    <summary class="mem-related-title mem-side-summary">
+      <span class="mem-side-chevron" aria-hidden="true"></span>
+      <span class="mem-side-label">${escapeHtml(title)}</span>${countHtml}
+    </summary>
+    <div class="mem-side-panel-body">${bodyHtml}</div>
+  </details>`;
 }
 
 async function loadRelated(id) {
@@ -3510,9 +3764,14 @@ async function loadRelated(id) {
   if (!ok) { host.innerHTML = ""; return; }
   const rows = (data.rows || []).filter((r) => r.id !== id).slice(0, 5);
   if (!rows.length) { host.innerHTML = ""; return; }
-  host.innerHTML = `<div class="mem-related-title">Related</div>` + rows
-    .map((r) => `<button type="button" class="mem-related-item" data-id="${escapeHtml(r.id)}" title="${escapeHtml(r.title || r.snippet || "")}">${escapeHtml(r.title || r.snippet || "(untitled)")}</button>`)
+  const open = memSidePanelOpen(host, "related");
+  const body = rows
+    .map(
+      (r) =>
+        `<button type="button" class="mem-related-item" data-id="${escapeHtml(r.id)}" title="${escapeHtml(r.title || r.snippet || "")}">${escapeHtml(r.title || r.snippet || "(untitled)")}</button>`
+    )
     .join("");
+  host.innerHTML = buildMemSidePanel("Related", "related", rows.length, body, open);
   host.querySelectorAll(".mem-related-item").forEach((btn) => {
     btn.addEventListener("click", () => selectMemory(btn.dataset.id));
   });
@@ -3533,7 +3792,10 @@ function renderMemoryDetail() {
       )
       .join("")}</div></div>`;
   const metaBtn = $("#mem-meta-toggle");
-  if (metaBtn) metaBtn.setAttribute("aria-expanded", metaCollapsed ? "false" : "true");
+  if (metaBtn) {
+    metaBtn.setAttribute("aria-expanded", metaCollapsed ? "false" : "true");
+    metaBtn.classList.toggle("memv-link--on", !metaCollapsed);
+  }
   if (previewMode === "raw") {
     html += `<pre class="md-raw">${escapeHtml(doc.content || "")}</pre>`;
   } else if (doc.content) {
@@ -3551,6 +3813,7 @@ function toggleMemRaw() {
   previewMode = previewMode === "raw" ? "rendered" : "raw";
   btn.dataset.raw = previewMode === "raw" ? "true" : "false";
   btn.textContent = previewMode === "raw" ? "Rendered" : "Raw";
+  btn.classList.toggle("memv-link--on", previewMode === "raw");
   renderMemoryDetail();
 }
 
@@ -3580,7 +3843,7 @@ async function onDeleteMemory() {
   $("#mem-delete").disabled = true;
   $("#mem-detail").textContent = "Select a memory to preview.";
   $("#mem-detail").classList.add("muted");
-  if ($("#mem-detail-meta")) $("#mem-detail-meta").textContent = "Select a memory to preview.";
+  setMemDetailHeader(null);
   closeMemoryPreview();
   loadMemories();
   loadDashboard();
@@ -3786,13 +4049,13 @@ async function onEditMemory() {
 function startInlineEdit() {
   const wrap = $("#mem-inline-edit-wrap");
   const ta = $("#mem-inline-textarea");
-  const detail = $("#mem-detail");
-  const meta = $("#mem-detail-meta");
+  const scroll = $("#mem-detail-scroll");
+  const toolbar = $(".mem-detail-toolbar");
   if (!wrap || !ta || !selectedMemoryDoc) return;
   ta.value = selectedMemoryDoc.content || "";
   wrap.classList.remove("hidden");
-  if (detail) detail.classList.add("hidden");
-  if (meta) meta.classList.add("hidden");
+  if (scroll) scroll.classList.add("hidden");
+  if (toolbar) toolbar.classList.add("hidden");
   ["mem-copy-id", "mem-copy-content", "mem-raw-toggle", "mem-view-md", "mem-download", "mem-delete"].forEach((id) => {
     const el = $(`#${id}`);
     if (el) el.disabled = true;
@@ -3802,11 +4065,11 @@ function startInlineEdit() {
 
 function cancelInlineEdit() {
   const wrap = $("#mem-inline-edit-wrap");
-  const detail = $("#mem-detail");
-  const meta = $("#mem-detail-meta");
+  const scroll = $("#mem-detail-scroll");
+  const toolbar = $(".mem-detail-toolbar");
   if (wrap) wrap.classList.add("hidden");
-  if (detail) detail.classList.remove("hidden");
-  if (meta) meta.classList.remove("hidden");
+  if (scroll) scroll.classList.remove("hidden");
+  if (toolbar) toolbar.classList.remove("hidden");
   refreshDetailActions();
 }
 
@@ -4259,7 +4522,8 @@ async function loadMemoryLinks() {
         )
         .join("")
     : `<span class="muted small">No explicit links.</span>`;
-  host.innerHTML = `<div class="mem-related-title">Links</div>${body}`;
+  const open = memSidePanelOpen(host, "links");
+  host.innerHTML = buildMemSidePanel("Links", "links", rows.length || null, body, open);
   host.querySelectorAll(".mem-related-item").forEach((b) =>
     b.addEventListener("click", () => selectMemory(b.dataset.id))
   );

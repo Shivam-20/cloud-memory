@@ -2596,7 +2596,12 @@ def stats(request: Request) -> Dict[str, Any]:
     tags=["meta"],
     summary="Backend health strip (Mongo, R2, public URL)",
 )
-def system_status() -> Dict[str, Any]:
+def system_status(
+    quick: bool = Query(
+        False,
+        description="Skip live provider probes and deep dependency checks (faster dashboard load).",
+    ),
+) -> Dict[str, Any]:
     """Lightweight status for the dashboard (admin or any authenticated client).
 
     Informational only (always HTTP 200 so the dashboard can render each
@@ -2633,34 +2638,45 @@ def system_status() -> Dict[str, Any]:
     else:
         if cfg.is_mongo_configured():
             try:
-                md = diagnose_mongo(cfg)
-                out["mongo"] = {
-                    "ok": md.ok,
-                    "message": mongo_hints.get(md.status, "unavailable"),
-                }
+                if quick:
+                    store = _store()
+                    ok = store.ping()
+                    out["mongo"] = {
+                        "ok": ok,
+                        "message": mongo_hints.get("ok" if ok else "network", "unavailable"),
+                    }
+                else:
+                    md = diagnose_mongo(cfg)
+                    out["mongo"] = {
+                        "ok": md.ok,
+                        "message": mongo_hints.get(md.status, "unavailable"),
+                    }
             except Exception:  # noqa: BLE001 — status is informational
                 log.warning("status: mongo check failed", exc_info=True)
                 out["mongo"] = {"ok": False, "message": "unavailable"}
         else:
             out["mongo"] = {"ok": False, "message": "not configured"}
         if cfg.is_r2_configured():
-            try:
-                rd = R2Client(cfg).diagnose()
-                out["r2"] = {
-                    "ok": rd.ok,
-                    "message": "reachable" if rd.ok else "unavailable",
-                }
-            except Exception:  # noqa: BLE001 — status is informational
-                log.warning("status: r2 check failed", exc_info=True)
-                out["r2"] = {"ok": False, "message": "unavailable"}
+            if quick:
+                out["r2"] = {"ok": True, "message": "configured"}
+            else:
+                try:
+                    rd = R2Client(cfg).diagnose()
+                    out["r2"] = {
+                        "ok": rd.ok,
+                        "message": "reachable" if rd.ok else "unavailable",
+                    }
+                except Exception:  # noqa: BLE001 — status is informational
+                    log.warning("status: r2 check failed", exc_info=True)
+                    out["r2"] = {"ok": False, "message": "unavailable"}
         else:
             out["r2"] = {"ok": False, "message": "not configured"}
-        out["semantic"] = _semantic_status(cfg)
+        out["semantic"] = _semantic_status(cfg, probe_provider=not quick)
     out["ok"] = bool(out["mongo"].get("ok") and out["r2"].get("ok"))
     return _ok(status=out)
 
 
-def _semantic_status(cfg: Config) -> Dict[str, Any]:
+def _semantic_status(cfg: Config, *, probe_provider: bool = True) -> Dict[str, Any]:
     """Provider health + embedding coverage; never raises (informational)."""
     try:
         configured = bool(cfg.is_embedding_configured())
@@ -2678,20 +2694,23 @@ def _semantic_status(cfg: Config) -> Dict[str, Any]:
     }
     if configured:
         sem["effective_mode"] = "hybrid"
-        try:
-            diag = diagnose_embedding(cfg)
-            ok = bool(diag.get("ok"))
-            sem["provider_ok"] = ok
-            if ok:
-                sem["message"] = "ready"
-            else:
+        if probe_provider:
+            try:
+                diag = diagnose_embedding(cfg)
+                ok = bool(diag.get("ok"))
+                sem["provider_ok"] = ok
+                if ok:
+                    sem["message"] = "ready"
+                else:
+                    sem["message"] = "provider unavailable — searches fall back to keyword"
+                    sem["effective_mode"] = "keyword"
+            except Exception:  # noqa: BLE001 — status is informational
+                log.warning("status: embedding check failed", exc_info=True)
+                sem["provider_ok"] = False
                 sem["message"] = "provider unavailable — searches fall back to keyword"
                 sem["effective_mode"] = "keyword"
-        except Exception:  # noqa: BLE001 — status is informational
-            log.warning("status: embedding check failed", exc_info=True)
-            sem["provider_ok"] = False
-            sem["message"] = "provider unavailable — searches fall back to keyword"
-            sem["effective_mode"] = "keyword"
+        else:
+            sem["message"] = "configured"
     try:
         counts = _store().embedding_status()
         for key in ("total", "current", "missing", "stale"):
