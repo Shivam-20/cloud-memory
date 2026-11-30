@@ -473,12 +473,30 @@ class CreateUserBody(BaseModel):
     username: str = ""
     password: str = ""
     role: str = "viewer"
+    full_name: str = ""
+    email: str = ""
+    note: str = ""
 
 
 class UpdateUserBody(BaseModel):
     role: Optional[str] = None
     password: Optional[str] = None
     disabled: Optional[bool] = None
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    note: Optional[str] = None
+
+
+class SignupBody(BaseModel):
+    username: str = ""
+    password: str = ""
+    full_name: str = ""
+    email: str = ""
+    note: str = ""
+
+
+class ApproveSignupBody(BaseModel):
+    role: str = "viewer"
 
 
 class FromWranglerBody(BaseModel):
@@ -776,13 +794,20 @@ def login(body: LoginBody, request: Request, response: Response) -> Any:
             content=_err("Invalid username or password."),
         )
     auth.clear_login_failures(ip)
+    session_user = (body.username or "").strip() or auth.username()
+    if session_user != auth.username():
+        try:
+            from .users import UserStore
+
+            UserStore().touch_login(session_user)
+        except Exception:  # noqa: BLE001 — stamping must never block a login
+            pass
     _record_audit(
         request,
         action="auth.login",
         actor=("admin", auth.username(), None),
         details={"username": auth.username()},
     )
-    session_user = (body.username or "").strip() or auth.username()
     token = auth.create_token(session_user)
     xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
     is_https = request.url.scheme == "https" or (
@@ -1226,7 +1251,9 @@ def create_user(body: CreateUserBody, request: Request) -> Dict[str, Any]:
         return _err("cannot create a user with the environment admin's name")
     try:
         u = UserStore().create(
-            username=body.username, password=body.password, role=body.role
+            username=body.username, password=body.password, role=body.role,
+            full_name=body.full_name.strip(), email=body.email.strip(),
+            note=body.note.strip(),
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1247,7 +1274,8 @@ def update_user(username: str, body: UpdateUserBody, request: Request) -> Dict[s
 
     try:
         u = UserStore().update(
-            username, role=body.role, password=body.password, disabled=body.disabled
+            username, role=body.role, password=body.password, disabled=body.disabled,
+            full_name=body.full_name, email=body.email, note=body.note,
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1272,6 +1300,97 @@ def delete_user(username: str, request: Request) -> Dict[str, Any]:
         return _err("User not found")
     _record_audit(request, action="user.delete", resource_type="user", resource_id=username)
     return _ok(deleted=True, username=username)
+
+
+# ── Signup (public request → admin approval) ─────────────────────────────
+@app.post("/api/signup", tags=["users"], summary="Request an account")
+def request_signup(body: SignupBody, request: Request) -> Any:
+    """Public: file an access request for an admin to approve."""
+    from .users import SignupStore
+
+    ip = client_ip_from_request(request) or "unknown"
+    if auth.signup_rate_limited(ip):
+        return JSONResponse(
+            status_code=429,
+            content=_err("Too many signup requests. Try again later."),
+        )
+    username = (body.username or "").strip().lower()
+    if not username or not (body.password or ""):
+        return _err("Username and password are required.")
+    if len(body.password) < 8:
+        return _err("Password must be at least 8 characters.")
+    try:
+        rec = SignupStore().request(
+            username=username, password=body.password,
+            full_name=body.full_name.strip(), email=body.email.strip(),
+            note=body.note.strip(),
+        )
+    except ValueError as exc:
+        auth.record_signup_attempt(ip)
+        return JSONResponse(status_code=409, content=_err(str(exc)))
+    auth.record_signup_attempt(ip)
+    _record_audit(
+        request,
+        action="signup.request",
+        resource_type="signup_request",
+        resource_id=rec.id,
+        details={"username": rec.username, "email": rec.email},
+    )
+    return _ok(
+        message="Request sent. An admin will review it — you can sign in once approved.",
+        request=rec.to_public_dict(),
+    )
+
+
+@app.get("/api/signup-requests", tags=["users"], summary="List pending signup requests")
+def list_signup_requests() -> Dict[str, Any]:
+    from .users import SignupStore
+
+    reqs = SignupStore().list_pending()
+    return _ok(requests=[r.to_public_dict() for r in reqs])
+
+
+@app.post(
+    "/api/signup-requests/{rid}/approve",
+    tags=["users"],
+    summary="Approve a signup request",
+)
+def approve_signup(rid: str, body: ApproveSignupBody, request: Request) -> Any:
+    from .users import SignupStore, UserStore
+
+    try:
+        user = SignupStore().approve(rid, body.role)
+    except ValueError as exc:
+        return _err(str(exc))
+    if not user:
+        return _err("Request not found (or already handled).")
+    _record_audit(
+        request,
+        action="signup.approve",
+        resource_type="user",
+        resource_id=user.username,
+        details={"request_id": rid, "role": user.role},
+    )
+    return _ok(user=user.to_public_dict())
+
+
+@app.post(
+    "/api/signup-requests/{rid}/deny",
+    tags=["users"],
+    summary="Deny a signup request",
+)
+def deny_signup(rid: str, request: Request) -> Any:
+    from .users import SignupStore
+
+    if not SignupStore().deny(rid):
+        return _err("Request not found (or already handled).")
+    _record_audit(
+        request,
+        action="signup.deny",
+        resource_type="signup_request",
+        resource_id=rid,
+    )
+    return _ok(denied=True, id=rid)
 
 
 # ── Audit log (admin cookie only) ─────────────────────────────────────────

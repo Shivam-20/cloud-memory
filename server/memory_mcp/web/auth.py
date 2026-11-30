@@ -23,7 +23,10 @@ LOGIN_MAX_FAILURES = 5
 # Mutating /api/memories* methods that are not in the write/delete map.
 UNKNOWN_ROUTE_SCOPE = "__unknown_route__"
 
-PUBLIC_API_PATHS = {"/api/health", "/api/ready", "/api/login", "/api/me", "/metrics"}
+PUBLIC_API_PATHS = {
+    "/api/health", "/api/ready", "/api/login", "/api/me", "/metrics",
+    "/api/signup",
+}
 OPTIONAL_PUBLIC_API_PATHS = {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"}
 ADMIN_COOKIE_ONLY_PREFIXES = (
     "/api/config", "/api/test", "/api/tokens", "/api/audit",
@@ -147,6 +150,38 @@ def clear_login_failures(ip: str) -> None:
 def reset_login_limiter_for_tests() -> None:
     with _login_lock:
         _login_fails.clear()
+
+
+_signup_lock = threading.Lock()
+_signup_fails: Dict[str, Tuple[int, float]] = {}
+SIGNUP_WINDOW_SEC = 15 * 60
+SIGNUP_MAX_PER_WINDOW = 5
+
+
+def signup_rate_limited(ip: str) -> bool:
+    key = ip or "unknown"
+    now = time.time()
+    with _signup_lock:
+        count, start = _signup_fails.get(key, (0, now))
+        if now - start > SIGNUP_WINDOW_SEC:
+            return False
+        return count >= SIGNUP_MAX_PER_WINDOW
+
+
+def record_signup_attempt(ip: str) -> None:
+    key = ip or "unknown"
+    now = time.time()
+    with _signup_lock:
+        count, start = _signup_fails.get(key, (0, now))
+        if now - start > SIGNUP_WINDOW_SEC:
+            _signup_fails[key] = (1, now)
+        else:
+            _signup_fails[key] = (count + 1, start)
+
+
+def reset_signup_limiter_for_tests() -> None:
+    with _signup_lock:
+        _signup_fails.clear()
 
 
 def _signing_key() -> bytes:
