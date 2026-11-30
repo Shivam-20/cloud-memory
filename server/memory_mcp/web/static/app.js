@@ -832,9 +832,8 @@ function activateTab(name) {
   if (name === "configure") loadConfigTab();
   if (name === "memories") loadMemories();
   if (name === "tokens") {
-    loadTokens();
+    loadRegister();
     loadWebhooks();
-    loadUsers();
   }
   if (name === "audit") loadAudit();
   if (name === "skill") loadSkillTab();
@@ -1061,7 +1060,6 @@ const TOK_PRESETS = [
   { id: "codex", name: "Codex", desc: "read + write", icon: "◆", scopes: ["memory:read", "memory:write"] },
 ];
 let tokSelectedPreset = "read_write";
-let tokFilter = "";
 let tokPage = 1;
 const TOK_PAGE_SIZE = 10;
 let tokCache = [];
@@ -1153,63 +1151,10 @@ function tokenActionButtons(t, container) {
   mk("Delete", "btn btn--danger btn--xs", () => onDeleteToken(t.id, t.name));
 }
 
-function tokenExpiryInfo(t) {
-  if (!t.expires_at) return { label: "never", cls: "" };
-  const days = Math.round((t.expires_at * 1000 - Date.now()) / 86400000);
-  if (days < 0) return { label: `expired ${Math.abs(days)}d ago`, cls: "tokv-expiry--past" };
-  if (days <= 7) return { label: `expires in ${days}d`, cls: "tokv-expiry--soon" };
-  return { label: `expires ${fmtTs(t.expires_at)}`, cls: "" };
-}
-
 function tokenLastUsed(t) {
   return t.last_used_at
     ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
     : "never";
-}
-
-function tokenRowEl(t) {
-  const info = tokenExpiryInfo(t);
-  const row = document.createElement("div");
-  row.className =
-    "tokv-row" +
-    (info.cls === "tokv-expiry--soon" ? " tokv-row--soon" : "") +
-    (t.status === "revoked" ? " tokv-row--paused" : "") +
-    (t.status === "expired" ? " tokv-row--expired" : "");
-  const scopes = (t.scopes || [])
-    .map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`)
-    .join(" ");
-  const accessLabel = t.memory_access === "own" ? "own memories" : "all memories";
-  const accessCls = t.memory_access === "own" ? "" : " tokv-access-badge--all";
-  const limitBits = [];
-  if ((t.allowed_projects || []).length) limitBits.push("projects: " + t.allowed_projects.join(", "));
-  if ((t.allowed_tags || []).length) limitBits.push("tags: " + t.allowed_tags.join(", "));
-  if ((t.allowed_memory_scopes || []).length) limitBits.push("scopes: " + t.allowed_memory_scopes.join(", "));
-  const limitLabel = limitBits.length
-    ? `<span title="Extra token limits">${escapeHtml(limitBits.join(" · "))}</span>`
-    : "";
-  const badge =
-    (t.status === "active"
-      ? `<span class="tokv-badge tokv-badge--ok">active</span>`
-      : `<span class="tokv-badge tokv-badge--idle">${escapeHtml(tokenStatusLabel(t.status))}</span>`) +
-    (t.scope_acl ? ` <span class="tokv-badge tokv-badge--acl">scope acl</span>` : "");
-  row.innerHTML = `
-    <div class="tokv-row-main">
-      <span class="tokv-row-name">${escapeHtml(t.name)} ${badge}</span>
-      <span class="tokv-row-prefix muted small"><code>${escapeHtml(t.token_prefix || "")}</code></span>
-    </div>
-    <div class="tokv-scopes">
-      ${scopes}
-      <span class="tokv-access-badge${accessCls}" title="Memory visibility">${escapeHtml(accessLabel)}</span>
-    </div>
-    <div class="tokv-row-meta muted small">
-      <span class="${info.cls}">${escapeHtml(info.label)}</span>
-      ${limitLabel}
-      <span>used ${escapeHtml(tokenLastUsed(t))}</span>
-      <span>${(tokUsage[t.id] || 0).toLocaleString()} req/30d</span>
-    </div>
-    <div class="tok-actions tokv-actions"></div>`;
-  tokenActionButtons(t, row.querySelector(".tokv-actions"));
-  return row;
 }
 
 function renderTokenStats(tokens) {
@@ -1237,43 +1182,188 @@ function renderTokenStats(tokens) {
   stat(expired, "expired", "tokv-stat--muted");
 }
 
-function renderTokenList() {
-  const list = $("#tok-list");
-  if (!list) return;
-  const q = tokFilter.toLowerCase();
-  const filtered = tokCache.filter(
-    (t) =>
-      !q ||
-      (t.name || "").toLowerCase().includes(q) ||
-      (t.token_prefix || "").toLowerCase().includes(q) ||
-      (t.scopes || []).join(" ").toLowerCase().includes(q)
-  );
-  const total = filtered.length;
-  const pages = Math.max(1, Math.ceil(total / TOK_PAGE_SIZE));
-  if (tokPage > pages) tokPage = pages;
-  const start = (tokPage - 1) * TOK_PAGE_SIZE;
-  const page = filtered.slice(start, start + TOK_PAGE_SIZE);
-  list.innerHTML = "";
-  if (!total) {
-    list.innerHTML = tokCache.length
-      ? `<div class="empty-state"><div class="empty-state-title">No matches</div>
-         <div class="empty-state-desc">No tokens match “${escapeHtml(tokFilter)}”.</div></div>`
-      : `<div class="empty-state"><div class="empty-state-title">No tokens yet</div>
-         <div class="empty-state-desc">Create one above for LLM / script access.</div></div>`;
-  } else {
-    page.forEach((t) => list.appendChild(tokenRowEl(t)));
+// ── Access register (people + keys + requests) ──────────────────────────
+const REG_PAGE_SIZE = TOK_PAGE_SIZE;
+const REG_STATUS_RANK = { active: 0, expiring: 1, disabled: 2, expired: 3, revoked: 4 };
+let regUsers = [];
+let regRequests = [];
+let regUsersOk = true;
+let regType = "all";
+let regStatus = "";
+let regSearch = "";
+let regPage = 1;
+
+function regDerivedStatus(e) {
+  if (e.kind === "user") return e.disabled ? "disabled" : "active";
+  if (e.status === "active" && e.expires_at) {
+    const days = Math.round((e.expires_at * 1000 - Date.now()) / 86400000);
+    if (days >= 0 && days <= 7) return "expiring";
   }
-  const count = $("#tok-list-count");
-  if (count) count.textContent = total ? `${start + 1}–${start + page.length} of ${total}` : "0 of 0";
+  return e.status || "active";
+}
+
+function regInitials(name) {
+  return (name || "?")
+    .split(/[-_ ]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join("");
+}
+
+function regFmtDate(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function regFmtLast(ts) {
+  if (!ts) return "never";
+  return fmtTs(ts);
+}
+
+function regRegisterRowHTML(e, no) {
+  const isUser = e.kind === "user";
+  const type = isUser
+    ? '<span class="arv-stamp arv-stamp--user">user</span>'
+    : '<span class="arv-stamp arv-stamp--key">key</span>';
+  const standing = regDerivedStatus(e);
+  const nameMain = isUser
+    ? `${type} ${escapeHtml(e.username)}`
+    : `${type} ${escapeHtml(e.name)} <code class="arv-prefix">${escapeHtml(e.token_prefix || "")}</code>`;
+  const sub = isUser
+    ? [e.full_name, e.email].filter(Boolean).map(escapeHtml).join(" · ")
+    : "";
+  const idCell = isUser
+    ? `<button type="button" class="arv-id arv-id--btn" data-reg="details" data-name="${escapeHtml(e.username)}" title="Open ${escapeHtml(e.username)}’s record">${escapeHtml(regInitials(e.username))}</button>`
+    : `<span class="arv-id" aria-hidden="true">${escapeHtml(regInitials(e.name))}</span>`;
+  const acl = !isUser && e.scope_acl
+    ? ' <span class="tokv-badge tokv-badge--acl">scope acl</span>'
+    : "";
+  const access = isUser
+    ? `<span class="arv-role arv-role--${escapeHtml(e.role)}">${escapeHtml(e.role)}</span><span class="arv-access-sub">${escapeHtml(emailOrRoleNote(e))}</span>`
+    : `<span class="arv-scope">${escapeHtml((e.scopes || []).map((s) => s.replace("memory:", "")).join(" · ") || "—")}</span><span class="arv-access-sub">${escapeHtml(e.memory_access === "own" ? "own memories" : "all memories")}${acl ? " · acl" : ""}</span>`;
+  const standingHTML = `<span class="arv-status arv-status--${standing}${standing === "disabled" ? " arv-status--strike" : ""}">${standing}</span>`;
+  const record = isUser
+    ? `created ${regFmtDate(e.created_at)}<span class="arv-access-sub">sign-in ${escapeHtml(regFmtLast(e.last_login_at))}</span>`
+    : `created ${regFmtDate(e.created_at)}<span class="arv-access-sub">used ${escapeHtml(tokenLastUsed(e))}</span>`;
+  const actions = isUser
+    ? `<select class="arv-select arv-select--xs" data-reg="role" data-name="${escapeHtml(e.username)}" aria-label="Role for ${escapeHtml(e.username)}">
+        ${["viewer", "editor", "admin"].map((r) => `<option value="${r}"${r === e.role ? " selected" : ""}>${r}</option>`).join("")}
+      </select>
+      <button type="button" class="btn btn--ghost btn--xs" data-reg="details" data-name="${escapeHtml(e.username)}">Details</button>
+      <button type="button" class="btn btn--ghost btn--xs" data-reg="toggle" data-name="${escapeHtml(e.username)}">${e.disabled ? "Enable" : "Disable"}</button>
+      <button type="button" class="btn btn--danger btn--xs" data-reg="delete" data-name="${escapeHtml(e.username)}">Delete</button>`
+    : `<span class="arv-actions-inline" data-reg="token-actions" data-id="${escapeHtml(e.id)}"></span>`;
+  return `<tr class="arv-row${standing !== "active" && standing !== "expiring" ? " arv-row--quiet" : ""}" data-reg-kind="${isUser ? "user" : "key"}" data-reg-name="${escapeHtml(isUser ? e.username : e.name)}" data-reg-id="${escapeHtml(e.id || e.username)}">
+    <td class="arv-td arv-td--no">${String(no).padStart(2, "0")}</td>
+    <td class="arv-td"><div class="arv-entry">${idCell}<span class="arv-name-wrap"><span class="arv-name">${nameMain}${isUser ? "" : acl}</span>${sub ? `<span class="arv-access-sub">${sub}</span>` : ""}</span></div></td>
+    <td class="arv-td">${access}</td>
+    <td class="arv-td">${standingHTML}</td>
+    <td class="arv-td arv-td--record">${record}</td>
+    <td class="arv-td arv-td--actions"><div class="arv-actions">${actions}</div></td>
+  </tr>`;
+}
+
+function emailOrRoleNote(e) {
+  if (e.email) return e.email;
+  return e.full_name || "web sign-in";
+}
+
+function renderRegister() {
+  const tbody = $("#arv-body");
+  if (!tbody) return;
+  const q = regSearch.trim().toLowerCase();
+  const entries = [
+    ...tokCache.map((t) => ({ ...t, kind: "key" })),
+    ...(regUsersOk ? regUsers.map((u) => ({ ...u, kind: "user" })) : []),
+  ];
+  const filtered = entries
+    .filter((e) => regType === "all" || e.kind === regType)
+    .filter((e) => !regStatus || regDerivedStatus(e) === regStatus)
+    .filter((e) => {
+      if (!q) return true;
+      const hay = `${e.username || e.name || ""} ${(e.email || "").toLowerCase()} ${(e.token_prefix || "").toLowerCase()} ${(e.scopes || []).join(" ").toLowerCase()}`;
+      return hay.includes(q);
+    })
+    .sort((a, b) => (REG_STATUS_RANK[regDerivedStatus(a)] ?? 9) - (REG_STATUS_RANK[regDerivedStatus(b)] ?? 9));
+  const pages = Math.max(1, Math.ceil(filtered.length / REG_PAGE_SIZE));
+  if (regPage > pages) regPage = pages;
+  const page = filtered.slice((regPage - 1) * REG_PAGE_SIZE, regPage * REG_PAGE_SIZE);
+  tbody.innerHTML = page
+    .map((e, i) => regRegisterRowHTML(e, (regPage - 1) * REG_PAGE_SIZE + i + 1))
+    .join("");
+  // Wire real token actions into each key row (reuse the existing helpers).
+  tbody.querySelectorAll("[data-reg='token-actions']").forEach((host) => {
+    const t = tokCache.find((tk) => tk.id === host.dataset.id);
+    if (t) tokenActionButtons(t, host);
+  });
+  const count = $("#arv-count");
+  if (count) count.textContent = filtered.length;
+  const listCount = $("#tok-list-count");
+  if (listCount) {
+    const start = filtered.length ? (regPage - 1) * REG_PAGE_SIZE + 1 : 0;
+    listCount.textContent = filtered.length
+      ? `${start}–${start + page.length - 1} of ${filtered.length}`
+      : "0 of 0";
+  }
   const prev = $("#tok-page-prev");
   const next = $("#tok-page-next");
-  if (prev) prev.disabled = tokPage <= 1;
-  if (next) next.disabled = tokPage >= pages;
+  if (prev) prev.disabled = regPage <= 1;
+  if (next) next.disabled = regPage >= pages;
+  const empty = $("#arv-empty");
+  if (empty) empty.classList.toggle("hidden", filtered.length > 0);
+  // People controls only make sense when the users API is reachable.
+  const userChip = document.querySelector(".arv-chip[data-type='user']");
+  if (userChip) userChip.classList.toggle("hidden", !regUsersOk);
+  const addHead = $("#add-person-head");
+  if (addHead) addHead.classList.toggle("hidden", !regUsersOk);
+  const addForm = $("#arv-add-form");
+  if (addForm) addForm.classList.toggle("hidden", !regUsersOk);
+}
+
+function renderRequests() {
+  const tbody = $("#arv-req-body");
+  if (!tbody) return;
+  const card = $("#requests-panel");
+  if (card) card.classList.toggle("hidden", !regUsersOk);
+  tbody.innerHTML = regRequests
+    .map((r) => {
+      return `<tr class="arv-row arv-row--request" data-req="${escapeHtml(r.id)}">
+        <td class="arv-td"><div class="arv-entry">
+          <span class="arv-id" aria-hidden="true">${escapeHtml(regInitials(r.username))}</span>
+          <span class="arv-name-wrap">
+            <span class="arv-name"><span class="arv-stamp arv-stamp--pending">requested</span> ${escapeHtml(r.username)}</span>
+            <span class="arv-access-sub">${escapeHtml([r.full_name, r.email].filter(Boolean).join(" · "))}</span>
+          </span>
+        </div></td>
+        <td class="arv-td arv-td--why">“${escapeHtml(r.note || "—")}”<span class="arv-access-sub">asked ${escapeHtml(regFmtDate(r.requested_at))}</span></td>
+        <td class="arv-td arv-td--actions"><div class="arv-actions">
+          <select class="arv-select arv-select--xs" data-req-role="${escapeHtml(r.id)}" aria-label="Grant role for ${escapeHtml(r.username)}">
+            <option value="viewer" selected>as viewer</option>
+            <option value="editor">as editor</option>
+            <option value="admin">as admin</option>
+          </select>
+          <button type="button" class="btn btn--accent btn--xs" data-req-approve="${escapeHtml(r.id)}">Approve</button>
+          <button type="button" class="btn btn--danger btn--xs" data-req-deny="${escapeHtml(r.id)}">Deny</button>
+        </div></td>
+      </tr>`;
+    })
+    .join("");
+  const empty = $("#arv-req-empty");
+  if (empty) empty.classList.toggle("hidden", regRequests.length > 0);
+  const count = $("#arv-req-count");
+  if (count) count.textContent = regRequests.length;
+}
+
+async function loadRequests() {
+  const { ok, data } = await api("/api/signup-requests");
+  regRequests = ok ? data.requests || [] : [];
+  renderRequests();
 }
 
 async function loadTokens() {
-  const list = $("#tok-list");
-  if (list) list.innerHTML = `<p class="muted small empty-inline">Loading…</p>`;
   const host = window.location.host || "HOST:8080";
   const example = $("#tok-usage-example");
   if (example) {
@@ -1282,13 +1372,14 @@ async function loadTokens() {
   }
   const { ok, data, error } = await api("/api/tokens");
   if (!ok) {
-    if (list) list.innerHTML = `<p class="status-err empty-inline">✗ ${escapeHtml(error || "Failed to load")}</p>`;
+    const body = $("#arv-body");
+    if (body) body.innerHTML = `<tr><td class="arv-td"><p class="status-err small">✗ ${escapeHtml(error || "Failed to load")}</p></td></tr>`;
     return;
   }
   tokCache = data.tokens || [];
   tokUsage = data.usage || {};
   renderTokenStats(tokCache);
-  renderTokenList();
+  renderRegister();
 }
 
 // ── Webhooks ─────────────────────────────────────────────────────────────
@@ -1429,7 +1520,7 @@ async function onTestWebhook() {
   loadWebhooks();
 }
 
-// ── Users ────────────────────────────────────────────────────────────────
+// ── Users (access register) ──────────────────────────────────────────────
 function setUsersStatus(text, kind = "muted") {
   const el = $("#users-status");
   if (el) {
@@ -1438,74 +1529,135 @@ function setUsersStatus(text, kind = "muted") {
   }
 }
 
-async function loadUsers() {
-  const host = $("#users-list");
-  if (!host) return;
-  host.innerHTML = `<p class="muted small">Loading…</p>`;
-  const { ok, data, error } = await api("/api/users");
-  if (!ok) {
-    host.innerHTML = `<p class="status-err small">✗ ${escapeHtml(error || "Failed")}</p>`;
-    return;
-  }
-  const users = data.users || [];
-  if (!users.length) {
-    host.innerHTML = `<p class="muted small">No extra users yet — only the environment admin can sign in.</p>`;
-    return;
-  }
-  host.innerHTML = "";
-  users.forEach((u) => {
-    const row = document.createElement("div");
-    row.className = "tags-manage-row";
-    row.innerHTML = `<span><strong>${escapeHtml(u.username)}</strong> <span class="muted small">${u.disabled ? "disabled" : ""}</span></span><span class="tags-manage-actions"></span>`;
-    const actions = row.querySelector(".tags-manage-actions");
-    const sel = document.createElement("select");
-    sel.className = "select select--sm";
-    ["viewer", "editor", "admin"].forEach((r) => {
-      const o = document.createElement("option");
-      o.value = r;
-      o.textContent = r;
-      if (r === u.role) o.selected = true;
-      sel.appendChild(o);
-    });
-    sel.addEventListener("change", () => onUpdateUserRole(u.username, sel.value));
-    const dis = document.createElement("button");
-    dis.type = "button";
-    dis.className = "btn btn--ghost btn--xs";
-    dis.textContent = u.disabled ? "Enable" : "Disable";
-    dis.addEventListener("click", () => onSetUserDisabled(u.username, !u.disabled));
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "btn btn--danger btn--xs";
-    del.textContent = "Delete";
-    del.addEventListener("click", () => onDeleteUser(u.username));
-    actions.appendChild(sel);
-    actions.appendChild(dis);
-    actions.appendChild(del);
-    host.appendChild(row);
-  });
+// ── arv modals (confirm / person / reset / credentials / signup) ─────────
+function arvOpenModal(id) {
+  const m = $(id);
+  if (!m) return;
+  m.classList.remove("hidden");
+  const f = m.querySelector("input, select, button");
+  if (f) f.focus({ preventScroll: true });
 }
 
-async function onAddUser() {
-  const name = ($("#user-new-name") ? $("#user-new-name").value : "").trim();
-  const pw = $("#user-new-pw") ? $("#user-new-pw").value : "";
-  const role = ($("#user-new-role") || {}).value || "viewer";
+function arvCloseModals() {
+  $$(".arv-scrim").forEach((s) => s.classList.add("hidden"));
+}
+
+function openConfirmModal({ kind = "confirm", title = "", body = "", goLabel = "Confirm", onGo }) {
+  const kindEl = $("#arv-confirm-kind");
+  const titleEl = $("#arv-confirm-title");
+  const bodyEl = $("#arv-confirm-body");
+  const goEl = $("#arv-confirm-go");
+  if (!goEl) return;
+  if (kindEl) kindEl.textContent = kind;
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.textContent = body;
+  goEl.textContent = goLabel;
+  goEl.onclick = () => {
+    arvCloseModals();
+    if (onGo) onGo();
+  };
+  arvOpenModal("arv-confirm");
+}
+
+let regPerson = null;
+function openPersonModal(username) {
+  const u = regUsers.find((x) => x.username === username);
+  if (!u) return;
+  regPerson = u;
+  const set = (id, v) => {
+    const el = $(id);
+    if (el) el.textContent = v || "—";
+  };
+  const title = $("#arv-person-title");
+  if (title) title.textContent = u.username;
+  set("arv-person-name", u.full_name);
+  set("arv-person-email", u.email);
+  set("arv-person-note", u.note);
+  set("arv-person-role", u.role);
+  set("arv-person-last", u.last_login_at ? fmtTs(u.last_login_at) : "never");
+  set("arv-person-created", regFmtDate(u.created_at));
+  const noteInput = $("#arv-person-note-input");
+  if (noteInput) noteInput.value = u.note || "";
+  arvOpenModal("arv-person");
+}
+
+async function onSaveUserNote() {
+  if (!regPerson) return;
+  const note = (($("#arv-person-note-input") || {}).value || "").trim();
+  const { ok, error } = await api(
+    `/api/users/${encodeURIComponent(regPerson.username)}`,
+    { method: "PATCH", body: { note } }
+  );
+  if (!ok) {
+    showToast(error || "Could not save note", "err");
+    return;
+  }
+  regPerson.note = note;
+  arvCloseModals();
+  showToast("Note saved", "ok");
+  renderRegister();
+}
+
+async function onResetUserPassword(username, password) {
+  const { ok, error } = await api(
+    `/api/users/${encodeURIComponent(username)}`,
+    { method: "PATCH", body: { password } }
+  );
+  if (!ok) {
+    setUsersStatus(`✗ ${error}`, "status-err");
+    showToast(error || "Reset failed", "err");
+    return;
+  }
+  arvCloseModals();
+  setUsersStatus(`✓ Password set for ${username}.`, "status-ok");
+  showToast(`Password set for ${username}`, "ok");
+}
+
+async function loadUsers() {
+  const { ok, data } = await api("/api/users");
+  regUsersOk = ok;
+  regUsers = ok ? data.users || [] : [];
+  renderRegister();
+  renderRequests();
+}
+
+async function loadRegister() {
+  await Promise.all([loadTokens(), loadUsers(), loadRequests()]);
+}
+
+async function onAddUser(e) {
+  if (e) e.preventDefault();
+  const name = (($("#user-new-name") || {}).value || "").trim();
+  const email = (($("#user-new-email") || {}).value || "").trim();
+  const pw = ($("#user-new-pw") || {}).value || "";
+  const role = (($("#user-new-role") || {}).value || "").trim() || "viewer";
   if (!name || !pw) {
     setUsersStatus("Username and password are required.", "status-err");
     return;
   }
   setUsersStatus("Creating…", "muted");
-  const { ok, error } = await api("/api/users", {
+  const { ok, data, error } = await api("/api/users", {
     method: "POST",
-    body: { username: name, password: pw, role },
+    body: { username: name, password: pw, role, email },
   });
   if (!ok) {
     setUsersStatus(`✗ ${error}`, "status-err");
     return;
   }
   setUsersStatus(`✓ Created ${name}.`, "status-ok");
+  const set = (id, v) => {
+    const el = $(id);
+    if (el) el.textContent = v || "—";
+  };
+  set("arv-cred-user", name);
+  set("arv-cred-email", email);
+  const pwEl = $("#arv-cred-pw");
+  if (pwEl) pwEl.textContent = pw;
   if ($("#user-new-name")) $("#user-new-name").value = "";
+  if ($("#user-new-email")) $("#user-new-email").value = "";
   if ($("#user-new-pw")) $("#user-new-pw").value = "";
-  loadUsers();
+  await loadUsers();
+  arvOpenModal("arv-cred");
 }
 
 async function onUpdateUserRole(username, role) {
@@ -1515,35 +1667,165 @@ async function onUpdateUserRole(username, role) {
   });
   if (!ok) {
     setUsersStatus(`✗ ${error}`, "status-err");
+    showToast(error || "Role update failed", "err");
     return;
   }
   setUsersStatus(`✓ ${username} → ${role}.`, "status-ok");
+  showToast(`${username} → ${role}`, "ok");
+  loadUsers();
 }
 
 async function onSetUserDisabled(username, disabled) {
-  const { ok, error } = await api(`/api/users/${encodeURIComponent(username)}`, {
-    method: "PATCH",
-    body: { disabled },
+  openConfirmModal({
+    kind: disabled ? "disable" : "enable",
+    title: `${disabled ? "Disable" : "Enable"} ${username}?`,
+    body: disabled
+      ? "Their sign-in stops working at once. The entry stays in the register and can be re-enabled."
+      : "They can sign in again with their existing password.",
+    goLabel: disabled ? "Disable" : "Enable",
+    onGo: async () => {
+      const { ok, error } = await api(
+        `/api/users/${encodeURIComponent(username)}`,
+        { method: "PATCH", body: { disabled } }
+      );
+      if (!ok) {
+        setUsersStatus(`✗ ${error}`, "status-err");
+        return;
+      }
+      setUsersStatus(`✓ Updated ${username}.`, "status-ok");
+      showToast(`${username} ${disabled ? "disabled" : "enabled"}`, "ok");
+      loadUsers();
+    },
   });
-  if (!ok) {
-    setUsersStatus(`✗ ${error}`, "status-err");
-    return;
-  }
-  setUsersStatus(`✓ Updated ${username}.`, "status-ok");
-  loadUsers();
 }
 
 async function onDeleteUser(username) {
-  if (!confirm(`Delete user “${username}”?`)) return;
-  const { ok, error } = await api(`/api/users/${encodeURIComponent(username)}`, {
-    method: "DELETE",
+  openConfirmModal({
+    kind: "delete",
+    title: `Delete ${username}?`,
+    body: "The entry leaves the register for good. Anything they signed is unaffected.",
+    goLabel: "Delete",
+    onGo: async () => {
+      const { ok, error } = await api(
+        `/api/users/${encodeURIComponent(username)}`,
+        { method: "DELETE" }
+      );
+      if (!ok) {
+        setUsersStatus(`✗ ${error}`, "status-err");
+        return;
+      }
+      setUsersStatus(`✓ Deleted ${username}.`, "status-ok");
+      showToast(`Deleted ${username}`, "ok");
+      loadUsers();
+    },
   });
+}
+
+function onRegisterPanelClick(ev) {
+  const btn = ev.target.closest("[data-reg]");
+  if (!btn) return;
+  const kind = btn.dataset.reg;
+  if (kind === "token-actions") return; // token buttons stop their own events
+  const row = btn.closest("[data-reg-name]");
+  const name = btn.dataset.name || (row ? row.dataset.regName : "");
+  if (kind === "details") {
+    openPersonModal(name);
+  } else if (kind === "toggle") {
+    const u = regUsers.find((x) => x.username === name);
+    if (u) onSetUserDisabled(name, !u.disabled);
+  } else if (kind === "delete") {
+    onDeleteUser(name);
+  }
+}
+
+function onRegisterRoleChange(ev) {
+  const sel = ev.target.closest("[data-reg='role']");
+  if (!sel) return;
+  onUpdateUserRole(sel.dataset.name, sel.value);
+}
+
+async function onRequestsPanelClick(ev) {
+  const approveId = ev.target.closest("[data-req-approve]");
+  const denyId = ev.target.closest("[data-req-deny]");
+  if (approveId) {
+    const rid = approveId.dataset.reqApprove;
+    const sel = $(`[data-req-role="${rid}"]`);
+    const role = sel ? sel.value : "viewer";
+    const { ok, error } = await api(
+      `/api/signup-requests/${encodeURIComponent(rid)}/approve`,
+      { method: "POST", body: { role } }
+    );
+    if (!ok) {
+      showToast(error || "Approve failed", "err");
+      return;
+    }
+    showToast(`Approved — entry added to the register as ${role}`, "ok");
+    loadRegister();
+  } else if (denyId) {
+    const rid = denyId.dataset.reqDeny;
+    openConfirmModal({
+      kind: "deny",
+      title: "Deny this request?",
+      body: "The request leaves the queue and they cannot sign in.",
+      goLabel: "Deny",
+      onGo: async () => {
+        const { ok, error } = await api(
+          `/api/signup-requests/${encodeURIComponent(rid)}/deny`,
+          { method: "POST" }
+        );
+        if (!ok) {
+          showToast(error || "Deny failed", "err");
+          return;
+        }
+        showToast("Request denied", "ok");
+        loadRegister();
+      },
+    });
+  }
+}
+
+// ── Public signup (landing) ──────────────────────────────────────────────
+function openSignupModal() {
+  const form = $("#arv-signup-form");
+  const done = $("#arv-signup-done");
+  const actions = $("#arv-signup-actions");
+  if (form) {
+    form.reset();
+    form.classList.remove("hidden");
+  }
+  if (done) done.classList.add("hidden");
+  if (actions) actions.classList.add("hidden");
+  arvOpenModal("arv-signup");
+}
+
+async function onSignupSubmit(e) {
+  e.preventDefault();
+  const val = (id) => (($(id) || {}).value || "").trim();
+  const body = {
+    username: val("arv-su-user"),
+    password: ($("#arv-su-pw") || {}).value || "",
+    full_name: val("arv-su-name"),
+    email: val("arv-su-email"),
+    note: val("arv-su-note"),
+  };
+  const { ok, error } = await api("/api/signup", { method: "POST", body });
+  const form = $("#arv-signup-form");
   if (!ok) {
-    setUsersStatus(`✗ ${error}`, "status-err");
+    const errEl = $("#arv-signup-done");
+    if (errEl) {
+      errEl.textContent = `✗ ${error || "Request failed"}`;
+      errEl.classList.remove("hidden");
+    }
     return;
   }
-  setUsersStatus(`✓ Deleted ${username}.`, "status-ok");
-  loadUsers();
+  if (form) form.classList.add("hidden");
+  const done = $("#arv-signup-done");
+  if (done) {
+    done.textContent = "✓ Request sent. An admin will approve it from the access register — you can sign in once approved.";
+    done.classList.remove("hidden");
+  }
+  const actions = $("#arv-signup-actions");
+  if (actions) actions.classList.remove("hidden");
 }
 
 async function onCreateToken(e) {
@@ -1814,18 +2096,25 @@ async function onResumeToken(id, name) {
 }
 
 async function onDeleteToken(id, name) {
-  if (!confirm(`Permanently delete token “${name}”?`)) return;
-  const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}`, {
-    method: "DELETE",
+  openConfirmModal({
+    kind: "delete",
+    title: `Permanently delete token “${name}”?`,
+    body: "Bearer strings stop working at once. The entry leaves the register for good.",
+    goLabel: "Delete",
+    onGo: async () => {
+      const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const status = $("#tok-form-status");
+      if (status) {
+        status.textContent = ok ? `✓ Deleted ${name}` : `✗ ${error}`;
+        status.className = ok ? "mem-status status-ok" : "mem-status status-err";
+      }
+      if (ok) removeCachedTokenSecret(id);
+      showToast(ok ? `Deleted ${name}` : error || "Delete failed", ok ? "ok" : "err");
+      loadTokens();
+    },
   });
-  const status = $("#tok-form-status");
-  if (status) {
-    status.textContent = ok ? `✓ Deleted ${name}` : `✗ ${error}`;
-    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
-  }
-  if (ok) removeCachedTokenSecret(id);
-  showToast(ok ? `Deleted ${name}` : error || "Delete failed", ok ? "ok" : "err");
-  loadTokens();
 }
 
 // ── Audit log tab ────────────────────────────────────────────────────────
@@ -4357,29 +4646,99 @@ async function boot() {
     $("#wh-managed").addEventListener("click", onWebhooksPanelClick);
     $("#wh-managed").addEventListener("change", onWebhookToggle);
   }
-  if ($("#user-add")) $("#user-add").addEventListener("click", onAddUser);
-  if ($("#tok-filter")) {
-    $("#tok-filter").addEventListener(
+  if ($("#arv-add-form")) $("#arv-add-form").addEventListener("submit", onAddUser);
+  if ($("#arv-search")) {
+    $("#arv-search").addEventListener(
       "input",
       debounce((e) => {
-        tokFilter = e.target.value || "";
-        tokPage = 1;
-        renderTokenList();
+        regSearch = e.target.value || "";
+        regPage = 1;
+        renderRegister();
       }, 120)
     );
   }
+  $$(".arv-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      $$(".arv-chip").forEach((c) => c.classList.remove("is-active"));
+      chip.classList.add("is-active");
+      regType = chip.dataset.type || "all";
+      regPage = 1;
+      renderRegister();
+    });
+  });
+  if ($("#arv-status")) {
+    $("#arv-status").addEventListener("change", (e) => {
+      regStatus = e.target.value || "";
+      regPage = 1;
+      renderRegister();
+    });
+  }
+  if ($("#arv-body")) {
+    $("#arv-body").addEventListener("click", onRegisterPanelClick);
+    $("#arv-body").addEventListener("change", onRegisterRoleChange);
+  }
+  if ($("#arv-req-body")) $("#arv-req-body").addEventListener("click", onRequestsPanelClick);
   if ($("#tok-page-prev")) {
     $("#tok-page-prev").addEventListener("click", () => {
-      tokPage = Math.max(1, tokPage - 1);
-      renderTokenList();
+      regPage = Math.max(1, regPage - 1);
+      renderRegister();
     });
   }
   if ($("#tok-page-next")) {
     $("#tok-page-next").addEventListener("click", () => {
-      tokPage += 1;
-      renderTokenList();
+      regPage += 1;
+      renderRegister();
     });
   }
+  // arv modal wiring
+  $$(".arv-scrim").forEach((scrim) => {
+    scrim.addEventListener("click", (ev) => {
+      if (ev.target === scrim) arvCloseModals();
+    });
+  });
+  $$(".arv-close").forEach((b) => b.addEventListener("click", arvCloseModals));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") arvCloseModals();
+  });
+  if ($("#arv-person-note-save")) $("#arv-person-note-save").addEventListener("click", onSaveUserNote);
+  if ($("#arv-person-reset")) {
+    $("#arv-person-reset").addEventListener("click", () => {
+      const u = regPerson;
+      if (!u) return;
+      arvCloseModals();
+      const title = $("#arv-reset-title");
+      if (title) title.textContent = `New password for ${u.username}`;
+      const pw = $("#arv-reset-pw");
+      if (pw) pw.value = "";
+      const save = $("#arv-reset-save");
+      if (save) save.onclick = () => onResetUserPassword(u.username, (pw || {}).value || "");
+      arvOpenModal("arv-reset");
+    });
+  }
+  if ($("#arv-reset-gen")) {
+    $("#arv-reset-gen").addEventListener("click", () => {
+      const words = ["tense", "vqlk", "4mu7", "rd", "92fw", "kilo", "meant", "plank"];
+      const pick = () => words[Math.floor(Math.random() * words.length)];
+      const el = $("#arv-reset-pw");
+      if (el) el.value = `${pick()}-${pick()}-${pick()}-${pick()}`;
+    });
+  }
+  if ($("#arv-cred-copy")) {
+    $("#arv-cred-copy").addEventListener("click", async () => {
+      const text = ["user", "email", "password"]
+        .map((k) => {
+          const el = $(`#arv-cred-${k}`);
+          return el ? `${k}: ${el.textContent}` : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+      const ok = await copyText(text);
+      showToast(ok ? "Credentials copied" : "Copy failed", ok ? "ok" : "err");
+    });
+  }
+  // Public signup (landing CTA)
+  if ($("#landing-signup")) $("#landing-signup").addEventListener("click", openSignupModal);
+  if ($("#arv-signup-form")) $("#arv-signup-form").addEventListener("submit", onSignupSubmit);
   if ($("#tok-copy-curl")) {
     $("#tok-copy-curl").addEventListener("click", async () => {
       const pre = $("#tok-usage-example");

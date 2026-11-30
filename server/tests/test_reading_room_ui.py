@@ -194,3 +194,49 @@ def test_landing_anchor_hashes_pruned_on_login() -> None:
     start = js.index("function hideLanding")
     block = js[start:js.index("}", start) + 1]
     assert "/^#lp-/" in block and "history.replaceState" in block
+
+
+# ── Access register (people + keys + requests) ───────────────────────────
+def test_access_register_section_replaces_users_panel() -> None:
+    html = _index()
+    assert 'id="access-register"' in html
+    assert 'id="requests-panel"' in html
+    assert 'id="arv-body"' in html and 'id="arv-req-body"' in html
+    assert 'id="users-panel"' not in html
+    assert 'id="tok-list"' not in html
+    assert 'id="landing-signup"' in html
+
+
+def test_access_register_css_section_exists() -> None:
+    css = _css()
+    assert "ACCESS REGISTER — people + keys + requests" in css
+    assert ".arv-card" in css and ".arv-scrim" in css
+    assert ".tokv-grid--solo" in css
+
+
+def test_access_register_js_contracts() -> None:
+    js = _app_js()
+    assert "function renderRegister()" in js
+    assert "function loadRegister()" in js
+    assert "function openConfirmModal(" in js
+    assert "function openPersonModal(" in js
+    assert "function onResetUserPassword(" in js
+    assert "function onSignupSubmit(" in js
+    # Full treatment: the register + token-delete flows use the in-app confirm
+    # modal, never browser confirm() (legacy panels outside this scope excepted).
+    del_user = js[js.index("async function onDeleteUser("):js.index("function onRegisterPanelClick")]
+    disable_user = js[
+        js.index("async function onSetUserDisabled("):js.index("async function onDeleteUser(")
+    ]
+    del_token = js[js.index("async function onDeleteToken("):js.index("// ── Audit log tab")]
+    for block in (del_user, disable_user, del_token):
+        assert "confirm(" not in block
+        assert "openConfirmModal(" in block
+    # The scope-ACL marker survives in register key rows.
+    assert "tokv-badge--acl" in js
+
+
+def test_register_modals_exist() -> None:
+    html = _index()
+    for mid in ("arv-confirm", "arv-person", "arv-reset", "arv-cred", "arv-signup"):
+        assert f'id="{mid}"' in html

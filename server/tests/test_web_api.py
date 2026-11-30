@@ -959,10 +959,11 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="tok-edit-projects"' in html
     assert 'id="tok-presets"' in html
     assert 'id="tok-edit-modal"' in html
-    assert 'id="tok-filter"' in html
+    assert 'id="access-register"' in html
+    assert 'id="arv-chips"' in html
     assert 'id="webhooks-panel"' in html
-    assert 'id="users-panel"' in html
     assert 'id="login-use-token"' in html
+    assert 'id="users-panel"' not in html
 
     js = client.get("/static/app.js").text
     assert '"archive"' in js and '"unarchive"' in js
@@ -974,6 +975,10 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert "loadTagsList" in js and "onApplyBulkEdit" in js
     assert "loadWebhooks" in js
     assert "loadUsers" in js and "onAddUser" in js
+    assert "renderRegister" in js and "loadRegister" in js
+    assert "onResetUserPassword" in js
+    assert "openConfirmModal" in js
+    assert "onSignupSubmit" in js
     assert "memory_access" in js
     assert "allowed_projects" in js
     assert "parseNameList" in js

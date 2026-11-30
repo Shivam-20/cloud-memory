@@ -84,6 +84,7 @@
         <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
         <div class="lp-cta-row">
           <button type="button" class="btn btn--accent lp-cta" id="landing-signin">Sign in</button>
+          <button type="button" class="btn btn--ghost lp-cta" id="landing-signup">Request access</button>
           <span class="lp-cta-note muted small">Admin password or API token</span>
         </div>
       </section>
@@ -490,7 +491,7 @@
         </div>
       </header>
 
-      <div class="tokv-grid">
+      <div class="tokv-grid tokv-grid--solo">
         <section class="tokv-card tokv-card--create" aria-labelledby="tokv-create-title">
           <h3 class="tokv-card-title" id="tokv-create-title">Create token</h3>
           <form class="tokv-form" id="tok-form">
@@ -582,25 +583,96 @@
           </form>
         </section>
 
-        <section class="tokv-card tokv-card--list" aria-labelledby="tokv-list-title">
-          <div class="tokv-list-head">
-            <h3 class="tokv-card-title" id="tokv-list-title">Issued tokens</h3>
-            <input type="search" class="tokv-input input tokv-search" id="tok-filter" placeholder="Filter…" aria-label="Filter tokens" />
-          </div>
-          <div class="tokv-list-scroll">
-            <div id="tok-list" class="tokv-list">
-              <p class="muted small empty-inline">Loading…</p>
+      </div>
+
+      <!-- Access register: people + keys + requests in one ledger -->
+      <section class="arv-card" id="access-register" aria-label="Access register">
+        <section class="arv-card arv-card--requests" id="requests-panel">
+          <div class="arv-head arv-head--tight">
+            <div>
+              <p class="arv-eyebrow">requests · awaiting approval</p>
+              <h3 class="arv-title arv-title--sm">Who is asking to come in</h3>
             </div>
+            <p class="arv-count"><span id="arv-req-count">0</span> pending</p>
           </div>
-          <div class="tokv-list-foot muted small">
-            <span id="tok-list-count">—</span>
-            <div class="tokv-pager">
-              <button type="button" class="btn btn--ghost btn--xs" id="tok-page-prev" disabled>‹ Prev</button>
-              <button type="button" class="btn btn--ghost btn--xs" id="tok-page-next" disabled>Next ›</button>
-            </div>
+          <div class="arv-table-wrap">
+            <table class="arv-table arv-table--requests">
+              <tbody id="arv-req-body"></tbody>
+            </table>
+            <p class="arv-empty hidden" id="arv-req-empty">No pending requests — the door is quiet.</p>
           </div>
         </section>
-      </div>
+
+        <div class="arv-head">
+          <div>
+            <p class="arv-eyebrow">access register</p>
+            <h3 class="arv-title">Who may read, who may write</h3>
+          </div>
+          <p class="arv-count"><span id="arv-count">0</span> entries</p>
+        </div>
+        <div class="arv-filters">
+          <div class="arv-chips" id="arv-chips" role="group" aria-label="Type filter">
+            <button type="button" class="arv-chip is-active" data-type="all">All</button>
+            <button type="button" class="arv-chip" data-type="user">People</button>
+            <button type="button" class="arv-chip" data-type="key">Keys</button>
+          </div>
+          <label class="arv-filter">
+            <span class="arv-label">Status</span>
+            <select class="arv-select" id="arv-status">
+              <option value="">any</option>
+              <option value="active">active</option>
+              <option value="disabled">disabled</option>
+              <option value="expiring">expiring soon</option>
+              <option value="expired">expired</option>
+              <option value="revoked">revoked</option>
+            </select>
+          </label>
+          <label class="arv-filter arv-filter--search">
+            <span class="arv-label">Search</span>
+            <input class="arv-input" id="arv-search" type="search" placeholder="name, email or prefix…" />
+          </label>
+        </div>
+        <div class="arv-table-wrap">
+          <table class="arv-table">
+            <thead>
+              <tr>
+                <th class="arv-th arv-th--no">no.</th>
+                <th class="arv-th">entry</th>
+                <th class="arv-th">access</th>
+                <th class="arv-th">standing</th>
+                <th class="arv-th">record</th>
+                <th class="arv-th arv-th--actions">actions</th>
+              </tr>
+            </thead>
+            <tbody id="arv-body"></tbody>
+          </table>
+          <p class="arv-empty hidden" id="arv-empty">No entries match this filter — clear the status or search to widen the register.</p>
+        </div>
+        <div class="arv-foot">
+          <p class="arv-foot-note">Keys are issued from the form above · people are added below or self-request via signup</p>
+          <div class="arv-pager">
+            <span id="tok-list-count" class="arv-count">—</span>
+            <button type="button" class="btn btn--ghost btn--xs" id="tok-page-prev" disabled>‹ Prev</button>
+            <button type="button" class="btn btn--ghost btn--xs" id="tok-page-next" disabled>Next ›</button>
+          </div>
+        </div>
+
+        <div class="arv-add-head" id="add-person-head">
+          <p class="arv-eyebrow">add person directly</p>
+        </div>
+        <form class="arv-add" id="arv-add-form">
+          <input class="arv-input arv-add-name" id="user-new-name" placeholder="username" aria-label="New username" />
+          <input class="arv-input arv-add-mail" id="user-new-email" type="email" placeholder="email (optional)" aria-label="Email" />
+          <input class="arv-input arv-add-pw" id="user-new-pw" type="password" placeholder="password" aria-label="New password" autocomplete="new-password" />
+          <select class="arv-select arv-add-role" id="user-new-role" aria-label="Role">
+            <option value="viewer">viewer — read</option>
+            <option value="editor">editor — read/write</option>
+            <option value="admin">admin — all</option>
+          </select>
+          <button type="submit" class="btn btn--accent btn--xs" id="user-add">Create &amp; show credentials</button>
+        </form>
+        <p id="users-status" class="mem-status muted" aria-live="polite"></p>
+      </section>
 
       <section class="tokv-usage">
         <div class="tokv-usage-head">
@@ -630,24 +702,6 @@
         <div id="wh-log" class="wh-log"></div>
       </section>
 
-      <section class="tokv-usage" id="users-panel">
-        <div class="tokv-usage-head">
-          <h3 class="tokv-card-title">Users</h3>
-        </div>
-        <p class="muted small">Web-UI accounts. Roles: <strong>viewer</strong> (read), <strong>editor</strong> (read/write/delete), <strong>admin</strong> (all + admin routes). The environment admin (<code>MEMORY_ADMIN_*</code>) is not listed here.</p>
-        <div id="users-list" class="tags-manage-list"><p class="muted small">Loading…</p></div>
-        <div class="user-add-row">
-          <input class="input" id="user-new-name" placeholder="username" aria-label="New username" />
-          <input class="input" id="user-new-pw" type="password" placeholder="password" aria-label="New password" autocomplete="new-password" />
-          <select class="select select--sm" id="user-new-role" aria-label="Role">
-            <option value="viewer">viewer</option>
-            <option value="editor">editor</option>
-            <option value="admin">admin</option>
-          </select>
-          <button type="button" class="btn btn--accent btn--xs" id="user-add">Add user</button>
-        </div>
-        <p id="users-status" class="mem-status muted" aria-live="polite"></p>
-      </section>
       </div>
     </div>
   </div>
@@ -1221,6 +1275,101 @@
         <div id="login-error" class="status-err hidden"></div>
         <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
       </form>
+    </div>
+  </div>
+
+  <!-- Access register modals -->
+  <div class="arv-scrim hidden" id="arv-confirm" role="dialog" aria-modal="true" aria-labelledby="arv-confirm-title">
+    <div class="arv-modal">
+      <p class="arv-eyebrow" id="arv-confirm-kind">confirm</p>
+      <h3 class="arv-modal-title" id="arv-confirm-title"></h3>
+      <p class="arv-modal-body" id="arv-confirm-body"></p>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Cancel</button>
+        <button type="button" class="btn btn--danger btn--xs" id="arv-confirm-go">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="arv-scrim hidden" id="arv-person" role="dialog" aria-modal="true" aria-labelledby="arv-person-title">
+    <div class="arv-modal arv-modal--wide">
+      <p class="arv-eyebrow">person · register entry</p>
+      <h3 class="arv-modal-title" id="arv-person-title"></h3>
+      <div class="arv-cred-grid arv-person-grid">
+        <span class="arv-cred-k">name</span><code class="arv-cred-v" id="arv-person-name"></code>
+        <span class="arv-cred-k">email</span><code class="arv-cred-v" id="arv-person-email"></code>
+        <span class="arv-cred-k">note</span><code class="arv-cred-v" id="arv-person-note"></code>
+        <span class="arv-cred-k">role</span><code class="arv-cred-v" id="arv-person-role"></code>
+        <span class="arv-cred-k">last sign-in</span><code class="arv-cred-v" id="arv-person-last"></code>
+        <span class="arv-cred-k">memories</span><code class="arv-cred-v" id="arv-person-mem"></code>
+        <span class="arv-cred-k">created</span><code class="arv-cred-v" id="arv-person-created"></code>
+      </div>
+      <div class="arv-field">
+        <input class="arv-input" id="arv-person-note-input" type="text" placeholder="edit note — what is this account for?" aria-label="Account note" />
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-person-note-save">Save note</button>
+      </div>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-person-reset">Reset password</button>
+        <button type="button" class="btn btn--accent btn--xs arv-close">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="arv-scrim hidden" id="arv-reset" role="dialog" aria-modal="true" aria-labelledby="arv-reset-title">
+    <div class="arv-modal">
+      <p class="arv-eyebrow">reset password</p>
+      <h3 class="arv-modal-title" id="arv-reset-title"></h3>
+      <div class="arv-field">
+        <input class="arv-input" id="arv-reset-pw" type="text" placeholder="type or generate" aria-label="New password" />
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-reset-gen">Generate</button>
+      </div>
+      <p class="arv-modal-note">Takes effect on their next sign-in. Current sessions stay signed in.</p>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Cancel</button>
+        <button type="button" class="btn btn--accent btn--xs" id="arv-reset-save">Set password</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="arv-scrim hidden" id="arv-cred" role="dialog" aria-modal="true" aria-labelledby="arv-cred-title">
+    <div class="arv-modal">
+      <p class="arv-eyebrow">credentials issued</p>
+      <h3 class="arv-modal-title">Copy these now — the password is not shown again</h3>
+      <div class="arv-cred-grid">
+        <span class="arv-cred-k">user</span><code class="arv-cred-v" id="arv-cred-user"></code>
+        <span class="arv-cred-k">email</span><code class="arv-cred-v" id="arv-cred-email"></code>
+        <span class="arv-cred-k">password</span><code class="arv-cred-v" id="arv-cred-pw"></code>
+      </div>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--accent btn--xs" id="arv-cred-copy">Copy credentials</button>
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Public signup (request → admin approval) -->
+  <div class="arv-scrim hidden" id="arv-signup" role="dialog" aria-modal="true" aria-labelledby="arv-signup-title">
+    <div class="arv-modal arv-modal--wide">
+      <p class="arv-eyebrow">request access</p>
+      <h3 class="arv-modal-title" id="arv-signup-title">Ask for an account</h3>
+      <p class="arv-modal-body">An admin reviews every request — nothing is granted automatically.</p>
+      <form class="arv-signup-form" id="arv-signup-form">
+        <label class="arv-label" for="arv-su-name">Full name</label>
+        <input class="arv-input" id="arv-su-name" type="text" placeholder="Ada Palmer" required />
+        <label class="arv-label" for="arv-su-email">Email</label>
+        <input class="arv-input" id="arv-su-email" type="email" placeholder="ada@example.com" required />
+        <label class="arv-label" for="arv-su-user">Username</label>
+        <input class="arv-input" id="arv-su-user" type="text" placeholder="ada" required />
+        <label class="arv-label" for="arv-su-pw">Password</label>
+        <input class="arv-input" id="arv-su-pw" type="password" placeholder="choose a password (8+ characters)" autocomplete="new-password" required />
+        <label class="arv-label" for="arv-su-note">What will you use it for?</label>
+        <input class="arv-input" id="arv-su-note" type="text" placeholder="one line — the admin reads this" />
+        <button type="submit" class="btn btn--accent btn--xs arv-signup-submit">Send request</button>
+      </form>
+      <p class="arv-modal-note hidden" id="arv-signup-done">✓ Request sent. An admin will approve it from the access register — you can sign in once approved.</p>
+      <div class="arv-modal-actions hidden" id="arv-signup-actions">
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Close</button>
+      </div>
     </div>
   </div>
 
