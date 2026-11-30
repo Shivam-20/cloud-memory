@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>memory — access register</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="sample-access-register.css" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+</head>
+<body>
+  <header class="demo-head">
+    <div>
+      <p class="arv-eyebrow">memory · reading room</p>
+      <h1>Access register — demo</h1>
+      <p class="demo-note">People and keys in one governed ledger. Fake data; nothing here touches the real app.</p>
+    </div>
+    <div class="demo-head-actions">
+      <button type="button" class="btn btn--ghost btn--xs" id="theme-toggle">Toggle theme</button>
+      <a class="btn btn--ghost btn--xs" href="sample-design.html">Full sample</a>
+    </div>
+  </header>
+
+  <main class="arv">
+    <!-- ── the register ─────────────────────────────────────────── -->
+    <section class="arv-card" aria-label="Access register">
+      <div class="arv-head">
+        <div>
+          <p class="arv-eyebrow">access register</p>
+          <h2 class="arv-title">Who may read, who may write</h2>
+        </div>
+        <p class="arv-count"><span id="arv-count">9</span> entries</p>
+      </div>
+
+      <div class="arv-filters">
+        <div class="arv-chips" role="group" aria-label="Type filter">
+          <button type="button" class="arv-chip is-active" data-type="all">All</button>
+          <button type="button" class="arv-chip" data-type="user">People</button>
+          <button type="button" class="arv-chip" data-type="key">Keys</button>
+        </div>
+        <label class="arv-filter">
+          <span class="arv-label">Status</span>
+          <select class="arv-select" id="arv-status">
+            <option value="">any</option>
+            <option value="active">active</option>
+            <option value="disabled">disabled</option>
+            <option value="expiring">expiring soon</option>
+            <option value="expired">expired</option>
+            <option value="revoked">revoked</option>
+          </select>
+        </label>
+        <label class="arv-filter arv-filter--search">
+          <span class="arv-label">Search</span>
+          <input class="arv-input" id="arv-search" type="search" placeholder="name or prefix…" />
+        </label>
+      </div>
+
+      <div class="arv-table-wrap">
+        <table class="arv-table">
+          <thead>
+            <tr>
+              <th class="arv-th arv-th--no">no.</th>
+              <th class="arv-th">entry</th>
+              <th class="arv-th">access</th>
+              <th class="arv-th">standing</th>
+              <th class="arv-th">record</th>
+              <th class="arv-th arv-th--actions">actions</th>
+            </tr>
+          </thead>
+          <tbody id="arv-body">
+            <!-- rows injected by demo script -->
+          </tbody>
+        </table>
+        <p class="arv-empty hidden" id="arv-empty">No entries match this filter — clear the status or search to widen the register.</p>
+      </div>
+
+      <div class="arv-foot">
+        <p class="arv-foot-note">Keys keep their own issue form on this tab · people are added below</p>
+      </div>
+    </section>
+
+    <!-- ── add person strip ─────────────────────────────────────── -->
+    <section class="arv-card" aria-label="Add person">
+      <p class="arv-eyebrow">add person</p>
+      <form class="arv-add" id="arv-add-form">
+        <input class="arv-input arv-add-name" id="arv-add-name" placeholder="username" aria-label="New username" />
+        <input class="arv-input arv-add-pw" id="arv-add-pw" type="password" placeholder="password" aria-label="New password" autocomplete="new-password" />
+        <select class="arv-select arv-add-role" id="arv-add-role" aria-label="Role">
+          <option value="viewer">viewer — read</option>
+          <option value="editor">editor — read/write</option>
+          <option value="admin">admin — all</option>
+        </select>
+        <button type="submit" class="btn btn--accent btn--xs">Create &amp; show credentials</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- ── confirm modal ─────────────────────────────────────────── -->
+  <div class="arv-scrim hidden" id="arv-confirm">
+    <div class="arv-modal" role="dialog" aria-modal="true" aria-labelledby="arv-confirm-title">
+      <p class="arv-eyebrow" id="arv-confirm-kind">confirm</p>
+      <h3 class="arv-modal-title" id="arv-confirm-title">Disable qa-reader?</h3>
+      <p class="arv-modal-body" id="arv-confirm-body">Their sign-in stops working at once. The entry stays in the register and can be re-enabled.</p>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Cancel</button>
+        <button type="button" class="btn btn--danger btn--xs arv-close" id="arv-confirm-go">Disable</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── password reset modal ──────────────────────────────────── -->
+  <div class="arv-scrim hidden" id="arv-reset">
+    <div class="arv-modal" role="dialog" aria-modal="true" aria-labelledby="arv-reset-title">
+      <p class="arv-eyebrow">reset password</p>
+      <h3 class="arv-modal-title" id="arv-reset-title">New password for qa-reader</h3>
+      <div class="arv-field">
+        <input class="arv-input" id="arv-reset-pw" type="text" placeholder="type or generate" aria-label="New password" />
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-reset-gen">Generate</button>
+      </div>
+      <p class="arv-modal-note">Takes effect on their next sign-in. Current sessions stay signed in.</p>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Cancel</button>
+        <button type="button" class="btn btn--accent btn--xs" id="arv-reset-save">Set password</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── credentials card ──────────────────────────────────────── -->
+  <div class="arv-scrim hidden" id="arv-cred">
+    <div class="arv-modal" role="dialog" aria-modal="true" aria-labelledby="arv-cred-title">
+      <p class="arv-eyebrow">credentials issued</p>
+      <h3 class="arv-modal-title" id="arv-cred-title">Copy these now — the password is not shown again</h3>
+      <div class="arv-cred-grid">
+        <span class="arv-cred-k">user</span>
+        <code class="arv-cred-v" id="arv-cred-user">atlas-agent</code>
+        <span class="arv-cred-k">password</span>
+        <code class="arv-cred-v" id="arv-cred-pw">rd-4mu7-vqlk-92fw-tense</code>
+      </div>
+      <div class="arv-modal-actions">
+        <button type="button" class="btn btn--accent btn--xs" id="arv-cred-copy">Copy credentials</button>
+        <button type="button" class="btn btn--ghost btn--xs arv-close">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="arv-toast hidden" id="arv-toast" role="status"></p>
+
+  <script>
+    "use strict";
+
+    // ── fake register data ───────────────────────────────────────
+    const ENTRIES = [
+      { no: 1, type: "user", name: "Shivam", role: "admin", status: "active", created: "2026-08-12", note: "web sign-in" },
+      { no: 2, type: "user", name: "atlas-agent", role: "editor", status: "active", created: "2026-09-03", note: "web sign-in" },
+      { no: 3, type: "user", name: "qa-reader", role: "viewer", status: "active", created: "2026-10-21", note: "web sign-in" },
+      { no: 4, type: "user", name: "intern-temp", role: "viewer", status: "disabled", created: "2026-09-15", note: "web sign-in" },
+      { no: 5, type: "key", name: "browser extension", prefix: "mem_9f2k…", access: "read · all", status: "active", created: "2026-08-30", used: "2 h ago" },
+      { no: 6, type: "key", name: "telegram-gateway", prefix: "mem_c41d…", access: "write · own · acl", status: "active", created: "2026-09-12", used: "11 min ago" },
+      { no: 7, type: "key", name: "obsidian sync", prefix: "mem_a08e…", access: "read · write", status: "expiring", created: "2026-06-02", used: "3 d ago" },
+      { no: 8, type: "key", name: "old laptop cli", prefix: "mem_77b3…", access: "read", status: "expired", created: "2026-05-19", used: "41 d ago" },
+      { no: 9, type: "key", name: "ci runner", prefix: "mem_5de0…", access: "read · write", status: "revoked", created: "2026-07-07", used: "— " }
+    ];
+
+    const STATUS_LABEL = { active: "active", disabled: "disabled", expiring: "expiring soon", expired: "expired", revoked: "revoked" };
+    const STATUS_RANK = { active: 0, expiring: 1, disabled: 2, expired: 3, revoked: 4 };
+    const ROLE_LABEL = { admin: "admin", editor: "editor", viewer: "viewer" };
+
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    function initials(name) {
+      return name.split(/[-_ ]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+    }
+
+    function rowHTML(e) {
+      const type = e.type === "user"
+        ? '<span class="arv-stamp arv-stamp--user">user</span>'
+        : '<span class="arv-stamp arv-stamp--key">key</span>';
+      const name = e.type === "key"
+        ? `${esc(e.name)} <code class="arv-prefix">${esc(e.prefix)}</code>`
+        : esc(e.name);
+      const access = e.type === "user"
+        ? `<span class="arv-role arv-role--${e.role}">${ROLE_LABEL[e.role]}</span><span class="arv-access-sub">${esc(e.note)}</span>`
+        : `<span class="arv-scope">${esc(e.access)}</span><span class="arv-access-sub">api key</span>`;
+      const standing = `<span class="arv-status arv-status--${e.status}${e.status === "disabled" ? " arv-status--strike" : ""}">${STATUS_LABEL[e.status]}</span>`;
+      const record = e.type === "key" && e.used
+        ? `created ${esc(e.created)}<span class="arv-access-sub">last used ${esc(e.used)}</span>`
+        : `created ${esc(e.created)}`;
+      const actions = e.type === "user" ? `
+        <select class="arv-select arv-select--xs" data-act="role" aria-label="Role for ${esc(e.name)}">
+          ${["viewer", "editor", "admin"].map((r) => `<option value="${r}"${r === e.role ? " selected" : ""}>${r}</option>`).join("")}
+        </select>
+        <button type="button" class="btn btn--ghost btn--xs" data-act="reset">Reset pw</button>
+        <button type="button" class="btn btn--ghost btn--xs" data-act="toggle">${e.status === "disabled" ? "Enable" : "Disable"}</button>
+        <button type="button" class="btn btn--danger btn--xs" data-act="delete">Delete</button>`
+        : `
+        <button type="button" class="btn btn--ghost btn--xs" data-act="rotate">Rotate</button>
+        <button type="button" class="btn btn--ghost btn--xs" data-act="edit">Edit</button>
+        <button type="button" class="btn btn--danger btn--xs" data-act="revoke">Revoke</button>`;
+      return `<tr class="arv-row${e.status !== "active" && e.status !== "expiring" ? " arv-row--quiet" : ""}" data-entry="${e.no}">
+        <td class="arv-td arv-td--no">${String(e.no).padStart(2, "0")}</td>
+        <td class="arv-td"><div class="arv-id"><span class="arv-init" aria-hidden="true">${initials(e.name)}</span><span class="arv-name">${type} ${name}</span></div></td>
+        <td class="arv-td">${access}</td>
+        <td class="arv-td">${standing}</td>
+        <td class="arv-td arv-td--record">${record}</td>
+        <td class="arv-td arv-td--actions"><div class="arv-actions">${actions}</div></td>
+      </tr>`;
+    }
+
+    const body = document.getElementById("arv-body");
+    let fType = "all", fStatus = "", fSearch = "";
+
+    function render() {
+      const q = fSearch.trim().toLowerCase();
+      const rows = ENTRIES
+        .filter((e) => fType === "all" || e.type === fType)
+        .filter((e) => !fStatus || e.status === fStatus)
+        .filter((e) => !q || e.name.toLowerCase().includes(q) || (e.prefix || "").toLowerCase().includes(q))
+        .sort((a, b) => (STATUS_RANK[a.status] - STATUS_RANK[b.status]) || a.no - b.no);
+      body.innerHTML = rows.map(rowHTML).join("");
+      document.getElementById("arv-empty").classList.toggle("hidden", rows.length > 0);
+      document.getElementById("arv-count").textContent = rows.length;
+    }
+
+    document.querySelectorAll(".arv-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        document.querySelectorAll(".arv-chip").forEach((c) => c.classList.remove("is-active"));
+        chip.classList.add("is-active");
+        fType = chip.dataset.type;
+        render();
+      });
+    });
+    document.getElementById("arv-status").addEventListener("change", (ev) => { fStatus = ev.target.value; render(); });
+    document.getElementById("arv-search").addEventListener("input", (ev) => { fSearch = ev.target.value; render(); });
+
+    // ── toast ────────────────────────────────────────────────────
+    const toast = document.getElementById("arv-toast");
+    let toastTimer = 0;
+    function say(msg) {
+      toast.textContent = msg;
+      toast.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.add("hidden"), 2200);
+    }
+
+    // ── modals ───────────────────────────────────────────────────
+    const $ = (id) => document.getElementById(id);
+    function openModal(id) { $(id).classList.remove("hidden"); }
+    function closeModals() { document.querySelectorAll(".arv-scrim").forEach((s) => s.classList.add("hidden")); }
+    document.querySelectorAll(".arv-scrim").forEach((scrim) => {
+      scrim.addEventListener("click", (ev) => { if (ev.target === scrim) closeModals(); });
+    });
+    document.querySelectorAll(".arv-close").forEach((b) => b.addEventListener("click", closeModals));
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeModals(); });
+
+    function confirmModal(kind, title, bodyText, goLabel, onGo) {
+      $("arv-confirm-kind").textContent = kind;
+      $("arv-confirm-title").textContent = title;
+      $("arv-confirm-body").textContent = bodyText;
+      $("arv-confirm-go").textContent = goLabel;
+      $("arv-confirm-go").onclick = () => { closeModals(); onGo(); };
+      openModal("arv-confirm");
+    }
+
+    // ── row actions (demo: toast + modals, no network) ───────────
+    body.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-act]");
+      if (!btn) return;
+      const row = btn.closest("[data-entry]");
+      const entry = ENTRIES.find((e) => e.no === Number(row.dataset.entry));
+      const act = btn.dataset.act;
+      if (act === "toggle") {
+        const disabling = entry.status !== "disabled";
+        confirmModal(
+          disabling ? "disable" : "enable",
+          `${disabling ? "Disable" : "Enable"} ${entry.name}?`,
+          disabling
+            ? "Their sign-in stops working at once. The entry stays in the register and can be re-enabled."
+            : "They can sign in again with their existing password.",
+          disabling ? "Disable" : "Enable",
+          () => say(`${entry.name} ${disabling ? "disabled" : "enabled"} (demo)`)
+        );
+      } else if (act === "delete" || act === "revoke") {
+        const noun = act === "delete" ? "Delete" : "Revoke";
+        confirmModal(
+          act,
+          `${noun} ${entry.name}?`,
+          act === "delete"
+            ? "The entry leaves the register for good. Anything they signed is unaffected."
+            : "Bearer strings stop working at once. The entry stays, stamped revoked.",
+          noun,
+          () => say(`${entry.name} ${act}d (demo)`)
+        );
+      } else if (act === "reset") {
+        $("arv-reset-title").textContent = `New password for ${entry.name}`;
+        $("arv-reset-pw").value = "";
+        $("arv-reset-save").onclick = () => { closeModals(); say(`Password set for ${entry.name} (demo)`); };
+        openModal("arv-reset");
+      } else {
+        say(`${act} ${entry.name} (demo — wired to the same action as today)`);
+      }
+    });
+    body.addEventListener("change", (ev) => {
+      if (ev.target.dataset && ev.target.dataset.act === "role") say(`Role → ${ev.target.value} (demo)`);
+    });
+
+    // ── reset modal helpers ──────────────────────────────────────
+    $("arv-reset-gen").addEventListener("click", () => {
+      const words = ["tense", "vqlk", "4mu7", "rd", "92fw", "kilo", "meant", "plank"];
+      const pick = () => words[Math.floor(Math.random() * words.length)];
+      $("arv-reset-pw").value = `${pick()}-${pick()}-${pick()}-${pick()}`;
+    });
+
+    // ── add person → credentials card ────────────────────────────
+    $("arv-add-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const name = $("arv-add-name").value.trim();
+      const pw = $("arv-add-pw").value;
+      if (!name || !pw) { say("Username and password are required."); return; }
+      $("arv-cred-user").textContent = name;
+      $("arv-cred-pw").textContent = pw;
+      $("arv-cred-copy").onclick = () => say("Credentials copied (demo)");
+      closeModals();
+      openModal("arv-cred");
+      $("arv-add-name").value = "";
+      $("arv-add-pw").value = "";
+    });
+
+    // ── theme toggle ─────────────────────────────────────────────
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+      const html = document.documentElement;
+      html.dataset.theme = html.dataset.theme === "light" ? "dark" : "light";
+    });
+
+    render();
+  </script>
+</body>
+</html>

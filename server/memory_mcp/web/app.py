@@ -3030,6 +3030,12 @@ def sample_landing() -> RedirectResponse:
     return RedirectResponse(url="/static/sample-landing.html", status_code=302)
 
 
+@app.get("/sample/register")
+def sample_register() -> RedirectResponse:
+    """Access-register mock (unified people + keys direction)."""
+    return RedirectResponse(url="/static/sample-access-register.html", status_code=302)
+
+
 @app.exception_handler(404)
 def not_found_handler(_request, _exc):  # type: ignore[no-untyped-def]
     # Single-page app: unknown non-/api routes fall back to index.html so deep
