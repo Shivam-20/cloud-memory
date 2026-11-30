@@ -219,6 +219,8 @@ Environment=MEMORY_ADMIN_USERNAME=admin
 Environment=MEMORY_PUBLIC_BASE_URL=https://llmcontext.duckdns.org
 Environment=MEMORY_TRUST_PROXY=1
 # MEMORY_ADMIN_PASSWORD=…  (host-only; use EnvironmentFile in production)
+# MEMORY_TOKEN_PEPPER=<openssl rand -hex 32>  (host-only; live via drop-in
+#   /etc/systemd/system/memory-ui.service.d/10-pepper.conf, set 2026-11-30)
 ExecStart=/opt/memory/current/.venv/bin/memory ui --host 127.0.0.1 --port 8080 --no-browser
 Restart=on-failure
 ```
