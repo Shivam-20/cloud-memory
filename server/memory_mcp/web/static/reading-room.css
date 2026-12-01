@@ -3092,11 +3092,15 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
   margin-bottom: 16px;
 }
 .people-search {
-  flex: 1 1 220px;
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: min(100%, 220px);
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 48px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
   padding: 0 14px;
   border-radius: 999px;
   background: var(--panel-2);
@@ -3115,12 +3119,16 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
 .people-search__input {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  min-height: 0;
   border: 0;
   background: transparent;
   font: inherit;
   font-size: 14px;
   color: var(--fg);
   outline: none;
+  appearance: none;
+  -webkit-appearance: none;
 }
 .people-search__input::placeholder { color: var(--muted); }
 .people-chips {
@@ -3418,6 +3426,11 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
   .people-item__record { grid-area: record; }
   .people-item__actions { grid-area: actions; }
   .people-toolbar { flex-direction: column; align-items: stretch; }
+  .people-search {
+    flex: 0 0 40px;
+    width: 100%;
+    min-width: 0;
+  }
   .people-chips { justify-content: flex-start; }
 }
 @media (max-width: 480px) {
