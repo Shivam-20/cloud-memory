@@ -95,7 +95,7 @@ Deps: dedup benefits from Phase 2 embeddings; versioning + links are independent
 
 ## Phase 4 — Identity & collaboration  *(in progress)*
 
-- ✅ **Multi-user accounts + roles** — SQLite `users.db` (PBKDF2); roles
+- ✅ **Multi-user accounts + roles** — Mongo `users` / `signup_requests` (PBKDF2); roles
   `viewer`/`editor`/`admin` → scopes; cookie sessions resolve to a role;
   `GET/POST /api/users`, `PATCH/DELETE /api/users/{username}` (admin); Users
   panel on the Tokens tab. Env admin stays the bootstrap root. *(Per-user memory

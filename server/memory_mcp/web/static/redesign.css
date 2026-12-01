@@ -915,8 +915,10 @@
 .memv {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: min(640px, calc(100vh - 200px));
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .memv-top {
@@ -938,6 +940,55 @@
 .memv-search:focus-within {
   border-color: var(--accent);
 }
+.memv-count {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+.memv-seg {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--panel-2);
+}
+.memv-seg-btn {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.memv-seg-btn.is-on {
+  background: var(--panel);
+  color: var(--fg);
+}
+.memv-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.memv-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--panel-2);
+}
+.memv-pill--id { font-variant-numeric: tabular-nums; }
 .memv-search-ico { color: var(--muted); flex-shrink: 0; }
 .memv-search-input {
   flex: 1;
@@ -971,9 +1022,10 @@
 
 /* Single bordered pane, two columns */
 .memv-pane {
-  flex: 1;
+  flex: 1 1 0;
   display: grid;
-  grid-template-columns: minmax(260px, 34%) 1fr;
+  grid-template-columns: minmax(240px, 34%) 1fr;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1006,7 +1058,7 @@
 .memv-row:hover { background: var(--panel); }
 .memv-row--on,
 .memv-row[aria-selected="true"] {
-  background: var(--panel);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
   box-shadow: inset 3px 0 0 var(--memv-dot, var(--accent));
 }
 .memv-dot {
@@ -1111,6 +1163,11 @@
   font-size: 14px;
   line-height: 1.6;
 }
+.mem-detail-scroll > .memv-detail-body {
+  flex: none;
+  overflow: visible;
+  padding: 0;
+}
 .memv-raw-pre {
   font-family: var(--mono);
   font-size: 12px;
@@ -1122,13 +1179,92 @@
 @media (max-width: 768px) {
   .memv-pane {
     grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: minmax(0, 1fr);
   }
-  .memv-list {
-    max-height: 38vh;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
+  .memv-list,
+  .memv-list-pane { border-right: none; }
+  .memv-count { display: none; }
+  .memv-search-kbd { display: none; }
+
+  .memv-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 8px;
   }
+  .memv-top .memv-search {
+    grid-column: 1 / 4;
+    grid-row: 1;
+    flex: none;
+    min-width: 0;
+  }
+  .memv-actions { display: contents; }
+  .memv-act--primary {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .memv-seg {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .mem-filters-toggle {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  #mem-tags-btn {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  #mem-dupes-btn {
+    grid-column: 4;
+    grid-row: 2;
+  }
+
+  /* List only; reading pane is a full-screen drawer.
+     `.memv-pane > .memv-detail { display: flex }` in styles.css is more
+     specific than `.memv-detail`, so the hide rule must match it. */
+  .memv-pane > .memv-detail {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    height: auto;
+    max-height: none;
+    width: auto;
+    border-radius: 0;
+    background: var(--panel);
+  }
+  body.mem-preview-open .memv-pane > .memv-detail { display: flex; }
+  body.mem-preview-open .mem-back-btn { display: inline-flex !important; }
+  .memv-detail .mem-detail-wrap {
+    display: flex;
+    height: 100%;
+    max-height: none;
+  }
+}
+
+@media (max-width: 640px) {
+  body.tab-memories .content {
+    align-items: stretch;
+    padding: 8px 8px 0;
+  }
+  body.tab-memories .memv-pane {
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border-bottom: none;
+  }
+  .memv-pane .pager.memv-pager {
+    padding-bottom: calc(4px + var(--bottom-nav-h, 64px));
+  }
+  body.mem-preview-open .memv-pane > .memv-detail {
+    bottom: var(--bottom-nav-h, 64px);
+  }
+}
+
+@media (max-width: 400px) {
+  #mem-dupes-btn { display: none; }
 }
 
 /* ── Configure tab (cfgv) ── */
@@ -1137,7 +1273,7 @@
   flex-direction: column;
   gap: 20px;
   width: 100%;
-  max-width: 1100px;
+  max-width: var(--app-page-max, 1080px);
 }
 .cfgv-fields {
   display: flex;
@@ -1427,7 +1563,7 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  max-width: 960px;
+  max-width: var(--app-page-max, 1080px);
 }
 .helpv-head { margin-bottom: -4px; }
 .helpv-title {
@@ -1646,6 +1782,28 @@
   gap: 20px;
   max-width: 960px;
 }
+.usrv-seg {
+  display: inline-flex;
+  margin: 4px 0 14px;
+}
+.usrv-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+}
+.usrv-picker-field {
+  margin: 0;
+  min-width: min(100%, 280px);
+}
+#users-view-tokens.hidden,
+#users-view-people.hidden,
+.users-view.hidden {
+  display: none !important;
+}
+
 .tokv-head {
   display: flex;
   flex-wrap: wrap;

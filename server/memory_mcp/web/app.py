@@ -521,6 +521,7 @@ class CreateTokenBody(BaseModel):
     allowed_tags: Optional[List[str]] = None  # empty/omit = any tag
     allowed_memory_scopes: Optional[List[str]] = None  # empty/omit = any memory scope
     scope_acl: Optional[bool] = None  # enforce memory scope as access boundary
+    for_user: Optional[str] = None  # account this token is issued for (optional)
 
 
 class UpdateTokenBody(BaseModel):
@@ -1021,9 +1022,14 @@ def config_from_wrangler(request: Request, body: FromWranglerBody) -> Dict[str, 
 
 # ── API tokens (admin cookie only) ────────────────────────────────────────
 @app.get("/api/tokens")
-def list_tokens() -> Dict[str, Any]:
+def list_tokens(
+    for_user: Optional[str] = Query(
+        None,
+        description='Filter by account: username, or "__unassigned__" for legacy tokens',
+    ),
+) -> Dict[str, Any]:
     """List API tokens (metadata only — no secrets)."""
-    rows = [t.to_public_dict() for t in TokenStore().list()]
+    rows = [t.to_public_dict() for t in TokenStore().list(for_user=for_user)]
     return _ok(
         tokens=rows,
         presets=SCOPE_PRESETS,
@@ -1085,6 +1091,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             allowed_tags=body.allowed_tags,
             allowed_memory_scopes=body.allowed_memory_scopes,
             scope_acl=bool(body.scope_acl),
+            for_user=(body.for_user or "").strip(),
         )
     except ValueError as exc:
         return _err(str(exc))
@@ -1102,6 +1109,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
             "scopes": list(rec.scopes),
             "memory_access": rec.memory_access,
             "scope_acl": bool(rec.scope_acl),
+            "for_user": rec.for_user,
         },
     )
     return _ok(

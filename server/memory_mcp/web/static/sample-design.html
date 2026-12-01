@@ -96,7 +96,7 @@
       </button>
       <button class="tab stamp tab--admin" role="tab" aria-selected="false" data-tab="tokens" style="--rot:2deg;--rot-mobile:0.9deg">
         <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="12" r="3.5"/><path d="M11 12h9"/><path d="M17 12v3.5"/><path d="M20 12v2.5"/></svg></span>
-        <span class="tab-label">Tokens</span><span class="tab-label-sm" aria-hidden="true">Keys</span>
+        <span class="tab-label">Users</span><span class="tab-label-sm" aria-hidden="true">Users</span>
       </button>
       <button class="tab stamp tab--admin" role="tab" aria-selected="false" data-tab="audit" style="--rot:-0.8deg;--rot-mobile:-0.6deg">
         <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.5 2"/></svg></span>
@@ -279,106 +279,197 @@
           </div>
         </div>
 
-        <!-- Memories — clean split view -->
+        <!-- Memories — viewport-fit split -->
         <div class="panel" id="tab-memories">
           <div class="memv">
             <header class="memv-top">
               <form class="memv-search" id="memv-search-form" role="search">
                 <svg class="memv-search-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
-                <input type="search" class="memv-search-input" id="memv-search" placeholder="Search memories…" value="authentication" />
+                <input type="search" class="memv-search-input" id="memv-search" placeholder="Search memories…" value="authentication" aria-label="Search memories" />
+                <kbd class="memv-search-kbd" aria-hidden="true">/</kbd>
               </form>
-              <button type="button" class="btn btn--ghost" id="memv-filter-btn" aria-expanded="false" aria-controls="memv-filters">Filters</button>
-              <button type="button" class="btn btn--accent" id="memv-store-btn">Store</button>
+              <span class="memv-count" id="memv-count">1,925 · page 1/97</span>
+              <div class="memv-seg" role="radiogroup" aria-label="Status">
+                <button type="button" class="memv-seg-btn is-on" data-status="active">Active</button>
+                <button type="button" class="memv-seg-btn" data-status="archived">Archived</button>
+                <button type="button" class="memv-seg-btn" data-status="all">All</button>
+              </div>
+              <div class="memv-actions" role="group" aria-label="Memory actions">
+                <button type="button" class="btn btn--ghost memv-act" id="memv-filter-btn" aria-expanded="false" aria-controls="memv-filters">Filters</button>
+                <button type="button" class="btn btn--ghost memv-act" id="memv-tags-btn">Tags</button>
+                <button type="button" class="btn btn--ghost memv-act" id="memv-dupes-btn">Dupes</button>
+                <button type="button" class="btn btn--accent memv-act memv-act--primary" id="memv-store-btn">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                  Store
+                </button>
+              </div>
             </header>
 
             <div class="memv-filters hidden" id="memv-filters">
-              <select class="select select--sm" aria-label="Type">
-                <option value="">All types</option>
-                <option value="decision" selected>decision</option>
-                <option value="note">note</option>
-                <option value="task">task</option>
-              </select>
-              <select class="select select--sm" aria-label="Scope">
-                <option value="">Any scope</option>
-                <option value="project" selected>project</option>
-                <option value="global">global</option>
-              </select>
+              <label class="inline-field"><span class="muted">type</span>
+                <select class="select select--sm" aria-label="Type">
+                  <option value="">all</option>
+                  <option value="decision" selected>decision</option>
+                  <option value="note">note</option>
+                  <option value="task">task</option>
+                </select>
+              </label>
+              <label class="inline-field"><span class="muted">scope</span>
+                <select class="select select--sm" aria-label="Scope">
+                  <option value="">all</option>
+                  <option value="project" selected>project</option>
+                  <option value="global">global</option>
+                </select>
+              </label>
+              <label class="inline-field"><span class="muted">mode</span>
+                <select class="select select--sm" aria-label="Search mode">
+                  <option value="hybrid" selected>hybrid</option>
+                  <option value="keyword">keyword</option>
+                  <option value="semantic">semantic</option>
+                </select>
+              </label>
               <select id="density-select" class="select select--sm" aria-label="Density">
                 <option value="comfortable" selected>Comfortable</option>
                 <option value="compact">Compact</option>
               </select>
-              <button type="button" class="memv-clear muted small">Clear filters</button>
+              <button type="button" class="memv-clear muted small">Clear</button>
+            </div>
+            <div class="memv-chips" id="memv-chips">
+              <button type="button" class="memv-chip">type: decision</button>
+              <button type="button" class="memv-chip">scope: project</button>
             </div>
 
-            <p class="memv-status muted small" id="memv-count">3 matches · page 1 of 42</p>
-
             <div class="memv-pane">
-              <div class="memv-list" id="memv-list" role="listbox" aria-label="Memory list">
-                <button type="button" class="memv-row memv-row--decision memv-row--on" role="option" aria-selected="true" data-id="jwt">
-                  <span class="memv-dot" aria-hidden="true"></span>
-                  <span class="memv-row-main">
-                    <span class="memv-row-title">Use JWT for stateless auth</span>
-                    <span class="memv-row-sub muted small">decision · auth, backend</span>
-                  </span>
-                  <span class="memv-row-time muted small">2h</span>
-                </button>
-                <button type="button" class="memv-row memv-row--fact" role="option" data-id="python">
-                  <span class="memv-dot" aria-hidden="true"></span>
-                  <span class="memv-row-main">
-                    <span class="memv-row-title">Python 3.11 performance gains</span>
-                    <span class="memv-row-sub muted small">fact · python</span>
-                  </span>
-                  <span class="memv-row-time muted small">2d</span>
-                </button>
-                <button type="button" class="memv-row memv-row--task" role="option" data-id="atlas">
-                  <span class="memv-dot" aria-hidden="true"></span>
-                  <span class="memv-row-main">
-                    <span class="memv-row-title">Setup MongoDB Atlas cluster</span>
-                    <span class="memv-row-sub muted small">task · devops</span>
-                  </span>
-                  <span class="memv-row-time muted small">1d</span>
-                </button>
-                <button type="button" class="memv-row memv-row--note" role="option" data-id="kickoff">
-                  <span class="memv-dot" aria-hidden="true"></span>
-                  <span class="memv-row-main">
-                    <span class="memv-row-title">Project kickoff notes</span>
-                    <span class="memv-row-sub muted small">note · meeting</span>
-                  </span>
-                  <span class="memv-row-time muted small">5h</span>
-                </button>
-                <button type="button" class="memv-row memv-row--reference" role="option" data-id="api">
-                  <span class="memv-dot" aria-hidden="true"></span>
-                  <span class="memv-row-main">
-                    <span class="memv-row-title">API endpoint design notes</span>
-                    <span class="memv-row-sub muted small">reference · api</span>
-                  </span>
-                  <span class="memv-row-time muted small">4d</span>
-                </button>
+              <div class="memv-list-pane">
+                <div class="memv-list" id="memv-list" role="listbox" aria-label="Memory list">
+                  <button type="button" class="memv-row memv-row--decision memv-row--on" role="option" aria-selected="true" data-id="jwt">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">Use JWT for stateless auth</span>
+                      <span class="memv-row-sub muted small">decision · auth, backend · project</span>
+                    </span>
+                    <span class="memv-row-time muted small">2h</span>
+                  </button>
+                  <button type="button" class="memv-row memv-row--task" role="option" data-id="worklog">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">Thread Writer: Google Search AI opt-out draft</span>
+                      <span class="memv-row-sub muted small">task · worklog, x-account · global</span>
+                    </span>
+                    <span class="memv-row-time muted small">5h</span>
+                  </button>
+                  <button type="button" class="memv-row memv-row--fact" role="option" data-id="python">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">Python 3.11 performance gains</span>
+                      <span class="memv-row-sub muted small">fact · python · global</span>
+                    </span>
+                    <span class="memv-row-time muted small">2d</span>
+                  </button>
+                  <button type="button" class="memv-row memv-row--task" role="option" data-id="atlas">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">Setup MongoDB Atlas cluster</span>
+                      <span class="memv-row-sub muted small">task · devops · project</span>
+                    </span>
+                    <span class="memv-row-time muted small">1d</span>
+                  </button>
+                  <button type="button" class="memv-row memv-row--note" role="option" data-id="kickoff">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">Project kickoff notes</span>
+                      <span class="memv-row-sub muted small">note · meeting · project</span>
+                    </span>
+                    <span class="memv-row-time muted small">5h</span>
+                  </button>
+                  <button type="button" class="memv-row memv-row--reference" role="option" data-id="api">
+                    <span class="memv-dot" aria-hidden="true"></span>
+                    <span class="memv-row-main">
+                      <span class="memv-row-title">API endpoint design notes</span>
+                      <span class="memv-row-sub muted small">reference · api · project</span>
+                    </span>
+                    <span class="memv-row-time muted small">4d</span>
+                  </button>
+                  <div class="memv-empty hidden" id="memv-empty">
+                    <div class="empty-state-title">No memories match</div>
+                    <div class="empty-state-desc muted">Clear filters or store a new memory.</div>
+                  </div>
+                </div>
+                <div class="pager memv-pager" aria-label="Pagination">
+                  <button type="button" class="btn btn--ghost btn--xs" disabled title="First page">«</button>
+                  <button type="button" class="btn btn--ghost btn--xs" disabled title="Previous page">‹ Prev</button>
+                  <span class="pager-info muted small">1–20 of 1,925</span>
+                  <button type="button" class="btn btn--ghost btn--xs" title="Next page">Next ›</button>
+                  <button type="button" class="btn btn--ghost btn--xs" title="Last page">»</button>
+                </div>
               </div>
 
-              <article class="memv-detail">
+              <article class="memv-detail" id="memv-detail">
                 <header class="memv-detail-head">
-                  <div>
-                    <h3 class="memv-detail-title" id="memv-preview-title">Use JWT for stateless auth</h3>
-                    <p class="memv-detail-meta muted small" id="memv-preview-meta">decision · project/myapp · claude · 2h ago</p>
+                  <div class="mem-detail-bar-top">
+                    <button type="button" class="btn btn--ghost btn--xs mem-back-btn" id="memv-back">← Back</button>
+                    <div class="mem-detail-intro">
+                      <h3 class="memv-detail-title" id="memv-preview-title">Use JWT for stateless auth</h3>
+                      <div class="memv-pills" id="memv-preview-pills">
+                        <span class="memv-pill">decision</span>
+                        <span class="memv-pill">project/myapp</span>
+                        <span class="memv-pill">claude</span>
+                        <span class="memv-pill">2h ago</span>
+                        <span class="memv-pill memv-pill--id">a1b2c3d4</span>
+                      </div>
+                      <p class="memv-detail-meta muted small hidden" id="memv-preview-meta">decision · project/myapp · claude · 2h ago</p>
+                    </div>
                   </div>
-                  <div class="memv-detail-actions">
-                    <button type="button" class="memv-link memv-link--on" data-mode="rendered">Preview</button>
-                    <button type="button" class="memv-link" data-mode="raw">Raw</button>
+                  <div class="memv-detail-actions" role="toolbar" aria-label="Memory actions">
+                    <div class="mem-toolbar-group" role="group" aria-label="View">
+                      <button type="button" class="memv-link memv-link--on" data-mode="rendered">Preview</button>
+                      <button type="button" class="memv-link" data-mode="raw">Raw</button>
+                      <button type="button" class="memv-link" id="memv-meta-toggle">Meta</button>
+                    </div>
                     <span class="memv-actions-sep" aria-hidden="true"></span>
-                    <button type="button" class="memv-link">Copy</button>
+                    <div class="mem-toolbar-group" role="group" aria-label="Copy">
+                      <button type="button" class="memv-link">ID</button>
+                      <button type="button" class="memv-link">Copy</button>
+                    </div>
+                    <span class="memv-actions-sep" aria-hidden="true"></span>
+                    <div class="mem-toolbar-group" role="group" aria-label="Edit">
+                      <button type="button" class="memv-link">Edit</button>
+                      <button type="button" class="memv-link">Archive</button>
+                    </div>
+                    <span class="memv-actions-sep" aria-hidden="true"></span>
+                    <details class="mem-detail-more">
+                      <summary class="memv-link">More</summary>
+                      <div class="mem-detail-more-menu" role="menu">
+                        <button type="button" class="mem-detail-more-item" role="menuitem">History</button>
+                        <button type="button" class="mem-detail-more-item" role="menuitem">Link graph</button>
+                        <button type="button" class="mem-detail-more-item" role="menuitem">View .md</button>
+                        <button type="button" class="mem-detail-more-item" role="menuitem">Download .md</button>
+                      </div>
+                    </details>
                     <button type="button" class="memv-link memv-link--danger">Delete</button>
                   </div>
                 </header>
-                <div class="memv-detail-body md-body" id="mem-preview">
-                  <p>Decided on <strong>JWT (RS256)</strong>. Access token 15 minutes, refresh 30 days. Rotation every 90 days.</p>
-                  <h2>Rationale</h2>
-                  <ul>
-                    <li>Stateless — scales horizontally without session store</li>
-                    <li>Standard libraries in every language</li>
-                  </ul>
-                  <h2>Rejected</h2>
-                  <p>Opaque session IDs — requires sticky sessions and Redis.</p>
+                <div class="mem-detail-scroll">
+                  <div class="memv-detail-body md-body" id="mem-preview">
+                    <p>Decided on <strong>JWT (RS256)</strong>. Access token 15 minutes, refresh 30 days. Rotation every 90 days.</p>
+                    <h2>Rationale</h2>
+                    <ul>
+                      <li>Stateless — scales horizontally without session store</li>
+                      <li>Standard libraries in every language</li>
+                    </ul>
+                    <h2>Rejected</h2>
+                    <p>Opaque session IDs — requires sticky sessions and Redis.</p>
+                  </div>
+                  <details class="mem-side-panel">
+                    <summary class="mem-side-summary mem-related-title">Related <span class="mem-side-count">3</span></summary>
+                    <div class="mem-side-panel-body">
+                      <button type="button" class="mem-related-item">Rotate refresh tokens</button>
+                      <button type="button" class="mem-related-item">API endpoint design notes</button>
+                    </div>
+                  </details>
+                  <details class="mem-side-panel">
+                    <summary class="mem-side-summary mem-related-title">Links</summary>
+                  </details>
                 </div>
               </article>
             </div>
@@ -1272,6 +1363,29 @@ agent: claude
 
 Decided on JWT (RS256). Access 15m, refresh 30d.`,
       },
+      worklog: {
+        title: "Thread Writer: Google Search AI opt-out draft",
+        type: "task",
+        scope: "global/x-account",
+        agent: "thread-writer",
+        when: "5h ago",
+        id: "fdc9abeb",
+        html: `<ul>
+<li><strong>Asked by:</strong> X Team Lead</li>
+<li><strong>Task:</strong> Draft one standalone X post (max 280 chars) on Google's new Search Services History AI training opt-out control.</li>
+<li><strong>Actions taken:</strong> Fetched and parsed the primary Google blog post, verified exact wording, mapped each clause to a source quote.</li>
+<li><strong>Result:</strong> Sent a 275-character draft (182 chars without URL) plus clause-by-clause mapping.</li>
+<li><strong>Left/Blocked:</strong> Pending Fact Checker verification and downstream user review.</li>
+<li><strong>Gotchas:</strong> The Google post specifies future activity and generative AI models across Search, Maps, and Shopping.</li>
+</ul>
+<pre><code>Google is adding a Search Services History toggle so you can opt out of using future Search activity to train generative AI models. Maps and Shopping are included. https://blog.google/…</code></pre>`,
+        raw: `---
+type: task
+agent: thread-writer
+---
+Asked by: X Team Lead
+Task: Draft one standalone X post…`,
+      },
       python: {
         title: "Python 3.11 performance gains",
         type: "fact",
@@ -1345,6 +1459,8 @@ Decided on JWT (RS256). Access 15m, refresh 30d.`,
         t.setAttribute("aria-selected", on ? "true" : "false");
       });
       $$(".panel").forEach((p) => p.classList.toggle("panel--active", p.id === `tab-${name}`));
+      document.body.classList.toggle("tab-memories", name === "memories");
+      if (name !== "memories") document.body.classList.remove("mem-preview-open");
       revealActiveStamp();
     }
     $$(".tab[data-tab]").forEach((tab) => {
@@ -1425,9 +1541,19 @@ Decided on JWT (RS256). Access 15m, refresh 30d.`,
       });
       const title = $("#memv-preview-title");
       const meta = $("#memv-preview-meta");
+      const pills = $("#memv-preview-pills");
       if (title) title.textContent = mem.title;
       if (meta) meta.textContent = `${mem.type} · ${mem.scope} · ${mem.agent} · ${mem.when || "recently"}`;
+      if (pills) {
+        const items = [mem.type, mem.scope, mem.agent, mem.when, mem.id].filter(Boolean);
+        pills.innerHTML = items.map((t, i) =>
+          `<span class="memv-pill${i === items.length - 1 ? " memv-pill--id" : ""}">${t}</span>`
+        ).join("");
+      }
       renderPreview(mem);
+      if (window.matchMedia("(max-width: 768px)").matches) {
+        document.body.classList.add("mem-preview-open");
+      }
     }
 
     $$(".memv-row[data-id]").forEach((row) => {
@@ -1449,6 +1575,17 @@ Decided on JWT (RS256). Access 15m, refresh 30d.`,
       if (!panel || !btn) return;
       const open = panel.classList.toggle("hidden");
       btn.setAttribute("aria-expanded", open ? "false" : "true");
+    });
+    $("#memv-back")?.addEventListener("click", () => {
+      document.body.classList.remove("mem-preview-open");
+    });
+    $$(".memv-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$(".memv-seg-btn").forEach((b) => b.classList.toggle("is-on", b === btn));
+      });
+    });
+    $("#memv-meta-toggle")?.addEventListener("click", (e) => {
+      e.currentTarget.classList.toggle("memv-link--on");
     });
 
     // Density

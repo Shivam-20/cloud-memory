@@ -100,7 +100,7 @@ const TAB_LABELS = {
   dashboard: "Dashboard",
   configure: "Configure",
   memories: "Memories",
-  tokens: "Tokens",
+  tokens: "Users",
   audit: "Audit",
   skill: "Skill",
   help: "Help",
@@ -270,14 +270,29 @@ function formatMemDetailSubtitle(doc) {
 function setMemDetailHeader(docOrNull, { loading = false } = {}) {
   const titleEl = $("#mem-detail-title");
   const meta = $("#mem-detail-meta");
+  const pills = $("#mem-detail-pills");
   if (loading) {
     if (titleEl) titleEl.textContent = "Loading…";
-    if (meta) meta.textContent = "Fetching markdown…";
+    if (meta) {
+      meta.hidden = false;
+      meta.textContent = "Fetching markdown…";
+    }
+    if (pills) {
+      pills.hidden = true;
+      pills.innerHTML = "";
+    }
     return;
   }
   if (!docOrNull) {
     if (titleEl) titleEl.textContent = "Select a memory";
-    if (meta) meta.textContent = "Choose a row in the list to read the full markdown.";
+    if (meta) {
+      meta.hidden = false;
+      meta.textContent = "Choose a row in the list to read the full markdown.";
+    }
+    if (pills) {
+      pills.hidden = true;
+      pills.innerHTML = "";
+    }
     return;
   }
   const doc = docOrNull;
@@ -286,9 +301,31 @@ function setMemDetailHeader(docOrNull, { loading = false } = {}) {
     titleEl.textContent = title;
     titleEl.title = (doc.title || doc.snippet || doc.id || "").trim();
   }
-  if (meta) {
-    meta.textContent = formatMemDetailSubtitle(doc);
-    const idHint = doc.id ? ` · ${String(doc.id).slice(0, 12)}…` : "";
+  const subtitle = formatMemDetailSubtitle(doc);
+  const idShort = doc.id ? String(doc.id).slice(0, 12) : "";
+  if (pills) {
+    const items = [];
+    if (doc.type) items.push({ text: String(doc.type), id: false });
+    let scopeLabel = doc.scope || "";
+    if (doc.project) scopeLabel = scopeLabel ? `${scopeLabel}/${doc.project}` : String(doc.project);
+    if (scopeLabel) items.push({ text: scopeLabel, id: false });
+    if (doc.agent) items.push({ text: String(doc.agent), id: false });
+    const when = relativeTime(doc.updated_at || doc.created_at);
+    if (when && when !== "—") items.push({ text: when, id: false });
+    if (doc.archived_at) items.push({ text: "archived", id: false });
+    if (idShort) items.push({ text: idShort, id: true });
+    pills.innerHTML = items
+      .map((it) => `<span class="memv-pill${it.id ? " memv-pill--id" : ""}">${escapeHtml(it.text)}</span>`)
+      .join("");
+    pills.hidden = items.length === 0;
+    if (meta) {
+      meta.hidden = items.length > 0;
+      meta.textContent = subtitle;
+    }
+  } else if (meta) {
+    meta.hidden = false;
+    meta.textContent = subtitle;
+    const idHint = idShort ? ` · ${idShort}…` : "";
     if (idHint && meta.textContent !== "—") meta.textContent += idHint;
   }
 }
@@ -483,7 +520,7 @@ function renderMarkdown(src) {
 }
 
 function isMobilePreview() {
-  return window.matchMedia("(max-width: 640px)").matches;
+  return window.matchMedia("(max-width: 768px)").matches;
 }
 
 function openMemoryPreview() {
@@ -857,6 +894,7 @@ function activateTab(name) {
   currentTab = name;
   closeMemoryPreview();
   document.body.classList.toggle("tab-dashboard", name === "dashboard");
+  document.body.classList.toggle("tab-memories", name === "memories");
   $$(".tab").forEach((t) => {
     if (!isNavTab(t)) return;
     const active = t.dataset.tab === name;
@@ -887,7 +925,7 @@ function activateTab(name) {
         `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
     }
   }
-  // Skill/Help are in the overflow menu on small screens (see styles.css @640px).
+  // Skill/Help are in the overflow menu on small screens (see reading-room.css @720px).
   const moreBtn = $("#tabs-more");
   const moreMenu = $("#tabs-more-menu");
   if (moreBtn) {
@@ -1203,8 +1241,7 @@ function tokenLastUsed(t) {
 function renderTokenStats(tokens) {
   const host = $("#tok-stats");
   if (!host) return;
-  host.querySelectorAll(".tokv-stat").forEach((el) => el.remove());
-  const refresh = $("#tok-refresh");
+  host.innerHTML = "";
   const active = tokens.filter((t) => t.status === "active").length;
   const paused = tokens.filter((t) => t.status === "revoked").length;
   const expired = tokens.filter((t) => t.status === "expired").length;
@@ -1214,26 +1251,35 @@ function renderTokenStats(tokens) {
     return d >= 0 && d <= 7;
   }).length;
   const stat = (n, label, cls) => {
+    if (n === 0 && label !== "active") return;
     const s = document.createElement("span");
-    s.className = "tokv-stat" + (cls ? " " + cls : "");
-    s.innerHTML = `<strong>${n}</strong> ${escapeHtml(label)}`;
-    host.insertBefore(s, refresh);
+    s.className = "users-stat-chip" + (cls ? ` ${cls}` : "");
+    s.innerHTML = `<span class="users-stat-chip__n">${n}</span> ${escapeHtml(label)}`;
+    host.appendChild(s);
   };
-  stat(active, "active", "tokv-stat--ok");
-  if (expiring) stat(expiring, "expiring", "tokv-stat--warn");
-  stat(paused, "paused", "tokv-stat--muted");
-  stat(expired, "expired", "tokv-stat--muted");
+  stat(active, "Active", "users-stat-chip--ok");
+  if (expiring) stat(expiring, "Expiring soon", "users-stat-chip--warn");
+  if (paused) stat(paused, "Revoked", "users-stat-chip--muted");
+  if (expired) stat(expired, "Expired", "users-stat-chip--muted");
+  if (!host.childElementCount) {
+    host.innerHTML = '<span class="users-stat-chip users-stat-chip--muted">No tokens</span>';
+  }
 }
 
-// ── Access register (people + keys + requests) ──────────────────────────
+// ── Users section (people + per-user tokens) ────────────────────────────
 const REG_PAGE_SIZE = TOK_PAGE_SIZE;
-const REG_STATUS_RANK = { active: 0, expiring: 1, disabled: 2, expired: 3, revoked: 4 };
+const REG_STATUS_RANK = { pending: 0, active: 1, expiring: 2, disabled: 3, expired: 4, revoked: 5 };
 let regUsers = [];
 let regRequests = [];
 let regUsersOk = true;
-let regType = "all";
-let regStatus = "";
-let regSearch = "";
+let usersSectionView = "people";
+let sessionAdminUser = "admin";
+let tokForUser = "__unassigned__";
+let regPeopleStatus = "";
+let regPeopleSearch = "";
+let regPeoplePage = 1;
+let regTokensStatus = "";
+let regTokensSearch = "";
 let regPage = 1;
 
 function regDerivedStatus(e) {
@@ -1314,43 +1360,318 @@ function emailOrRoleNote(e) {
   return e.full_name || "web sign-in";
 }
 
-function renderRegister() {
-  const tbody = $("#arv-body");
+function regPeoplePersonSub(u) {
+  const parts = [];
+  const full = (u.full_name || "").trim();
+  if (full && full.toLowerCase() !== (u.username || "").toLowerCase()) parts.push(full);
+  const email = (u.email || "").trim();
+  if (email) parts.push(email);
+  return parts.join(" · ");
+}
+
+const REG_PEOPLE_ROLE_HINT = {
+  viewer: "Memories · read",
+  editor: "Memories · read, write, delete",
+  admin: "Full admin · Configure, Users, Audit",
+};
+
+function regPeopleNoteLine(u) {
+  const note = (u.note || "").trim();
+  if (!note) return "";
+  return note.length > 56 ? `${note.slice(0, 53)}…` : note;
+}
+
+function regPeopleRoleAssist(role) {
+  const key = ["viewer", "editor", "admin"].includes(role) ? role : "viewer";
+  const label = key.charAt(0).toUpperCase() + key.slice(1);
+  const hint = REG_PEOPLE_ROLE_HINT[key];
+  return `<span class="people-assist people-assist--${escapeHtml(key)}" title="${escapeHtml(hint)}">${escapeHtml(label)}</span>`;
+}
+
+function regPeopleRoleMenuItems(u) {
+  return ["viewer", "editor", "admin"]
+    .map(
+      (r) =>
+        `<button type="button" class="arv-menu-item${r === u.role ? " is-on" : ""}" role="menuitemradio" aria-checked="${r === u.role ? "true" : "false"}" data-reg="role-pick" data-name="${escapeHtml(u.username)}" data-role="${r}">${escapeHtml(r)}${r === u.role ? " ✓" : ""}</button>`
+    )
+    .join("");
+}
+
+function regPeopleRowHTML(u) {
+  const standing = regDerivedStatus({ ...u, kind: "user" });
+  const quiet = standing !== "active" && standing !== "expiring";
+  const sub = regPeoplePersonSub(u);
+  const noteLine = regPeopleNoteLine(u);
+  const initials = escapeHtml(regInitials(u.username));
+  const standingLabel = standing === "active" ? "Active" : standing === "disabled" ? "Disabled" : standing;
+  const standingHTML = `<span class="people-status people-status--${standing}${standing === "disabled" ? " people-status--strike" : ""}">${escapeHtml(standingLabel)}</span>`;
+  const signIn = u.last_login_at ? escapeHtml(regFmtLast(u.last_login_at)) : "Never signed in";
+  const menu = `<div class="arv-menu-wrap">
+    <button type="button" class="btn btn--ghost btn--xs arv-menu-btn people-item__menu" data-reg="menu" data-name="${escapeHtml(u.username)}" aria-haspopup="menu" aria-expanded="false" title="Actions for ${escapeHtml(u.username)}" aria-label="Actions for ${escapeHtml(u.username)}">⋯</button>
+    <div class="arv-menu hidden" role="menu" aria-label="Actions for ${escapeHtml(u.username)}">
+      <button type="button" class="arv-menu-item" role="menuitem" data-reg="details" data-name="${escapeHtml(u.username)}">Details</button>
+      <div class="arv-menu-sep" role="separator"></div>
+      <p class="arv-menu-label">Role</p>
+      ${regPeopleRoleMenuItems(u)}
+      <div class="arv-menu-sep" role="separator"></div>
+      <button type="button" class="arv-menu-item" role="menuitem" data-reg="toggle" data-name="${escapeHtml(u.username)}">${u.disabled ? "Enable account" : "Disable account"}</button>
+      <button type="button" class="arv-menu-item arv-menu-item--danger" role="menuitem" data-reg="delete" data-name="${escapeHtml(u.username)}">Delete</button>
+    </div>
+  </div>`;
+  return `<li class="people-item arv-row arv-row--person${quiet ? " arv-row--quiet" : ""}" role="listitem" data-reg-kind="user" data-reg-name="${escapeHtml(u.username)}" data-reg-id="${escapeHtml(u.username)}">
+    <div class="people-item__identity">
+      <span class="people-avatar" aria-hidden="true">${initials}</span>
+      <div class="people-item__text">
+        <span class="people-item__name">${escapeHtml(u.username)}</span>
+        ${sub ? `<span class="people-item__meta">${escapeHtml(sub)}</span>` : ""}
+        ${noteLine ? `<span class="people-item__note">${escapeHtml(noteLine)}</span>` : ""}
+      </div>
+    </div>
+    <div class="people-item__role">${regPeopleRoleAssist(u.role)}</div>
+    <div class="people-item__standing">${standingHTML}</div>
+    <div class="people-item__record">
+      <span class="people-item__record-line">Joined ${regFmtDate(u.created_at)}</span>
+      <span class="people-item__record-line people-item__record-line--sub">${signIn}</span>
+    </div>
+    <div class="people-item__actions">${menu}</div>
+  </li>`;
+}
+
+function standingLabel(standing) {
+  if (standing === "active") return "Active";
+  if (standing === "disabled") return "Disabled";
+  if (standing === "pending") return "Pending";
+  if (standing === "expiring") return "Expiring";
+  if (standing === "expired") return "Expired";
+  if (standing === "revoked") return "Revoked";
+  return standing;
+}
+
+function peopleRequestMatchesQuery(r, q) {
+  if (!q) return true;
+  const hay = `${r.username || ""} ${(r.email || "").toLowerCase()} ${(r.full_name || "").toLowerCase()} ${(r.note || "").toLowerCase()}`;
+  return hay.includes(q);
+}
+
+function peopleRequestRowHTML(r) {
+  const sub = [r.full_name, r.email].filter(Boolean).join(" · ");
+  const note = (r.note || "").trim();
+  const noteLine = note.length > 56 ? `${note.slice(0, 53)}…` : note;
+  return `<li class="people-item people-item--request" role="listitem" data-req="${escapeHtml(r.id)}" data-reg-kind="request">
+    <div class="people-item__identity">
+      <span class="people-avatar" aria-hidden="true">${escapeHtml(regInitials(r.username))}</span>
+      <div class="people-item__text">
+        <span class="people-item__name">${escapeHtml(r.username)} <span class="people-status people-status--pending">Pending</span></span>
+        ${sub ? `<span class="people-item__meta">${escapeHtml(sub)}</span>` : ""}
+        ${noteLine ? `<span class="people-item__note">${escapeHtml(noteLine)}</span>` : ""}
+        <span class="people-item__meta">Asked ${escapeHtml(regFmtDate(r.requested_at))}</span>
+      </div>
+    </div>
+    <div class="people-item__role">
+      <div class="people-chips people-chips--grant" role="group" aria-label="Grant role for ${escapeHtml(r.username)}">
+        <button type="button" class="people-chip is-on" data-req-role-pick="${escapeHtml(r.id)}" data-role="viewer" aria-pressed="true">Viewer</button>
+        <button type="button" class="people-chip" data-req-role-pick="${escapeHtml(r.id)}" data-role="editor" aria-pressed="false">Editor</button>
+        <button type="button" class="people-chip" data-req-role-pick="${escapeHtml(r.id)}" data-role="admin" aria-pressed="false">Admin</button>
+      </div>
+      <input type="hidden" data-req-role="${escapeHtml(r.id)}" value="viewer" />
+    </div>
+    <div class="people-item__actions people-item__actions--req">
+      <button type="button" class="btn btn--accent users-pager-btn" data-req-approve="${escapeHtml(r.id)}">Approve</button>
+      <button type="button" class="btn btn--ghost users-pager-btn" data-req-deny="${escapeHtml(r.id)}">Deny</button>
+    </div>
+  </li>`;
+}
+
+function regTokenItemHTML(t) {
+  const standing = regDerivedStatus({ ...t, kind: "key" });
+  const quiet = standing !== "active" && standing !== "expiring";
+  const scopes = (t.scopes || []).map((s) => s.replace("memory:", "")).join(" · ") || "—";
+  const access = t.memory_access === "own" ? "Own memories" : "All memories";
+  const acl = t.scope_acl ? " · ACL" : "";
+  const last = t.last_used_at ? escapeHtml(tokenLastUsed(t)) : "Never used";
+  const pauseLabel = t.status === "active" ? "Pause" : t.status === "revoked" ? "Resume" : "";
+  const pauseAct = t.status === "active" ? "pause" : t.status === "revoked" ? "resume" : "";
+  const menu = `<div class="arv-menu-wrap">
+    <button type="button" class="btn btn--ghost btn--xs arv-menu-btn people-item__menu" data-reg="menu" data-id="${escapeHtml(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Actions for ${escapeHtml(t.name)}" aria-label="Actions for ${escapeHtml(t.name)}">⋯</button>
+    <div class="arv-menu hidden" role="menu" aria-label="Actions for ${escapeHtml(t.name)}">
+      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="copy">Copy</button>
+      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="rotate">Rotate</button>
+      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="edit">Edit</button>
+      ${pauseAct ? `<button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="${pauseAct}">${pauseLabel}</button>` : ""}
+      <div class="arv-menu-sep" role="separator"></div>
+      <button type="button" class="arv-menu-item arv-menu-item--danger" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="delete">Delete</button>
+    </div>
+  </div>`;
+  return `<li class="people-item${quiet ? " arv-row--quiet" : ""}" role="listitem" data-reg-kind="key" data-reg-id="${escapeHtml(t.id)}" data-reg-name="${escapeHtml(t.name)}">
+    <div class="people-item__identity">
+      <span class="people-avatar" aria-hidden="true">${escapeHtml(regInitials(t.name))}</span>
+      <div class="people-item__text">
+        <span class="people-item__name">${escapeHtml(t.name)}</span>
+        <span class="people-item__meta"><code class="arv-prefix">${escapeHtml(t.token_prefix || "")}</code></span>
+      </div>
+    </div>
+    <div class="people-item__role">
+      <span class="people-assist people-assist--viewer" title="${escapeHtml(scopes)}">${escapeHtml(access)}${acl}</span>
+    </div>
+    <div class="people-item__standing"><span class="people-status people-status--${standing}">${escapeHtml(standingLabel(standing))}</span></div>
+    <div class="people-item__record">
+      <span class="people-item__record-line">Created ${regFmtDate(t.created_at)}</span>
+      <span class="people-item__record-line people-item__record-line--sub">${last}</span>
+    </div>
+    <div class="people-item__actions">${menu}</div>
+  </li>`;
+}
+
+function syncPeopleStatusChips() {
+  const status = regPeopleStatus || "";
+  $$("#arv-people-status-chips .people-chip").forEach((btn) => {
+    const v = btn.dataset.peopleStatus ?? "";
+    btn.classList.toggle("is-on", v === status);
+    btn.setAttribute("aria-pressed", v === status ? "true" : "false");
+  });
+  const sel = $("#arv-people-status");
+  if (sel) sel.value = status;
+}
+
+function setPeopleStatusFilter(status) {
+  regPeopleStatus = status || "";
+  regPeoplePage = 1;
+  syncPeopleStatusChips();
+  renderPeopleRegister();
+}
+
+function syncTokensStatusChips() {
+  const status = regTokensStatus || "";
+  $$("#arv-tokens-status-chips .people-chip").forEach((btn) => {
+    const v = btn.dataset.tokensStatus ?? "";
+    btn.classList.toggle("is-on", v === status);
+    btn.setAttribute("aria-pressed", v === status ? "true" : "false");
+  });
+  const sel = $("#arv-tokens-status");
+  if (sel) sel.value = status;
+}
+
+function setTokensStatusFilter(status) {
+  regTokensStatus = status || "";
+  regPage = 1;
+  syncTokensStatusChips();
+  renderTokensRegister();
+}
+
+function setUsersSectionView(view) {
+  usersSectionView = view === "tokens" ? "tokens" : "people";
+  const people = $("#users-view-people");
+  const tokens = $("#users-view-tokens");
+  if (people) people.classList.toggle("hidden", usersSectionView !== "people");
+  if (tokens) tokens.classList.toggle("hidden", usersSectionView !== "tokens");
+  $$("#users-section-seg [data-users-view]").forEach((btn) => {
+    const on = btn.dataset.usersView === usersSectionView;
+    btn.classList.toggle("is-on", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  if (usersSectionView === "tokens") loadTokens();
+}
+
+function populateTokForUserPicker() {
+  const sel = $("#tok-for-user");
+  if (!sel) return;
+  const prev = sel.value || tokForUser;
+  const opts = [{ v: "__unassigned__", l: "Unassigned (legacy)" }];
+  if (sessionAdminUser) {
+    opts.push({ v: sessionAdminUser, l: `${sessionAdminUser} (env admin)` });
+  }
+  if (regUsersOk) {
+    regUsers.forEach((u) => opts.push({ v: u.username, l: u.username }));
+  }
+  sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.v)}">${escapeHtml(o.l)}</option>`).join("");
+  const has = opts.some((o) => o.v === prev);
+  sel.value = has ? prev : opts[0]?.v || "__unassigned__";
+  tokForUser = sel.value;
+}
+
+function renderPeopleRegister() {
+  const tbody = $("#arv-people-body");
   if (!tbody) return;
-  const q = regSearch.trim().toLowerCase();
-  const entries = [
-    ...tokCache.map((t) => ({ ...t, kind: "key" })),
-    ...(regUsersOk ? regUsers.map((u) => ({ ...u, kind: "user" })) : []),
+  const q = regPeopleSearch.trim().toLowerCase();
+  const includePending = !regPeopleStatus || regPeopleStatus === "pending";
+  const includeAccounts = !regPeopleStatus || regPeopleStatus !== "pending";
+  const pending = regUsersOk && includePending
+    ? regRequests.filter((r) => peopleRequestMatchesQuery(r, q))
+    : [];
+  let accounts = includeAccounts && regUsersOk ? regUsers.slice() : [];
+  accounts = accounts
+    .filter((u) => !regPeopleStatus || regDerivedStatus({ ...u, kind: "user" }) === regPeopleStatus)
+    .filter((u) => {
+      if (!q) return true;
+      const hay = `${u.username} ${(u.email || "").toLowerCase()} ${(u.full_name || "").toLowerCase()}`;
+      return hay.includes(q);
+    })
+    .sort(
+      (a, b) =>
+        (REG_STATUS_RANK[regDerivedStatus({ ...a, kind: "user" })] ?? 9) -
+        (REG_STATUS_RANK[regDerivedStatus({ ...b, kind: "user" })] ?? 9)
+    );
+  const filtered = [
+    ...pending.map((r) => ({ kind: "request", row: r })),
+    ...accounts.map((u) => ({ kind: "user", row: u })),
   ];
-  const filtered = entries
-    .filter((e) => regType === "all" || e.kind === regType)
-    .filter((e) => !regStatus || regDerivedStatus(e) === regStatus)
+  const pages = Math.max(1, Math.ceil(filtered.length / REG_PAGE_SIZE));
+  if (regPeoplePage > pages) regPeoplePage = pages;
+  const page = filtered.slice((regPeoplePage - 1) * REG_PAGE_SIZE, regPeoplePage * REG_PAGE_SIZE);
+  tbody.innerHTML = page
+    .map((item) => (item.kind === "request" ? peopleRequestRowHTML(item.row) : regPeopleRowHTML(item.row)))
+    .join("");
+  const count = $("#arv-people-count");
+  if (count) {
+    const nUsers = regUsersOk ? regUsers.length : 0;
+    const nReq = regUsersOk ? regRequests.length : 0;
+    const acc = `${nUsers} account${nUsers === 1 ? "" : "s"}`;
+    count.textContent = nReq ? `${acc} · ${nReq} pending` : acc;
+  }
+  const listCount = $("#arv-people-list-count");
+  if (listCount) {
+    const start = filtered.length ? (regPeoplePage - 1) * REG_PAGE_SIZE + 1 : 0;
+    listCount.textContent = filtered.length
+      ? `${start}–${start + page.length - 1} of ${filtered.length}`
+      : "0 of 0";
+  }
+  const prev = $("#arv-people-page-prev");
+  const next = $("#arv-people-page-next");
+  if (prev) prev.disabled = regPeoplePage <= 1;
+  if (next) next.disabled = regPeoplePage >= pages;
+  const empty = $("#arv-people-empty");
+  if (empty) {
+    empty.classList.toggle("hidden", filtered.length > 0);
+    if (!filtered.length) {
+      empty.textContent = regPeopleStatus === "pending"
+        ? "No pending requests."
+        : "No people match this filter.";
+    }
+  }
+  const createBtn = $("#user-create-open");
+  if (createBtn) createBtn.disabled = !regUsersOk;
+  syncPeopleStatusChips();
+}
+
+function renderTokensRegister() {
+  const tbody = $("#arv-tokens-body");
+  if (!tbody) return;
+  const q = regTokensSearch.trim().toLowerCase();
+  const filtered = tokCache
+    .map((t) => ({ ...t, kind: "key" }))
+    .filter((e) => !regTokensStatus || regDerivedStatus(e) === regTokensStatus)
     .filter((e) => {
       if (!q) return true;
-      const hay = `${e.username || e.name || ""} ${(e.email || "").toLowerCase()} ${(e.token_prefix || "").toLowerCase()} ${(e.scopes || []).join(" ").toLowerCase()}`;
+      const hay = `${e.name || ""} ${(e.token_prefix || "").toLowerCase()} ${(e.scopes || []).join(" ").toLowerCase()}`;
       return hay.includes(q);
     })
     .sort((a, b) => (REG_STATUS_RANK[regDerivedStatus(a)] ?? 9) - (REG_STATUS_RANK[regDerivedStatus(b)] ?? 9));
   const pages = Math.max(1, Math.ceil(filtered.length / REG_PAGE_SIZE));
   if (regPage > pages) regPage = pages;
   const page = filtered.slice((regPage - 1) * REG_PAGE_SIZE, regPage * REG_PAGE_SIZE);
-  tbody.innerHTML = page
-    .map((e, i) => regRegisterRowHTML(e, (regPage - 1) * REG_PAGE_SIZE + i + 1))
-    .join("");
-  // Wire real token actions into each key row (reuse the existing helpers).
-  tbody.querySelectorAll("[data-reg='token-actions']").forEach((host) => {
-    const t = tokCache.find((tk) => tk.id === host.dataset.id);
-    if (t) tokenActionButtons(t, host);
-  });
-  const count = $("#arv-count");
-  if (count) {
-    count.textContent = filtered.length;
-    const label = count.parentElement;
-    if (label) {
-      label.childNodes[label.childNodes.length - 1].textContent =
-        filtered.length === 1 ? " entry" : " entries";
-    }
-  }
+  tbody.innerHTML = page.map((e) => regTokenItemHTML(e)).join("");
+  const count = $("#arv-tokens-count");
+  if (count) count.textContent = filtered.length;
   const listCount = $("#tok-list-count");
   if (listCount) {
     const start = filtered.length ? (regPage - 1) * REG_PAGE_SIZE + 1 : 0;
@@ -1362,49 +1683,18 @@ function renderRegister() {
   const next = $("#tok-page-next");
   if (prev) prev.disabled = regPage <= 1;
   if (next) next.disabled = regPage >= pages;
-  const empty = $("#arv-empty");
+  const empty = $("#arv-tokens-empty");
   if (empty) empty.classList.toggle("hidden", filtered.length > 0);
-  // People controls only make sense when the users API is reachable.
-  const userChip = document.querySelector(".arv-chip[data-type='user']");
-  if (userChip) userChip.classList.toggle("hidden", !regUsersOk);
-  const addHead = $("#add-person-head");
-  if (addHead) addHead.classList.toggle("hidden", !regUsersOk);
-  const addForm = $("#arv-add-form");
-  if (addForm) addForm.classList.toggle("hidden", !regUsersOk);
+  syncTokensStatusChips();
+}
+
+function renderRegister() {
+  renderPeopleRegister();
+  renderTokensRegister();
 }
 
 function renderRequests() {
-  const tbody = $("#arv-req-body");
-  if (!tbody) return;
-  const card = $("#requests-panel");
-  if (card) card.classList.toggle("hidden", !regUsersOk);
-  tbody.innerHTML = regRequests
-    .map((r) => {
-      return `<tr class="arv-row arv-row--request" data-req="${escapeHtml(r.id)}">
-        <td class="arv-td"><div class="arv-entry">
-          <span class="arv-id" aria-hidden="true">${escapeHtml(regInitials(r.username))}</span>
-          <span class="arv-name-wrap">
-            <span class="arv-name"><span class="arv-stamp arv-stamp--pending">requested</span> ${escapeHtml(r.username)}</span>
-            <span class="arv-access-sub">${escapeHtml([r.full_name, r.email].filter(Boolean).join(" · "))}</span>
-          </span>
-        </div></td>
-        <td class="arv-td arv-td--why">“${escapeHtml(r.note || "—")}”<span class="arv-access-sub">asked ${escapeHtml(regFmtDate(r.requested_at))}</span></td>
-        <td class="arv-td arv-td--actions"><div class="arv-actions">
-          <select class="arv-select arv-select--xs" data-req-role="${escapeHtml(r.id)}" aria-label="Grant role for ${escapeHtml(r.username)}">
-            <option value="viewer" selected>as viewer</option>
-            <option value="editor">as editor</option>
-            <option value="admin">as admin</option>
-          </select>
-          <button type="button" class="btn btn--accent btn--xs" data-req-approve="${escapeHtml(r.id)}">Approve</button>
-          <button type="button" class="btn btn--danger btn--xs" data-req-deny="${escapeHtml(r.id)}">Deny</button>
-        </div></td>
-      </tr>`;
-    })
-    .join("");
-  const empty = $("#arv-req-empty");
-  if (empty) empty.classList.toggle("hidden", regRequests.length > 0);
-  const count = $("#arv-req-count");
-  if (count) count.textContent = regRequests.length;
+  renderPeopleRegister();
 }
 
 async function loadRequests() {
@@ -1420,16 +1710,19 @@ async function loadTokens() {
     example.textContent =
       `curl -H "Authorization: Bearer mem_…" \\\n  "http://${host}/api/memories?q=search"`;
   }
-  const { ok, data, error } = await api("/api/tokens");
+  const fu = encodeURIComponent(tokForUser || "__unassigned__");
+  const { ok, data, error } = await api(`/api/tokens?for_user=${fu}`);
   if (!ok) {
-    const body = $("#arv-body");
-    if (body) body.innerHTML = `<tr><td class="arv-td"><p class="status-err small">✗ ${escapeHtml(error || "Failed to load")}</p></td></tr>`;
+    const body = $("#arv-tokens-body");
+    if (body) {
+      body.innerHTML = `<li class="people-item"><p class="status-err small">✗ ${escapeHtml(error || "Failed to load")}</p></li>`;
+    }
     return;
   }
   tokCache = data.tokens || [];
   tokUsage = data.usage || {};
   renderTokenStats(tokCache);
-  renderRegister();
+  renderTokensRegister();
 }
 
 // ── Webhooks ─────────────────────────────────────────────────────────────
@@ -1572,11 +1865,49 @@ async function onTestWebhook() {
 
 // ── Users (access register) ──────────────────────────────────────────────
 function setUsersStatus(text, kind = "muted") {
-  const el = $("#users-status");
+  const el = $("#user-create-status") || $("#users-status");
   if (el) {
     el.textContent = text;
-    el.className = `mem-status ${kind}`;
+    el.className = `mem-status small ${kind}`;
   }
+}
+
+function generateArvPassword() {
+  const words = ["tense", "vqlk", "4mu7", "rd", "92fw", "kilo", "meant", "plank"];
+  const pick = () => words[Math.floor(Math.random() * words.length)];
+  return `${pick()}-${pick()}-${pick()}-${pick()}`;
+}
+
+const USER_CREATE_ROLE_HINTS = {
+  viewer: "Read and search memories only.",
+  editor: "Store, edit, and delete memories.",
+  admin: "Full UI access — Configure, Users, Audit, and all memories.",
+};
+
+function syncUserCreateRoleHint() {
+  const checked = document.querySelector(
+    '#arv-create-user-form input[name="user-create-role"]:checked'
+  );
+  const hint = $("#user-create-role-hint");
+  if (!hint) return;
+  const key = checked && checked.value ? checked.value : "viewer";
+  hint.textContent = USER_CREATE_ROLE_HINTS[key] || USER_CREATE_ROLE_HINTS.viewer;
+}
+
+function openCreateUserModal() {
+  if (!regUsersOk) {
+    showToast("User accounts are not available", "warn");
+    return;
+  }
+  const form = $("#arv-create-user-form");
+  if (form) form.reset();
+  syncUserCreateRoleHint();
+  setUsersStatus("", "muted");
+  const pw = $("#user-create-pw");
+  if (pw) pw.value = generateArvPassword();
+  arvOpenModal("arv-create-user");
+  const user = $("#user-create-user");
+  if (user) user.focus({ preventScroll: true });
 }
 
 // ── arv modals (confirm / person / reset / credentials / signup) ─────────
@@ -1667,46 +1998,52 @@ async function loadUsers() {
   const { ok, data } = await api("/api/users");
   regUsersOk = ok;
   regUsers = ok ? data.users || [] : [];
-  renderRegister();
-  renderRequests();
+  populateTokForUserPicker();
+  renderPeopleRegister();
 }
 
 async function loadRegister() {
-  await Promise.all([loadTokens(), loadUsers(), loadRequests()]);
+  const me = await api("/api/me");
+  if (me.ok && me.data && me.data.username) sessionAdminUser = me.data.username;
+  await Promise.all([loadUsers(), loadRequests()]);
+  if (usersSectionView === "tokens") await loadTokens();
 }
 
 async function onAddUser(e) {
   if (e) e.preventDefault();
-  const name = (($("#user-new-name") || {}).value || "").trim();
-  const email = (($("#user-new-email") || {}).value || "").trim();
-  const pw = ($("#user-new-pw") || {}).value || "";
-  const role = (($("#user-new-role") || {}).value || "").trim() || "viewer";
-  if (!name || !pw) {
+  const username = (($("#user-create-user") || {}).value || "").trim();
+  const fullName = (($("#user-create-name") || {}).value || "").trim();
+  const email = (($("#user-create-email") || {}).value || "").trim();
+  const note = (($("#user-create-note") || {}).value || "").trim();
+  const pw = ($("#user-create-pw") || {}).value || "";
+  const roleChecked = document.querySelector(
+    '#arv-create-user-form input[name="user-create-role"]:checked'
+  );
+  const role = (roleChecked && roleChecked.value ? roleChecked.value : "viewer").trim() || "viewer";
+  if (!username || !pw) {
     setUsersStatus("Username and password are required.", "status-err");
     return;
   }
   setUsersStatus("Creating…", "muted");
-  const { ok, data, error } = await api("/api/users", {
+  const { ok, error } = await api("/api/users", {
     method: "POST",
-    body: { username: name, password: pw, role, email },
+    body: { username, password: pw, role, email, full_name: fullName, note },
   });
   if (!ok) {
     setUsersStatus(`✗ ${error}`, "status-err");
     return;
   }
-  setUsersStatus(`✓ Created ${name}.`, "status-ok");
+  arvCloseModals();
   const set = (id, v) => {
     const el = document.getElementById(id);
     if (el) el.textContent = v || "—";
   };
-  set("arv-cred-user", name);
-  set("arv-cred-email", email);
+  set("arv-cred-user", username);
+  set("arv-cred-email", email || "—");
   const pwEl = $("#arv-cred-pw");
   if (pwEl) pwEl.textContent = pw;
-  if ($("#user-new-name")) $("#user-new-name").value = "";
-  if ($("#user-new-email")) $("#user-new-email").value = "";
-  if ($("#user-new-pw")) $("#user-new-pw").value = "";
   await loadUsers();
+  showToast(`Created ${username}`, "ok");
   arvOpenModal("arv-cred");
 }
 
@@ -1771,6 +2108,23 @@ async function onDeleteUser(username) {
   });
 }
 
+function closeArvPeopleMenus() {
+  $$("#tab-tokens .arv-menu").forEach((m) => m.classList.add("hidden"));
+  $$("#tab-tokens .arv-menu-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
+
+function toggleArvPeopleMenu(btn) {
+  const wrap = btn.closest(".arv-menu-wrap");
+  const menu = wrap ? wrap.querySelector(".arv-menu") : null;
+  if (!menu) return;
+  const willOpen = menu.classList.contains("hidden");
+  closeArvPeopleMenus();
+  if (willOpen) {
+    menu.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+  }
+}
+
 function onRegisterPanelClick(ev) {
   const btn = ev.target.closest("[data-reg]");
   if (!btn) return;
@@ -1778,6 +2132,32 @@ function onRegisterPanelClick(ev) {
   if (kind === "token-actions") return; // token buttons stop their own events
   const row = btn.closest("[data-reg-name]");
   const name = btn.dataset.name || (row ? row.dataset.regName : "");
+  if (kind === "menu") {
+    ev.stopPropagation();
+    toggleArvPeopleMenu(btn);
+    return;
+  }
+  if (kind === "role-pick") {
+    ev.stopPropagation();
+    closeArvPeopleMenus();
+    if (btn.dataset.role) onUpdateUserRole(name, btn.dataset.role);
+    return;
+  }
+  if (kind === "tok-act") {
+    ev.stopPropagation();
+    closeArvPeopleMenus();
+    const t = tokCache.find((tk) => tk.id === btn.dataset.id);
+    if (!t) return;
+    const act = btn.dataset.tokAct;
+    if (act === "copy") onCopyToken(t);
+    else if (act === "rotate") onRotateToken(t);
+    else if (act === "edit") onEditToken(t);
+    else if (act === "pause") onPauseToken(t.id, t.name);
+    else if (act === "resume") onResumeToken(t.id, t.name);
+    else if (act === "delete") onDeleteToken(t.id, t.name);
+    return;
+  }
+  closeArvPeopleMenus();
   if (kind === "details") {
     openPersonModal(name);
   } else if (kind === "toggle") {
@@ -1795,6 +2175,21 @@ function onRegisterRoleChange(ev) {
 }
 
 async function onRequestsPanelClick(ev) {
+  const rolePick = ev.target.closest("[data-req-role-pick]");
+  if (rolePick) {
+    const rid = rolePick.dataset.reqRolePick;
+    const wrap = rolePick.closest(".people-item");
+    if (wrap) {
+      wrap.querySelectorAll("[data-req-role-pick]").forEach((b) => {
+        const on = b === rolePick;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      const hid = wrap.querySelector(`[data-req-role="${rid}"]`);
+      if (hid) hid.value = rolePick.dataset.role || "viewer";
+    }
+    return;
+  }
   const approveId = ev.target.closest("[data-req-approve]");
   const denyId = ev.target.closest("[data-req-deny]");
   if (approveId) {
@@ -1919,6 +2314,7 @@ async function onCreateToken(e) {
   }
   status.textContent = "Creating…";
   status.className = "mem-status muted";
+  if (tokForUser && tokForUser !== "__unassigned__") body.for_user = tokForUser;
   const { ok, data, error } = await api("/api/tokens", { method: "POST", body });
   if (!ok) {
     status.textContent = `✗ ${error}`;
@@ -3490,6 +3886,13 @@ function populateMemoryFilters() {
   fill($("#store-scope"), SCHEMA.scopes, SCHEMA.defaults.default_scope || "global");
 }
 
+function syncMemStatusSeg() {
+  const val = (($("#mem-status-filter") || {}).value || "active");
+  $$("#mem-status-seg [data-status]").forEach((btn) => {
+    btn.classList.toggle("is-on", btn.dataset.status === val);
+  });
+}
+
 function updateFilterChips() {
   const host = $("#mem-filter-chips");
   if (!host) return;
@@ -3612,6 +4015,14 @@ async function loadMemories(opts = {}) {
   renderMemoryRows(memoryRowsCache);
   updatePager();
   const shown = memoryRowsCache.length;
+  const chip = $("#mem-count-chip");
+  if (chip) {
+    chip.hidden = false;
+    chip.textContent =
+      memTotal === 0
+        ? "0"
+        : `${Number(memTotal).toLocaleString()} · page ${memPage}/${memTotalPages}`;
+  }
   setMemStatus(
     memTotal === 0
       ? "No memories."
@@ -4755,7 +5166,24 @@ async function boot() {
   $("#mem-scope").addEventListener("change", resetAndLoad);
   if ($("#mem-days")) $("#mem-days").addEventListener("change", resetAndLoad);
   if ($("#mem-agent")) $("#mem-agent").addEventListener("change", resetAndLoad);
-  if ($("#mem-status-filter")) $("#mem-status-filter").addEventListener("change", resetAndLoad);
+  if ($("#mem-status-filter")) {
+    $("#mem-status-filter").addEventListener("change", () => {
+      syncMemStatusSeg();
+      resetAndLoad();
+    });
+  }
+  const statusSeg = $("#mem-status-seg");
+  if (statusSeg) {
+    statusSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-status]");
+      if (!btn) return;
+      const sel = $("#mem-status-filter");
+      if (sel) sel.value = btn.dataset.status;
+      syncMemStatusSeg();
+      resetAndLoad();
+    });
+    syncMemStatusSeg();
+  }
   if ($("#mem-mode")) $("#mem-mode").addEventListener("change", resetAndLoad);
   if ($("#mem-page-size")) {
     $("#mem-page-size").addEventListener("change", () => {
@@ -4838,6 +5266,9 @@ async function boot() {
     el.addEventListener("click", () => $("#bulk-edit-modal")?.classList.add("hidden"))
   );
   if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
+  window.matchMedia("(max-width: 768px)").addEventListener("change", (ev) => {
+    if (!ev.matches) closeMemoryPreview();
+  });
   if ($("#store-content")) {
     $("#store-content").addEventListener("input", debounce(updateStorePreview, 120));
   }
@@ -4917,38 +5348,90 @@ async function boot() {
     $("#wh-managed").addEventListener("click", onWebhooksPanelClick);
     $("#wh-managed").addEventListener("change", onWebhookToggle);
   }
-  if ($("#arv-add-form")) $("#arv-add-form").addEventListener("submit", onAddUser);
-  if ($("#arv-search")) {
-    $("#arv-search").addEventListener(
+  if ($("#user-create-open")) $("#user-create-open").addEventListener("click", openCreateUserModal);
+  if ($("#arv-create-user-form")) $("#arv-create-user-form").addEventListener("submit", onAddUser);
+  if ($("#user-create-role-field")) {
+    $("#user-create-role-field").addEventListener("change", syncUserCreateRoleHint);
+  }
+  if ($("#user-create-gen")) {
+    $("#user-create-gen").addEventListener("click", () => {
+      const el = $("#user-create-pw");
+      if (el) el.value = generateArvPassword();
+    });
+  }
+  $$("#users-section-seg [data-users-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setUsersSectionView(btn.dataset.usersView || "people"));
+  });
+  if ($("#tok-for-user")) {
+    $("#tok-for-user").addEventListener("change", (e) => {
+      tokForUser = e.target.value || "__unassigned__";
+      regPage = 1;
+      loadTokens();
+    });
+  }
+  if ($("#arv-people-search")) {
+    $("#arv-people-search").addEventListener(
       "input",
       debounce((e) => {
-        regSearch = e.target.value || "";
-        regPage = 1;
-        renderRegister();
+        regPeopleSearch = e.target.value || "";
+        regPeoplePage = 1;
+        renderPeopleRegister();
       }, 120)
     );
   }
-  $$(".arv-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      $$(".arv-chip").forEach((c) => c.classList.remove("is-active"));
-      chip.classList.add("is-active");
-      regType = chip.dataset.type || "all";
-      regPage = 1;
-      renderRegister();
-    });
-  });
-  if ($("#arv-status")) {
-    $("#arv-status").addEventListener("change", (e) => {
-      regStatus = e.target.value || "";
-      regPage = 1;
-      renderRegister();
+  if ($("#arv-people-status-chips")) {
+    $("#arv-people-status-chips").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-people-status]");
+      if (!btn) return;
+      setPeopleStatusFilter(btn.dataset.peopleStatus ?? "");
     });
   }
-  if ($("#arv-body")) {
-    $("#arv-body").addEventListener("click", onRegisterPanelClick);
-    $("#arv-body").addEventListener("change", onRegisterRoleChange);
+  if ($("#arv-tokens-search")) {
+    $("#arv-tokens-search").addEventListener(
+      "input",
+      debounce((e) => {
+        regTokensSearch = e.target.value || "";
+        regPage = 1;
+        renderTokensRegister();
+      }, 120)
+    );
   }
-  if ($("#arv-req-body")) $("#arv-req-body").addEventListener("click", onRequestsPanelClick);
+  if ($("#arv-tokens-status-chips")) {
+    $("#arv-tokens-status-chips").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-tokens-status]");
+      if (!btn) return;
+      setTokensStatusFilter(btn.dataset.tokensStatus ?? "");
+    });
+  }
+  if ($("#arv-people-body")) {
+    $("#arv-people-body").addEventListener("click", onRegisterPanelClick);
+    $("#arv-people-body").addEventListener("click", onRequestsPanelClick);
+  }
+  if (!window.__arvPeopleMenuDismiss) {
+    window.__arvPeopleMenuDismiss = true;
+    document.addEventListener("click", (ev) => {
+      if (ev.target.closest("#tab-tokens .arv-menu-wrap")) return;
+      closeArvPeopleMenus();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeArvPeopleMenus();
+    });
+  }
+  if ($("#arv-tokens-body")) {
+    $("#arv-tokens-body").addEventListener("click", onRegisterPanelClick);
+  }
+  if ($("#arv-people-page-prev")) {
+    $("#arv-people-page-prev").addEventListener("click", () => {
+      regPeoplePage = Math.max(1, regPeoplePage - 1);
+      renderPeopleRegister();
+    });
+  }
+  if ($("#arv-people-page-next")) {
+    $("#arv-people-page-next").addEventListener("click", () => {
+      regPeoplePage += 1;
+      renderPeopleRegister();
+    });
+  }
   if ($("#tok-page-prev")) {
     $("#tok-page-prev").addEventListener("click", () => {
       regPage = Math.max(1, regPage - 1);
@@ -4988,10 +5471,8 @@ async function boot() {
   }
   if ($("#arv-reset-gen")) {
     $("#arv-reset-gen").addEventListener("click", () => {
-      const words = ["tense", "vqlk", "4mu7", "rd", "92fw", "kilo", "meant", "plank"];
-      const pick = () => words[Math.floor(Math.random() * words.length)];
       const el = $("#arv-reset-pw");
-      if (el) el.value = `${pick()}-${pick()}-${pick()}-${pick()}`;
+      if (el) el.value = generateArvPassword();
     });
   }
   if ($("#arv-cred-copy")) {

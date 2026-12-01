@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
 from .oauth_store import ACCESS_PREFIX, OAuthTokenStore
 from .public_url import mcp_resource, trust_proxy as _trust_proxy
-from .users import ROLE_SCOPES, UserStore
+from .users import ROLE_SCOPES, UsersUnavailable, UserStore
 
 COOKIE_NAME = "memory_session"
 SESSION_TTL = 60 * 60 * 24 * 2
@@ -108,14 +108,20 @@ def verify(attempt_user: str, attempt_password: str) -> bool:
         attempt_password or "", _password()
     ):
         return True
-    return UserStore().verify(attempt_user or "", attempt_password or "") is not None
+    try:
+        return UserStore().verify(attempt_user or "", attempt_password or "") is not None
+    except UsersUnavailable:
+        return False
 
 
 def user_role(attempt_user: str) -> Optional[str]:
     """Role for a session user: admin for the env admin, else the stored role."""
     if _const_eq(attempt_user or "", username()):
         return "admin"
-    u = UserStore().get(attempt_user or "")
+    try:
+        u = UserStore().get(attempt_user or "")
+    except UsersUnavailable:
+        return None
     if u and not u.disabled:
         return u.role
     return None

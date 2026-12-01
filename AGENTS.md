@@ -3,6 +3,8 @@
 - For UI redesign work, only modify sample files (`sample-design.html`, `sample-design.css`, `sample-capture.html`, and plan docs) unless explicitly asked; keep production `index.html` and `app.js` unchanged.
 - Use a sample-first workflow: build and review the `/sample` mockup before porting changes to production.
 - API guide and skill-prompt content should be written for LLM clarity with step-by-step MCP and HTTP setup paths.
+- For personal GitHub (`gh`, pushes, PRs), use **Shivam-20** only—not **s-iwell** or default `github.com` (investwell). SSH remotes: `git@github-shivam20:Shivam-20/<repo>.git`.
+- Create git commits and pushes only when the user explicitly asks.
 
 ## Learned Workspace Facts
 
@@ -13,6 +15,11 @@
 - Search modes: `hybrid` (default), `semantic` (meaning), `keyword`. CLI `memory search "…" --mode semantic`; HTTP `?mode=semantic`; MCP `memory_search(..., mode="semantic")`.
 - Phase 5 (in repo): `GET /metrics`, `MEMORY_RATE_LIMIT_PER_MIN`, PWA, `memory mirror-export|mirror-import`, `memory import-notes`, `memory telegram-run` via telegram-gateway. RD: `rd/phase-5-integrations.md`.
 - Deploy target is OCI: SSH `ubuntu@100.78.111.76` (Tailscale; public `:22` is REJECT) → `/opt/memory`, unit `memory-ui.service`, public `https://llmcontext.duckdns.org`. Deploy with `./scripts/deploy-oci.sh sync` (or `push`); guide in `references/deploy-oci.md`.
+- GitHub canonical repo is **Shivam-20/cloud-memory** (redirects may still accept the old memory repo URL).
+- Local web UI dev port **8787** (`memory ui --no-browser --port 8787`; `MEMORY_UI_PORT` in `~/.config/memory/local-ui.env`).
+- Local prod-parity: sync `~/.config/memory/` from OCI (`config.toml`, `creds.db`, `tokens.db`, `oauth.db`, `local-ui.env`); Atlas Network Access must allow the Mac’s public IP for Mongo locally. Web users live in Mongo (`users` + `signup_requests`); leftover SQLite `users.db` is imported once then renamed `users.db.migrated-to-mongo`.
+- Users People list includes pending signup requests as rows (Approve / Deny). Do not add a separate Access requests card (`#requests-panel` was removed).
+- Signed-in UI chrome is Material (`.app-page`, 1080px, 40/44px pills, sentence case). Ledger CSS in `reading-room.css` is leftover; override it at the file end with `#tab-*`.
 
 ## Memory model
 

@@ -32,6 +32,17 @@ def store(token_dir):
     return TokenStore()
 
 
+def test_list_filters_for_user(store) -> None:
+    a, _ = store.create(name="a", scopes=["memory:read"], for_user="alice")
+    b, _ = store.create(name="b", scopes=["memory:read"], for_user="bob")
+    legacy, _ = store.create(name="legacy", scopes=["memory:read"])
+    assert len(store.list(for_user="alice")) == 1
+    assert store.list(for_user="alice")[0].id == a.id
+    assert len(store.list(for_user="__unassigned__")) == 1
+    assert store.list(for_user="__unassigned__")[0].id == legacy.id
+    assert len(store.list()) == 3
+
+
 def test_create_and_verify(store) -> None:
     rec, plaintext = store.create(
         name="bot", scopes=["memory:read", "memory:write"]

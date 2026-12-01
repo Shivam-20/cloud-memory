@@ -6,9 +6,11 @@ import pytest
 
 from memory_mcp.web.users import (
     ROLE_SCOPES,
+    SignupStore,
     UserStore,
     hash_password,
     normalize_role,
+    users_path,
     verify_password,
 )
 
@@ -59,3 +61,52 @@ def test_role_scopes():
     assert ROLE_SCOPES["viewer"] == ["memory:read"]
     assert "memory:write" in ROLE_SCOPES["editor"]
     assert "admin" in ROLE_SCOPES["admin"]
+
+
+def test_signup_approve_and_deny():
+    reqs = SignupStore()
+    rec = reqs.request(username="dana", password="pw", full_name="Dana", note="please")
+    assert rec.status == "pending"
+    assert len(reqs.list_pending()) == 1
+    user = reqs.approve(rec.id, "editor")
+    assert user is not None and user.role == "editor"
+    assert UserStore().verify("dana", "pw") is not None
+    assert reqs.list_pending() == []
+
+    rec2 = reqs.request(username="erin", password="pw")
+    assert reqs.deny(rec2.id) is True
+    assert reqs.approve(rec2.id) is None
+    assert UserStore().get("erin") is None
+
+
+def test_sqlite_users_db_migrates_once(tmp_path, monkeypatch):
+    import sqlite3
+
+    import mongomock
+
+    from memory_mcp.web import users as users_mod
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    sqlite_path = users_path()
+    conn = sqlite3.connect(str(sqlite_path))
+    conn.execute(
+        "CREATE TABLE users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, "
+        "role TEXT NOT NULL, created_at INTEGER NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, "
+        "full_name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', "
+        "note TEXT NOT NULL DEFAULT '', last_login_at INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO users (username, password_hash, role, created_at, disabled) "
+        "VALUES (?, ?, ?, ?, 0)",
+        ("migrated", hash_password("oldpw"), "editor", 1_700_000_000),
+    )
+    conn.commit()
+    conn.close()
+
+    users_mod.bind_mongo_client(mongomock.MongoClient(), db="migrate_test")
+    s = UserStore()
+    got = s.get("migrated")
+    assert got is not None and got.role == "editor"
+    assert s.verify("migrated", "oldpw") is not None
+    assert sqlite_path.with_name("users.db.migrated-to-mongo").is_file()
+    assert not sqlite_path.is_file()

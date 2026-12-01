@@ -462,6 +462,41 @@ mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: in
 
 .panel { display: none; animation: fade 0.18s ease; }
 .panel--active { display: block; }
+body.tab-memories {
+  overflow: hidden;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+body.tab-memories .app-header,
+body.tab-memories .tabs,
+body.tab-memories .nav-bar {
+  flex-shrink: 0;
+}
+body.tab-memories .app-shell,
+body.tab-memories .content,
+body.tab-memories .panels,
+body.tab-memories #tab-memories.panel--active {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+body.tab-memories .content {
+  align-items: stretch;
+  padding-top: 12px;
+  padding-bottom: 12px;
+  max-width: none;
+}
+body.tab-memories .mem-status.status-info,
+body.tab-memories .mem-status.status-dim {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
 @keyframes fade { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 
 /* ── Sidebar ───────────────────────────────────────────────────────────── */
@@ -1368,6 +1403,44 @@ body {
 /* Memories layout */
 .mem-search { flex: 1 1 200px; min-width: 140px; }
 .mem-list-pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+/* Memories split: list scrolls; pager sits flush at bottom (no dead band). */
+.memv-pane > .mem-list-pane {
+  min-height: 0;
+  height: auto;
+  max-height: none;
+  align-self: stretch;
+  gap: 0;
+}
+.memv-pane .memv-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.memv-pane .memv-list #mem-list.mem-list {
+  max-height: none;
+  overflow: visible;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.memv-pane .pager.memv-pager {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 2px 4px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.memv-pane .pager.memv-pager .pager-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0 2px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .mem-list {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1476,6 +1549,10 @@ body {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  height: 100%;
+}
+.memv-detail .mem-detail-wrap {
+  max-height: none; /* cancel legacy table-era preview cap (460px) */
 }
 .mem-detail-wrap {
   flex: 1;
@@ -1552,6 +1629,9 @@ body {
 }
 .mem-detail-scroll .memv-detail-body {
   padding: 0;
+  flex: none;
+  overflow: visible;
+  min-height: 0;
 }
 .mem-detail-more {
   position: relative;
@@ -1619,6 +1699,10 @@ body {
   white-space: normal;
   margin: 0;
   flex: 1;
+}
+.mem-detail-scroll > .mem-detail.md-body {
+  flex: none;
+  overflow: visible;
 }
 .md-body h1, .md-body h2, .md-body h3 { margin: 0.8em 0 0.35em; font-weight: 600; }
 .md-body h1 { font-size: 1.25rem; }
@@ -1798,30 +1882,12 @@ body {
     border-top: 1px solid var(--border);
   }
 
-  /* Memories: list full; preview as overlay drawer */
-  .mem-body { grid-template-columns: 1fr; }
-  .mem-detail-wrap {
-    display: none;
-    position: fixed;
-    inset: 0;
-    z-index: 30;
-    max-height: none;
-    border-radius: 0;
-    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0));
-  }
-  body.mem-preview-open .mem-detail-wrap {
-    display: flex;
-    /* Leave room for bottom tabs so nav stays usable */
-    bottom: var(--bottom-nav-h);
-    z-index: 35;
-  }
-  /* Keep tabs visible under preview (do not hide nav) */
+  /* Keep tabs visible under memory preview (do not hide nav) */
   body.mem-preview-open .tabs {
     visibility: visible !important;
     display: flex !important;
     z-index: 40;
   }
-  .mem-back-btn { display: inline-flex !important; }
 
   .tok-card-list { display: flex; }
   .tok-table-wrap { display: none; }
@@ -1838,8 +1904,6 @@ body {
 }
 
 @media (min-width: 641px) and (max-width: 899px) {
-  .mem-body { grid-template-columns: 1fr; }
-  .memv-pane { max-height: min(70vh, 640px); }
   .tok-card-list { display: flex; }
   .tok-table-wrap { display: none; }
 }

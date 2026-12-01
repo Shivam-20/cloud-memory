@@ -281,6 +281,7 @@ class TokenRecord:
     last_used_ip: Optional[str]
     allowed_ips: List[str]
     created_by: str
+    for_user: str = ""
     memory_access: str = DEFAULT_MEMORY_ACCESS
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
@@ -313,6 +314,7 @@ class TokenRecord:
             "last_used_ip": self.last_used_ip,
             "allowed_ips": list(self.allowed_ips),
             "created_by": self.created_by,
+            "for_user": self.for_user or "",
             "memory_access": self.memory_access,
             "allowed_projects": list(self.allowed_projects or []),
             "allowed_tags": list(self.allowed_tags or []),
@@ -415,6 +417,10 @@ class TokenStore:
             conn.execute(
                 "ALTER TABLE api_tokens ADD COLUMN scope_acl INTEGER NOT NULL DEFAULT 0"
             )
+        if "for_user" not in cols:
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN for_user TEXT NOT NULL DEFAULT ''"
+            )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
         )
@@ -457,6 +463,7 @@ class TokenStore:
             last_used_ip=row["last_used_ip"],
             allowed_ips=list(allowed or []),
             created_by=row["created_by"] or "",
+            for_user=(row["for_user"] if "for_user" in row.keys() else "") or "",
             memory_access=(
                 (row["memory_access"] if "memory_access" in row.keys() else None)
                 or DEFAULT_MEMORY_ACCESS
@@ -476,6 +483,7 @@ class TokenStore:
         expires_at: Optional[int] = None,
         allowed_ips: Optional[Sequence[str]] = None,
         created_by: str = "admin",
+        for_user: str = "",
         memory_access: str = DEFAULT_MEMORY_ACCESS,
         allowed_projects: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
@@ -520,6 +528,7 @@ class TokenStore:
             last_used_ip=None,
             allowed_ips=ip_list,
             created_by=created_by or "admin",
+            for_user=(for_user or "").strip(),
             memory_access=access,
             allowed_projects=project_list,
             allowed_tags=tag_list,
@@ -532,9 +541,9 @@ class TokenStore:
                 INSERT INTO api_tokens (
                   id, name, token_hash, token_prefix, scopes, expires_at,
                   created_at, revoked_at, last_used_at, last_used_ip,
-                  allowed_ips, created_by, memory_access,
+                  allowed_ips, created_by, for_user, memory_access,
                   allowed_projects, allowed_tags, allowed_memory_scopes, scope_acl
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -546,6 +555,7 @@ class TokenStore:
                     rec.created_at,
                     json.dumps(rec.allowed_ips),
                     rec.created_by,
+                    rec.for_user,
                     rec.memory_access,
                     json.dumps(rec.allowed_projects),
                     json.dumps(rec.allowed_tags),
@@ -559,12 +569,18 @@ class TokenStore:
             pass
         return rec, plaintext
 
-    def list(self) -> List[TokenRecord]:
+    def list(self, *, for_user: Optional[str] = None) -> List[TokenRecord]:
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT * FROM api_tokens ORDER BY created_at DESC"
             ).fetchall()
-        return [self._row_to_record(r) for r in rows]
+        out = [self._row_to_record(r) for r in rows]
+        if for_user is None:
+            return out
+        needle = (for_user or "").strip()
+        if needle == "__unassigned__":
+            return [t for t in out if not (t.for_user or "").strip()]
+        return [t for t in out if (t.for_user or "").strip() == needle]
 
     def expiring(
         self, *, days: int = 7, include_expired: bool = False
