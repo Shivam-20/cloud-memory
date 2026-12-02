@@ -19,7 +19,7 @@
 - Local web UI dev port **8787** (`memory ui --no-browser --port 8787`; `MEMORY_UI_PORT` in `~/.config/memory/local-ui.env`).
 - Local prod-parity: sync `~/.config/memory/` from OCI (`config.toml`, `creds.db`, `tokens.db`, `oauth.db`, `local-ui.env`); Atlas Network Access must allow the Mac’s public IP for Mongo locally. Web users live in Mongo (`users` + `signup_requests`); leftover SQLite `users.db` is imported once then renamed `users.db.migrated-to-mongo`.
 - Users People list includes pending signup requests as rows (Approve / Deny). Do not add a separate Access requests card (`#requests-panel` was removed).
-- Signed-in UI chrome is Material (`.app-page`, 1080px, 40/44px pills, sentence case). Ledger CSS in `reading-room.css` is leftover; override it at the file end with `#tab-*`.
+- Signed-in UI chrome is Material (`.app-page`, 1080px, sentence case). Main nav uses 48px primary tabs with an oxide underline on the active item; below 720px, Skill and Help fold into a top-bar **More** menu. Ledger CSS in `reading-room.css` is leftover; override it at the file end with `#tab-*`.
 
 ## Memory model
 

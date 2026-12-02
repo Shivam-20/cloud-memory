@@ -119,3 +119,9 @@ data/
 .cursor/
 .omo/
 .wrangler/
+
+# Playwright UI e2e artifacts
+.tmp/
+playwright-report/
+test-results/
+scripts/ui-e2e/node_modules/

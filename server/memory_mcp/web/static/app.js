@@ -1360,13 +1360,15 @@ function emailOrRoleNote(e) {
   return e.full_name || "web sign-in";
 }
 
-function regPeoplePersonSub(u) {
-  const parts = [];
+function regPeopleDisplayName(u) {
   const full = (u.full_name || "").trim();
-  if (full && full.toLowerCase() !== (u.username || "").toLowerCase()) parts.push(full);
-  const email = (u.email || "").trim();
-  if (email) parts.push(email);
-  return parts.join(" · ");
+  const cleaned = full.replace(/\s*\((viewer|editor|admin)\)\s*$/i, "").trim();
+  if (cleaned) return cleaned;
+  return (u.username || "").trim() || "user";
+}
+
+function regPeopleEmailLine(u) {
+  return (u.email || "").trim();
 }
 
 const REG_PEOPLE_ROLE_HINT = {
@@ -1374,12 +1376,6 @@ const REG_PEOPLE_ROLE_HINT = {
   editor: "Memories · read, write, delete",
   admin: "Full admin · Configure, Users, Audit",
 };
-
-function regPeopleNoteLine(u) {
-  const note = (u.note || "").trim();
-  if (!note) return "";
-  return note.length > 56 ? `${note.slice(0, 53)}…` : note;
-}
 
 function regPeopleRoleAssist(role) {
   const key = ["viewer", "editor", "admin"].includes(role) ? role : "viewer";
@@ -1400,9 +1396,9 @@ function regPeopleRoleMenuItems(u) {
 function regPeopleRowHTML(u) {
   const standing = regDerivedStatus({ ...u, kind: "user" });
   const quiet = standing !== "active" && standing !== "expiring";
-  const sub = regPeoplePersonSub(u);
-  const noteLine = regPeopleNoteLine(u);
-  const initials = escapeHtml(regInitials(u.username));
+  const display = regPeopleDisplayName(u);
+  const email = regPeopleEmailLine(u);
+  const initials = escapeHtml(regInitials(display));
   const standingLabel = standing === "active" ? "Active" : standing === "disabled" ? "Disabled" : standing;
   const standingHTML = `<span class="people-status people-status--${standing}${standing === "disabled" ? " people-status--strike" : ""}">${escapeHtml(standingLabel)}</span>`;
   const signIn = u.last_login_at ? escapeHtml(regFmtLast(u.last_login_at)) : "Never signed in";
@@ -1418,13 +1414,15 @@ function regPeopleRowHTML(u) {
       <button type="button" class="arv-menu-item arv-menu-item--danger" role="menuitem" data-reg="delete" data-name="${escapeHtml(u.username)}">Delete</button>
     </div>
   </div>`;
+  const roleLabel = ["viewer", "editor", "admin"].includes(u.role)
+    ? u.role.charAt(0).toUpperCase() + u.role.slice(1)
+    : "Viewer";
   return `<li class="people-item arv-row arv-row--person${quiet ? " arv-row--quiet" : ""}" role="listitem" data-reg-kind="user" data-reg-name="${escapeHtml(u.username)}" data-reg-id="${escapeHtml(u.username)}">
     <div class="people-item__identity">
       <span class="people-avatar" aria-hidden="true">${initials}</span>
       <div class="people-item__text">
-        <span class="people-item__name">${escapeHtml(u.username)}</span>
-        ${sub ? `<span class="people-item__meta">${escapeHtml(sub)}</span>` : ""}
-        ${noteLine ? `<span class="people-item__note">${escapeHtml(noteLine)}</span>` : ""}
+        <span class="people-item__name">${escapeHtml(display)} <span class="people-item__role-inline">${escapeHtml(roleLabel)}</span></span>
+        ${email ? `<span class="people-item__email">${escapeHtml(email)}</span>` : `<span class="people-item__email">@${escapeHtml(u.username)}</span>`}
       </div>
     </div>
     <div class="people-item__role">${regPeopleRoleAssist(u.role)}</div>
@@ -2673,15 +2671,16 @@ function auditRowHtml(r) {
   const failed = r.outcome === "failure";
   const outcomeClass = failed ? "audv-outcome--fail" : "audv-outcome--ok";
   const outcomeLabel = failed ? "failed" : "success";
+  const outcomeTitle = failed ? "failed" : "success";
   return `
     <td class="audv-time">${escapeHtml(relativeTime(r.ts))}</td>
     <td class="audv-actor"><span class="audv-kind ${kindClass}">${escapeHtml(kind)}</span> ${escapeHtml(r.actor_name || "—")}</td>
-    <td><code class="audv-action">${escapeHtml(r.action || "—")}</code></td>
+    <td class="audv-action-cell"><code class="audv-action">${escapeHtml(r.action || "—")}</code></td>
     <td class="audv-resource muted small">${escapeHtml(resource)}</td>
-    <td><span class="audv-outcome ${outcomeClass}">${escapeHtml(outcomeLabel)}</span></td>`;
+    <td class="audv-outcome-cell"><span class="audv-outcome ${outcomeClass}" title="${escapeHtml(outcomeTitle)}">${escapeHtml(outcomeLabel)}</span></td>`;
 }
 
-const AUDIT_ACTOR_CHIP_LIMIT = 6;
+const AUDIT_ACTOR_CHIP_LIMIT = 8;
 
 function normalizeAuditActorDisplay(name) {
   let n = String(name ?? "").trim();
@@ -2768,7 +2767,7 @@ function renderAuditActors(res, listRows = []) {
     if (!name) return;
     const o = document.createElement("option");
     o.value = name;
-    o.textContent = `${normalizeAuditActorDisplay(name)} (${a.count})`;
+    o.textContent = normalizeAuditActorDisplay(name);
     if (name === cur) o.selected = true;
     sel.appendChild(o);
   });
@@ -2834,7 +2833,7 @@ function renderAuditActors(res, listRows = []) {
     hint.className = "audv-actors-hint muted small";
     hint.textContent =
       extra > 0
-        ? `Showing top ${chipActors.length} of ${mergedActors.length} actors · use the Actor dropdown for the full list.`
+        ? `${mergedActors.length} actors · Actor menu has the rest.`
         : "Quick filter by actor in this window.";
     host.appendChild(hint);
   }
