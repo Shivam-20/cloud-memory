@@ -1,26 +1,33 @@
 """Best-effort webhook delivery with a small in-memory delivery log.
 
 Targets are the host-level ``MEMORY_WEBHOOK_URL`` (env, always on when set)
-plus admin-managed webhooks stored in the SQLite tokens.db (``webhooks``
-table). Every attempt (success, failure, or skipped-when-unset) is recorded
-in a bounded in-memory deque and exposed read-only via ``GET /api/webhooks``
-for the admin UI.
+plus admin-managed webhooks stored in the Mongo ``webhooks`` collection.
+Every attempt (success, failure, or skipped-when-unset) is recorded in a
+bounded in-memory deque and exposed read-only via ``GET /api/webhooks`` for
+the admin UI.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
-import sqlite3
 import threading
 import time
 import urllib.request
 import uuid
 from collections import deque
-from contextlib import closing
 from typing import Any, Deque, Dict, List, Optional
 
-from .config import config_dir
+from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
+
+from . import mongo_db, sqlite_migration
+from .mongo_db import StoreUnavailable
+
+log = logging.getLogger(__name__)
+
+WEBHOOKS_COLLECTION = "webhooks"
 
 _LOG: Deque[Dict[str, Any]] = deque(maxlen=100)
 _LOCK = threading.Lock()
@@ -94,21 +101,15 @@ def _matches(hook: Dict[str, Any], event: str) -> bool:
     return not events or event in events
 
 
-def _row_to_hook(row: sqlite3.Row, *, include_secret: bool = False) -> Dict[str, Any]:
-    try:
-        events = json.loads(row["events"] or "[]")
-    except (TypeError, ValueError):
-        events = []
-    try:
-        secret = row["secret"]
-    except (KeyError, IndexError):
-        secret = None
+def _doc_to_hook(doc: Dict[str, Any], *, include_secret: bool = False) -> Dict[str, Any]:
+    events = doc.get("events") or []
+    secret = doc.get("secret")
     hook = {
-        "id": row["id"],
-        "url": row["url"],
+        "id": doc["_id"],
+        "url": doc.get("url") or "",
         "events": [str(e) for e in events if isinstance(e, str)],
-        "enabled": bool(row["enabled"]),
-        "created_at": row["created_at"],
+        "enabled": bool(doc.get("enabled")),
+        "created_at": doc.get("created_at"),
         # The secret itself never leaves the server; the UI shows whether one
         # is set, and delivery sends it as the X-Webhook-Secret header.
         "secret_set": bool(secret),
@@ -118,33 +119,21 @@ def _row_to_hook(row: sqlite3.Row, *, include_secret: bool = False) -> Dict[str,
     return hook
 
 
+def _setup(db: Any) -> None:
+    db[WEBHOOKS_COLLECTION].create_index("seq")
+    sqlite_migration.migrate_tokens_db(db)
+
+
 class WebhookStore:
-    """Admin-managed webhook targets in the same SQLite file as API tokens."""
+    """Admin-managed webhook targets (Mongo ``webhooks``)."""
 
     def __init__(self, path: Optional[str] = None):
-        self._path = path or str(config_dir() / "tokens.db")
+        # ``path`` is ignored (kept so older tests/callers still construct).
+        self._path = path
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS webhooks (
-              id TEXT PRIMARY KEY,
-              url TEXT NOT NULL,
-              events TEXT NOT NULL DEFAULT '[]',
-              enabled INTEGER NOT NULL DEFAULT 1,
-              created_at INTEGER NOT NULL,
-              secret TEXT
-            )
-            """
-        )
-        # databases created before secrets existed get the column added in place
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(webhooks)").fetchall()}
-        if "secret" not in cols:
-            conn.execute("ALTER TABLE webhooks ADD COLUMN secret TEXT")
-        return conn
+    @staticmethod
+    def _coll() -> Any:
+        return mongo_db.ensure_once("webhooks", _setup)[WEBHOOKS_COLLECTION]
 
     def add(
         self,
@@ -156,38 +145,24 @@ class WebhookStore:
         u = _validate_url(url)
         ev = _validate_events(events)
         sec = _validate_secret(secret)
-        hook = {
-            "id": uuid.uuid4().hex[:12],
+        doc = {
+            "_id": uuid.uuid4().hex[:12],
             "url": u,
             "events": ev,
             "enabled": bool(enabled),
             "created_at": int(time.time()),
             "secret": sec,
+            "seq": time.time_ns() // 1000,
         }
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO webhooks (id, url, events, enabled, created_at, secret)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (hook["id"], hook["url"], json.dumps(hook["events"]),
-                 int(hook["enabled"]), hook["created_at"], hook["secret"]),
-            )
-        return {k: v for k, v in hook.items() if k != "secret"} | {"secret_set": bool(sec)}
+        self._coll().insert_one(doc)
+        return _doc_to_hook(doc)
 
     def list(self) -> List[Dict[str, Any]]:
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT id, url, events, enabled, created_at, secret FROM webhooks"
-                " ORDER BY rowid"
-            ).fetchall()
-        return [_row_to_hook(r) for r in rows]
+        return [_doc_to_hook(d) for d in self._coll().find({}).sort("seq", 1)]
 
     def get(self, hook_id: str) -> Optional[Dict[str, Any]]:
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT id, url, events, enabled, created_at, secret FROM webhooks WHERE id = ?",
-                (hook_id,),
-            ).fetchone()
-        return _row_to_hook(row) if row else None
+        doc = self._coll().find_one({"_id": hook_id})
+        return _doc_to_hook(doc) if doc else None
 
     def update(
         self,
@@ -198,47 +173,29 @@ class WebhookStore:
         enabled: Optional[bool] = None,
         secret: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        current = self.get(hook_id)
-        if not current:
-            return None
+        fields: Dict[str, Any] = {}
         if url is not None:
-            current["url"] = _validate_url(url)
+            fields["url"] = _validate_url(url)
         if events is not None:
-            current["events"] = _validate_events(events)
+            fields["events"] = _validate_events(events)
         if enabled is not None:
-            current["enabled"] = bool(enabled)
+            fields["enabled"] = bool(enabled)
         # None keeps the stored secret; "" clears it; a value replaces it
-        replace_secret = secret is not None
-        new_secret = _validate_secret(secret) if replace_secret else None
-        with closing(self._connect()) as conn, conn:
-            if replace_secret:
-                conn.execute(
-                    "UPDATE webhooks SET url = ?, events = ?, enabled = ?, secret = ?"
-                    " WHERE id = ?",
-                    (current["url"], json.dumps(current["events"]),
-                     int(current["enabled"]), new_secret, hook_id),
-                )
-            else:
-                conn.execute(
-                    "UPDATE webhooks SET url = ?, events = ?, enabled = ? WHERE id = ?",
-                    (current["url"], json.dumps(current["events"]),
-                     int(current["enabled"]), hook_id),
-                )
-        return self.get(hook_id)
+        if secret is not None:
+            fields["secret"] = _validate_secret(secret)
+        if not fields:
+            return self.get(hook_id)
+        doc = self._coll().find_one_and_update(
+            {"_id": hook_id}, {"$set": fields}, return_document=ReturnDocument.AFTER
+        )
+        return _doc_to_hook(doc) if doc else None
 
     def delete(self, hook_id: str) -> bool:
-        with closing(self._connect()) as conn, conn:
-            cur = conn.execute("DELETE FROM webhooks WHERE id = ?", (hook_id,))
-        return cur.rowcount > 0
+        return self._coll().delete_one({"_id": hook_id}).deleted_count > 0
 
     def _list_raw(self) -> List[Dict[str, Any]]:
         """Rows with secrets, for delivery only. Never exposed via the API."""
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT id, url, events, enabled, created_at, secret FROM webhooks"
-                " ORDER BY rowid"
-            ).fetchall()
-        return [_row_to_hook(r, include_secret=True) for r in rows]
+        return [_doc_to_hook(d, include_secret=True) for d in self._coll().find({}).sort("seq", 1)]
 
 
 def targets_for(event: str) -> List[Dict[str, Any]]:
@@ -251,7 +208,12 @@ def targets_for(event: str) -> List[Dict[str, Any]]:
     env = webhook_url()
     if env:
         out.append({"id": "env", "url": env, "source": "env"})
-    for hook in WebhookStore()._list_raw():
+    try:
+        managed = WebhookStore()._list_raw()
+    except (StoreUnavailable, PyMongoError):
+        log.warning("webhooks: managed targets unavailable", exc_info=True)
+        managed = []
+    for hook in managed:
         if hook["enabled"] and _matches(hook, event):
             out.append(
                 {

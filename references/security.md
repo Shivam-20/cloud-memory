@@ -156,9 +156,13 @@ tokens** for LLMs instead of sharing the admin password. See
 `references/api-tokens.md`.
 
 - Secrets are stored as PBKDF2-HMAC-SHA256 hashes (200k iterations, per-token
-  random salt, optional server pepper via `MEMORY_TOKEN_PEPPER`) in
-  `~/.config/memory/tokens.db` (0600). Legacy SHA-256 rows upgrade lazily on
-  first successful verify.
+  random salt, optional server pepper via `MEMORY_TOKEN_PEPPER`) in the Mongo
+  `api_tokens` collection. Legacy SHA-256 rows upgrade lazily on first
+  successful verify. Anyone with Atlas write access to this database can mint
+  or alter tokens, so Atlas users and Network Access are now the token-store
+  boundary (keep `MEMORY_TOKEN_PEPPER` set so a database dump alone is not
+  enough to brute-force secrets). Bearer checks fail closed when Mongo is
+  unreachable.
 - Plaintext is shown **once** at create time.
 - Scopes: `memory:read`, `memory:write`, `memory:delete` (config stays admin-cookie-only).
 - Optional per-token IP/CIDR allowlist; set `MEMORY_TRUST_PROXY=1` only behind a
@@ -230,7 +234,8 @@ can sign in with a browser instead of a copied API token:
   allow-list mismatch invalidates the OAuth access token immediately. Refresh
   rotation preserves the same source link and restrictions.
 - Codes expire in 60 s and are single-use. Tokens are opaque (`moa_…`), stored
-  only as SHA-256 hashes in `~/.config/memory/oauth.db` (0700/0600), bound to
+  only as SHA-256 hashes in the Mongo `oauth_tokens` collection (codes in
+  `oauth_codes`, both TTL-cleaned after expiry), bound to
   the MCP resource URL, and refresh tokens rotate on use. `POST /oauth/revoke`
   revokes them. OAuth tokens minted before restriction persistence was added
   have no source-token link and keep their previous role-derived semantics

@@ -61,17 +61,17 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
-def _bind_users_mongo():
-    """User accounts live in Mongo; unit tests use mongomock, not users.db."""
-    from memory_mcp.web import users as users_mod
+def _bind_server_mongo():
+    """Users, tokens, OAuth and webhooks live in Mongo; unit tests use mongomock."""
+    from memory_mcp import mongo_db
 
     if not HAS_MONGOMOCK:
         yield
-        users_mod.bind_mongo_client(None)
+        mongo_db.bind_test_client(None)
         return
-    users_mod.bind_mongo_client(mongomock.MongoClient(), db="test_memory")
+    mongo_db.bind_test_client(mongomock.MongoClient(), db="test_memory")
     yield
-    users_mod.bind_mongo_client(None)
+    mongo_db.bind_test_client(None)
 
 
 def _base_config() -> Config:

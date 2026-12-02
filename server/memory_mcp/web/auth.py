@@ -6,15 +6,28 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from .api_tokens import AuthIdentity, TokenStore, client_ip_from_request, ip_allowed, parse_bearer
+from pymongo.errors import PyMongoError
+
+from ..mongo_db import StoreUnavailable
+from .api_tokens import (
+    AuthIdentity,
+    TokenRecord,
+    TokenStore,
+    client_ip_from_request,
+    ip_allowed,
+    parse_bearer,
+)
 from .oauth_store import ACCESS_PREFIX, OAuthTokenStore
 from .public_url import mcp_resource, trust_proxy as _trust_proxy
 from .users import ROLE_SCOPES, UsersUnavailable, UserStore
+
+log = logging.getLogger(__name__)
 
 COOKIE_NAME = "memory_session"
 SESSION_TTL = 60 * 60 * 24 * 2
@@ -353,6 +366,15 @@ def _oauth_resource(request: Any) -> str:
     return mcp_resource(request)
 
 
+def _token_record(token_id: str) -> Optional[TokenRecord]:
+    """Token lookup for auth decisions; ``None`` (deny) when Mongo is unavailable."""
+    try:
+        return TokenStore().get(token_id)
+    except (StoreUnavailable, PyMongoError):
+        log.warning("auth: token store unavailable", exc_info=True)
+        return None
+
+
 def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str]]:
     if not is_enabled():
         return AuthIdentity(kind="admin", name="local", scopes=list()), None
@@ -386,7 +408,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
             if not role:
                 return None, "unauthorized"
             if oauth_token.source_token_id:
-                source = TokenStore().get(oauth_token.source_token_id)
+                source = _token_record(oauth_token.source_token_id)
                 if source is None or source.status != "active":
                     return None, "unauthorized"
                 ip = client_ip_from_request(request)
@@ -420,7 +442,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
             )
         parsed = parse_bearer(raw)
         if parsed:
-            existing = TokenStore().get(parsed[0])
+            existing = _token_record(parsed[0])
             if existing and existing.status == "active" and existing.allowed_ips:
                 if not ip or not ip_allowed(ip, existing.allowed_ips):
                     return None, "forbidden_ip"

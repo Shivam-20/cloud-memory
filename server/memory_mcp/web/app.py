@@ -68,6 +68,7 @@ from ..config import (
     mask_secrets,
 )
 from ..embeddings import diagnose as diagnose_embedding
+from ..mongo_db import StoreUnavailable
 from ..metrics import (
     inc_dependency_failure,
     observe_backup,
@@ -3188,6 +3189,14 @@ def sample_landing() -> RedirectResponse:
 def sample_register() -> RedirectResponse:
     """Access-register mock (unified people + keys direction)."""
     return RedirectResponse(url="/static/sample-access-register.html", status_code=302)
+
+
+@app.exception_handler(StoreUnavailable)
+def store_unavailable_handler(_request, _exc):  # type: ignore[no-untyped-def]
+    return JSONResponse(
+        status_code=503,
+        content=_err("MongoDB is not configured", code="mongo_unavailable"),
+    )
 
 
 @app.exception_handler(404)

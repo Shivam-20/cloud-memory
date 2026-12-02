@@ -24,7 +24,7 @@ Plaintext format:
 mem_tok_<id>_<secret>
 ```
 
-Stored on the server: SHA-256 hash only, in `~/.config/memory/tokens.db` (mode 0600).
+Stored on the server: a salted PBKDF2 hash only, in the Mongo `api_tokens` collection (daily request counts in `token_usage`).
 
 ## Use from an LLM or script
 

@@ -1,8 +1,9 @@
 """API token store for LLM / machine access to the memory HTTP API.
 
-Tokens live in ``~/.config/memory/tokens.db`` (SQLite, mode 0600). Only a
-SHA-256 hash of the secret is stored; the plaintext ``mem_<id>_<secret>``
-string is returned once at create time.
+Tokens live in the Mongo ``api_tokens`` collection (daily request counts in
+``token_usage``). Only a PBKDF2 hash of the secret is stored; the plaintext
+``mem_<id>_<secret>`` string is returned once at create time. A leftover
+SQLite ``tokens.db`` is imported once, then renamed ``*.migrated-to-mongo``.
 
 Scopes (ACL):
   - memory:read   — list/search/get/stats
@@ -16,24 +17,32 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
-import json
+import logging
 import os
 import re
 import secrets
-import sqlite3
 import time
 import uuid
 import base64
 from collections import OrderedDict
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..config import config_dir
+from pymongo import DESCENDING, ReturnDocument
+from pymongo.errors import PyMongoError
+
+from .. import mongo_db, sqlite_migration
+from ..mongo_db import StoreUnavailable
 from ..schema import SCOPES as MEMORY_SCOPES
 
-TOKEN_DB_NAME = "tokens.db"
+log = logging.getLogger(__name__)
+
+TOKEN_DB_NAME = sqlite_migration.TOKENS_DB_NAME
+TOKENS_COLLECTION = "api_tokens"
+USAGE_COLLECTION = "token_usage"
+# last_used_at/ip is rewritten at most this often per token (same IP).
+TOUCH_INTERVAL_SEC = 60
 TOKEN_PREFIX = "mem_"
 ALL_SCOPES = frozenset(
     {"memory:read", "memory:write", "memory:delete", "admin"}
@@ -66,7 +75,7 @@ _token_cache: OrderedDict = OrderedDict()
 
 
 def tokens_path() -> Path:
-    return config_dir() / TOKEN_DB_NAME
+    return sqlite_migration.tokens_db_path()
 
 
 def _token_pepper() -> str:
@@ -364,115 +373,89 @@ class AuthIdentity:
         return None
 
 
+def _setup(db: Any) -> None:
+    tokens = db[TOKENS_COLLECTION]
+    tokens.create_index("token_hash", unique=True)
+    tokens.create_index("for_user")
+    tokens.create_index("expires_at")
+    tokens.create_index([("created_at", DESCENDING)])
+    db[USAGE_COLLECTION].create_index([("token_id", 1), ("day", 1)])
+    db[USAGE_COLLECTION].create_index("day")
+    sqlite_migration.migrate_tokens_db(db)
+
+
+def _str_list(value: Any) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if isinstance(item, str) and item.strip()]
+
+
+def _doc_to_record(doc: Dict[str, Any]) -> TokenRecord:
+    return TokenRecord(
+        id=str(doc["_id"]),
+        name=doc.get("name") or "",
+        token_hash=doc.get("token_hash") or "",
+        token_prefix=doc.get("token_prefix") or "",
+        scopes=_str_list(doc.get("scopes")),
+        expires_at=doc.get("expires_at"),
+        created_at=int(doc.get("created_at") or 0),
+        revoked_at=doc.get("revoked_at"),
+        last_used_at=doc.get("last_used_at"),
+        last_used_ip=doc.get("last_used_ip"),
+        allowed_ips=_str_list(doc.get("allowed_ips")),
+        created_by=doc.get("created_by") or "",
+        for_user=doc.get("for_user") or "",
+        memory_access=doc.get("memory_access") or DEFAULT_MEMORY_ACCESS,
+        allowed_projects=_str_list(doc.get("allowed_projects")),
+        allowed_tags=_str_list(doc.get("allowed_tags")),
+        allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
+        scope_acl=int(doc.get("scope_acl") or 0),
+    )
+
+
+def _record_to_doc(rec: TokenRecord) -> Dict[str, Any]:
+    return {
+        "_id": rec.id,
+        "name": rec.name,
+        "token_hash": rec.token_hash,
+        "token_prefix": rec.token_prefix,
+        "scopes": list(rec.scopes),
+        "expires_at": rec.expires_at,
+        "created_at": rec.created_at,
+        "revoked_at": rec.revoked_at,
+        "last_used_at": rec.last_used_at,
+        "last_used_ip": rec.last_used_ip,
+        "allowed_ips": list(rec.allowed_ips),
+        "created_by": rec.created_by,
+        "for_user": rec.for_user,
+        "memory_access": rec.memory_access,
+        "allowed_projects": list(rec.allowed_projects or []),
+        "allowed_tags": list(rec.allowed_tags or []),
+        "allowed_memory_scopes": list(rec.allowed_memory_scopes or []),
+        "scope_acl": int(rec.scope_acl),
+    }
+
+
 class TokenStore:
-    """SQLite-backed API token store."""
+    """Mongo-backed API token store (``api_tokens`` + ``token_usage``)."""
 
     def __init__(self, path: Optional[Path] = None):
+        # ``path`` is ignored (kept so older tests/callers still construct).
         self._path = path or tokens_path()
 
     @property
     def path(self) -> Path:
         return self._path
 
-    def _connect(self) -> sqlite3.Connection:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self._path.parent.chmod(0o700)
-        except OSError:
-            pass
-        conn = sqlite3.connect(str(self._path))
-        conn.row_factory = sqlite3.Row
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS api_tokens (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              token_hash TEXT NOT NULL,
-              token_prefix TEXT NOT NULL,
-              scopes TEXT NOT NULL,
-              expires_at INTEGER,
-              created_at INTEGER NOT NULL,
-              revoked_at INTEGER,
-              last_used_at INTEGER,
-              last_used_ip TEXT,
-              allowed_ips TEXT,
-              created_by TEXT NOT NULL,
-              memory_access TEXT NOT NULL DEFAULT 'own',
-              scope_acl INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
-        # Migration: add memory_access to pre-existing token DBs.
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(api_tokens)")}
-        if "memory_access" not in cols:
-            conn.execute(
-                "ALTER TABLE api_tokens ADD COLUMN memory_access TEXT NOT NULL DEFAULT 'all'"
-            )
-        for col in ("allowed_projects", "allowed_tags", "allowed_memory_scopes"):
-            if col not in cols:
-                conn.execute(
-                    f"ALTER TABLE api_tokens ADD COLUMN {col} TEXT NOT NULL DEFAULT '[]'"
-                )
-        if "scope_acl" not in cols:
-            conn.execute(
-                "ALTER TABLE api_tokens ADD COLUMN scope_acl INTEGER NOT NULL DEFAULT 0"
-            )
-        if "for_user" not in cols:
-            conn.execute(
-                "ALTER TABLE api_tokens ADD COLUMN for_user TEXT NOT NULL DEFAULT ''"
-            )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS token_usage (
-              token_id TEXT NOT NULL,
-              day TEXT NOT NULL,
-              requests INTEGER NOT NULL DEFAULT 0,
-              PRIMARY KEY (token_id, day)
-            )
-            """
-        )
-        return conn
+    @staticmethod
+    def _db() -> Any:
+        return mongo_db.ensure_once("tokens", _setup)
 
-    def _json_str_list(self, row: sqlite3.Row, key: str) -> List[str]:
-        if key not in row.keys() or not row[key]:
-            return []
-        try:
-            data = json.loads(row[key])
-        except (TypeError, ValueError):
-            return []
-        if not isinstance(data, list):
-            return []
-        return [str(item) for item in data if isinstance(item, str) and str(item).strip()]
+    def _tokens(self) -> Any:
+        return self._db()[TOKENS_COLLECTION]
 
-    def _row_to_record(self, row: sqlite3.Row) -> TokenRecord:
-        scopes = json.loads(row["scopes"] or "[]")
-        allowed = json.loads(row["allowed_ips"] or "[]") if row["allowed_ips"] else []
-        return TokenRecord(
-            id=row["id"],
-            name=row["name"],
-            token_hash=row["token_hash"],
-            token_prefix=row["token_prefix"],
-            scopes=list(scopes),
-            expires_at=row["expires_at"],
-            created_at=row["created_at"],
-            revoked_at=row["revoked_at"],
-            last_used_at=row["last_used_at"],
-            last_used_ip=row["last_used_ip"],
-            allowed_ips=list(allowed or []),
-            created_by=row["created_by"] or "",
-            for_user=(row["for_user"] if "for_user" in row.keys() else "") or "",
-            memory_access=(
-                (row["memory_access"] if "memory_access" in row.keys() else None)
-                or DEFAULT_MEMORY_ACCESS
-            ),
-            allowed_projects=self._json_str_list(row, "allowed_projects"),
-            allowed_tags=self._json_str_list(row, "allowed_tags"),
-            allowed_memory_scopes=self._json_str_list(row, "allowed_memory_scopes"),
-            scope_acl=int(row["scope_acl"]),
-        )
+    def _usage(self) -> Any:
+        return self._db()[USAGE_COLLECTION]
 
     def create(
         self,
@@ -535,46 +518,12 @@ class TokenStore:
             allowed_memory_scopes=memory_scope_list,
             scope_acl=scope_acl,
         )
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                """
-                INSERT INTO api_tokens (
-                  id, name, token_hash, token_prefix, scopes, expires_at,
-                  created_at, revoked_at, last_used_at, last_used_ip,
-                  allowed_ips, created_by, for_user, memory_access,
-                  allowed_projects, allowed_tags, allowed_memory_scopes, scope_acl
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    rec.id,
-                    rec.name,
-                    rec.token_hash,
-                    rec.token_prefix,
-                    json.dumps(rec.scopes),
-                    rec.expires_at,
-                    rec.created_at,
-                    json.dumps(rec.allowed_ips),
-                    rec.created_by,
-                    rec.for_user,
-                    rec.memory_access,
-                    json.dumps(rec.allowed_projects),
-                    json.dumps(rec.allowed_tags),
-                    json.dumps(rec.allowed_memory_scopes),
-                    int(rec.scope_acl),
-                ),
-            )
-        try:
-            self._path.chmod(0o600)
-        except OSError:
-            pass
+        self._tokens().insert_one(_record_to_doc(rec))
         return rec, plaintext
 
     def list(self, *, for_user: Optional[str] = None) -> List[TokenRecord]:
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT * FROM api_tokens ORDER BY created_at DESC"
-            ).fetchall()
-        out = [self._row_to_record(r) for r in rows]
+        rows = self._tokens().find({}).sort([("created_at", DESCENDING), ("_id", DESCENDING)])
+        out = [_doc_to_record(r) for r in rows]
         if for_user is None:
             return out
         needle = (for_user or "").strip()
@@ -600,54 +549,38 @@ class TokenStore:
         return sorted(out, key=lambda r: r.expires_at or 0)
 
     def get(self, token_id: str) -> Optional[TokenRecord]:
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT * FROM api_tokens WHERE id = ?", (token_id,)
-            ).fetchone()
-        return self._row_to_record(row) if row else None
+        if not token_id:
+            return None
+        doc = self._tokens().find_one({"_id": token_id})
+        return _doc_to_record(doc) if doc else None
 
     def revoke(self, token_id: str) -> Optional[TokenRecord]:
-        rec = self.get(token_id)
-        if not rec:
-            return None
-        if rec.revoked_at:
-            return rec
-        ts = _now()
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                "UPDATE api_tokens SET revoked_at = ? WHERE id = ?",
-                (ts, token_id),
-            )
-        rec.revoked_at = ts
-        return rec
+        doc = self._tokens().find_one_and_update(
+            {"_id": token_id, "revoked_at": None},
+            {"$set": {"revoked_at": _now()}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc:
+            return _doc_to_record(doc)
+        return self.get(token_id)
 
     def rotate(self, token_id: str) -> Optional[tuple[TokenRecord, str]]:
         """Issue a new secret for an existing token. Returns (record, plaintext once)."""
-        rec = self.get(token_id)
-        if not rec:
-            return None
         secret = _new_secret()
         plaintext = f"{TOKEN_PREFIX}{token_id}_{secret}"
         thash = _hash_secret(plaintext)
         prefix = plaintext[:16] + "…"
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                """
-                UPDATE api_tokens SET
-                  token_hash = ?, token_prefix = ?, revoked_at = NULL
-                WHERE id = ?
-                """,
-                (thash, prefix, token_id),
-            )
-        rec.token_hash = thash
-        rec.token_prefix = prefix
-        rec.revoked_at = None
-        return rec, plaintext
+        doc = self._tokens().find_one_and_update(
+            {"_id": token_id},
+            {"$set": {"token_hash": thash, "token_prefix": prefix, "revoked_at": None}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not doc:
+            return None
+        return _doc_to_record(doc), plaintext
 
     def delete(self, token_id: str) -> bool:
-        with closing(self._connect()) as conn, conn:
-            cur = conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
-            return cur.rowcount > 0
+        return self._tokens().delete_one({"_id": token_id}).deleted_count > 0
 
     def update(
         self,
@@ -696,39 +629,40 @@ class TokenStore:
         if unrevoke:
             rec.revoked_at = None
 
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                """
-                UPDATE api_tokens SET
-                  name = ?, scopes = ?, expires_at = ?,
-                  allowed_ips = ?, revoked_at = ?, memory_access = ?,
-                  scope_acl = ?,
-                  allowed_projects = ?, allowed_tags = ?, allowed_memory_scopes = ?
-                WHERE id = ?
-                """,
-                (
-                    rec.name,
-                    json.dumps(rec.scopes),
-                    rec.expires_at,
-                    json.dumps(rec.allowed_ips),
-                    rec.revoked_at,
-                    rec.memory_access,
-                    rec.scope_acl,
-                    json.dumps(rec.allowed_projects),
-                    json.dumps(rec.allowed_tags),
-                    json.dumps(rec.allowed_memory_scopes),
-                    token_id,
-                ),
-            )
-        return rec
+        doc = self._tokens().find_one_and_update(
+            {"_id": token_id},
+            {
+                "$set": {
+                    "name": rec.name,
+                    "scopes": list(rec.scopes),
+                    "expires_at": rec.expires_at,
+                    "allowed_ips": list(rec.allowed_ips),
+                    "revoked_at": rec.revoked_at,
+                    "memory_access": rec.memory_access,
+                    "scope_acl": int(rec.scope_acl),
+                    "allowed_projects": list(rec.allowed_projects or []),
+                    "allowed_tags": list(rec.allowed_tags or []),
+                    "allowed_memory_scopes": list(rec.allowed_memory_scopes or []),
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        return _doc_to_record(doc) if doc else None
 
     def verify(self, plaintext: str, client_ip: str = "") -> Optional[TokenRecord]:
-        """Verify a bearer token string. Updates last_used on success."""
+        """Verify a bearer token string. Updates last_used on success.
+
+        Fails closed (``None``) when Mongo is unavailable.
+        """
         parsed = parse_bearer(plaintext)
         if not parsed:
             return None
         token_id, full = parsed
-        rec = self.get(token_id)
+        try:
+            rec = self.get(token_id)
+        except (StoreUnavailable, PyMongoError):
+            log.warning("token verify: token store unavailable", exc_info=True)
+            return None
         if not rec:
             return None
         if rec.status != "active":
@@ -749,57 +683,58 @@ class TokenStore:
         return rec
 
     def _upgrade_hash(self, token_id: str, plaintext: str) -> None:
-        thash = _hash_secret(plaintext)
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                "UPDATE api_tokens SET token_hash = ? WHERE id = ?",
-                (thash, token_id),
-            )
+        self._tokens().update_one(
+            {"_id": token_id}, {"$set": {"token_hash": _hash_secret(plaintext)}}
+        )
 
     def touch(self, token_id: str, client_ip: str = "") -> None:
+        now = _now()
+        ip = client_ip or None
+        day = _utc_day()
         try:
-            with closing(self._connect()) as conn, conn:
-                conn.execute(
-                    "UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
-                    (_now(), client_ip or None, token_id),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO token_usage (token_id, day, requests) VALUES (?, ?, 1)
-                    ON CONFLICT(token_id, day) DO UPDATE SET requests = requests + 1
-                    """,
-                    (token_id, _utc_day()),
-                )
-        except sqlite3.Error:
-            pass  # best-effort
+            self._tokens().update_one(
+                {
+                    "_id": token_id,
+                    "$or": [
+                        {"last_used_at": None},
+                        {"last_used_at": {"$lt": now - TOUCH_INTERVAL_SEC}},
+                        {"last_used_ip": {"$ne": ip}},
+                    ],
+                },
+                {"$set": {"last_used_at": now, "last_used_ip": ip}},
+            )
+            self._usage().update_one(
+                {"_id": f"{token_id}:{day}"},
+                {"$inc": {"requests": 1}, "$setOnInsert": {"token_id": token_id, "day": day}},
+                upsert=True,
+            )
+        except (StoreUnavailable, PyMongoError):
+            log.debug("token touch failed (best-effort)", exc_info=True)
 
     def usage_totals(self, *, days: int = 30) -> Dict[str, int]:
         """Request counts per token over the last N days."""
         since = _utc_day(-max(1, int(days)))
         try:
-            with closing(self._connect()) as conn:
-                rows = conn.execute(
-                    "SELECT token_id, SUM(requests) AS n FROM token_usage "
-                    "WHERE day >= ? GROUP BY token_id",
-                    (since,),
-                ).fetchall()
-        except sqlite3.Error:
+            rows = self._usage().aggregate(
+                [
+                    {"$match": {"day": {"$gte": since}}},
+                    {"$group": {"_id": "$token_id", "n": {"$sum": "$requests"}}},
+                ]
+            )
+            return {str(r["_id"]): int(r.get("n") or 0) for r in rows}
+        except (StoreUnavailable, PyMongoError):
             return {}
-        return {r["token_id"]: int(r["n"] or 0) for r in rows}
 
     def usage_series(self, token_id: str, *, days: int = 30) -> List[Dict[str, Any]]:
         """Daily request counts for one token (oldest first)."""
         since = _utc_day(-max(1, int(days)))
         try:
-            with closing(self._connect()) as conn:
-                rows = conn.execute(
-                    "SELECT day, requests FROM token_usage "
-                    "WHERE token_id = ? AND day >= ? ORDER BY day",
-                    (token_id, since),
-                ).fetchall()
-        except sqlite3.Error:
+            rows = self._usage().find(
+                {"token_id": token_id, "day": {"$gte": since}}
+            ).sort("day", 1)
+            return [{"day": r["day"], "requests": int(r.get("requests") or 0)} for r in rows]
+        except (StoreUnavailable, PyMongoError):
             return []
-        return [{"day": r["day"], "requests": int(r["requests"])} for r in rows]
 
 
 def client_ip_from_request(request: Any) -> str:

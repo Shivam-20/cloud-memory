@@ -21,7 +21,7 @@ or **ship the web UI**.
 | Process bind | `127.0.0.1:8080` |
 | Reverse proxy | Caddy → `https://llmcontext.duckdns.org` |
 | Public readiness | `https://llmcontext.duckdns.org/api/ready` |
-| Secrets on host | `~ubuntu/.config/memory/` (`config.toml`, `creds.db`, `tokens.db`) |
+| Secrets on host | `~ubuntu/.config/memory/` (`config.toml`, `creds.db`, `local-ui.env`); users, API tokens, OAuth and webhooks live in Mongo |
 | Admin auth | `MEMORY_ADMIN_*` in the systemd unit (or `EnvironmentFile`) |
 
 **Never** commit, log, or paste admin passwords, Mongo URIs, or R2 keys.
@@ -204,7 +204,7 @@ Old releases are safe to delete — except the one `current` points at.
 /opt/memory/current → /opt/memory-releases/<id>   # stable service path (symlink)
 /opt/memory-releases/<id>/                        # code + its own .venv
 /home/ubuntu/memory.git/                          # bare repo (mode B only)
-/home/ubuntu/.config/memory/                      # config.toml, creds.db, tokens.db  (0600)
+/home/ubuntu/.config/memory/                      # config.toml, creds.db  (0600)
 /etc/systemd/system/memory-ui.service
 /etc/caddy/Caddyfile                              # llmcontext.duckdns.org → 127.0.0.1:8080
 ```
@@ -250,6 +250,26 @@ curl -fsS http://127.0.0.1:8080/api/ready    # Mongo + R2 (503 when degraded)
 readlink -f /opt/memory/current              # active release
 ```
 
+### One-time: SQLite stores → Mongo
+
+API tokens (+ daily usage), webhooks (`tokens.db`) and OAuth clients, codes,
+tokens and consents (`oauth.db`) now live in Mongo next to the memories.
+`creds.db` stays on disk because it holds the Mongo URI. The server imports a
+leftover `tokens.db` / `oauth.db` on first use and renames it
+`*.migrated-to-mongo`; a table is imported only while its collection is empty.
+For the first deploy that ships this:
+
+```bash
+ssh ubuntu@100.78.111.76
+tar czf ~/memory-sqlite-$(date +%Y%m%d).tgz -C ~/.config/memory tokens.db oauth.db
+/opt/memory/current/.venv/bin/memory migrate-sqlite --dry-run   # after the new release is current
+/opt/memory/current/.venv/bin/memory migrate-sqlite             # or let the service do it on first request
+```
+
+Rollback to an older release: rename `tokens.db.migrated-to-mongo` /
+`oauth.db.migrated-to-mongo` back. Tokens or OAuth grants created after the
+migration exist only in Mongo.
+
 ---
 
 ## Verification checklist (after every deploy)
@@ -273,7 +293,7 @@ readlink -f /opt/memory/current              # active release
 | Deploy with `rsync` assuming remote has it | Host may not have `rsync`; use the script/`tar` |
 | Edit files under a release or `current/` in place | Releases are immutable snapshots; ship a new release |
 | Delete `/opt/memory/current` or its target release | The unit starts from `current`; rollback depends on history |
-| Overwrite `~/.config/memory` | Wipes production Mongo/R2 creds and API tokens |
+| Overwrite `~/.config/memory` | Wipes production Mongo/R2 creds |
 | Commit deploy secrets into the repo | Use host env / `EnvironmentFile` only |
 | Rely on host `git pull` from GitHub without a deploy key | Repo may be private (GitHub API 404 anonymously) |
 

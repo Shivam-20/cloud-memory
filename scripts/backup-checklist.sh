@@ -24,7 +24,7 @@ echo
 echo "3) Config + tokens (on the host)"
 echo "   # From the memory host (a1-watcher):"
 echo "   tar czf \"$OUT_DIR/config.tgz\" -C \"\$HOME/.config\" memory"
-echo "   # Includes config.toml, creds.db, tokens.db — keep offline/encrypted."
+echo "   # Includes config.toml, creds.db (tokens/OAuth/users are in Mongo) — keep offline/encrypted."
 echo
 echo "4) Smoke-test after restore"
 echo "   curl -fsS \"$PUBLIC_BASE/api/health\""

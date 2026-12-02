@@ -28,7 +28,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .config import Config, ConfigError, config_path
-from . import mcp_install
+from . import mcp_install, mongo_db, sqlite_migration
 from .setup_wizard import run_setup, show_config
 from .store import MemoryStore, NotFound, StoreError
 
@@ -664,6 +664,55 @@ def token_usage_cmd(days: int = typer.Option(30, "--days", help="Window in days.
     for tid, n in sorted(totals.items(), key=lambda kv: -kv[1]):
         t.add_row(names.get(tid, tid), str(n))
     console.print(t)
+
+
+# ── legacy SQLite → Mongo ───────────────────────────────────────────────
+@app.command("migrate-sqlite")
+def migrate_sqlite_cmd(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Report what would be imported; write and rename nothing."
+    ),
+) -> None:
+    """Import leftover tokens.db / oauth.db into Mongo, then rename them.
+
+    The server does this on first use too; run it on the host to see the counts.
+    A table is imported only while its Mongo collection is empty.
+    """
+    try:
+        db = mongo_db.get_db()
+    except mongo_db.StoreUnavailable as exc:
+        console.print(f"[red]{exc}[/red] — run `memory setup` first.")
+        raise typer.Exit(code=1)
+    reports = [
+        sqlite_migration.migrate_tokens_db(db, dry_run=dry_run),
+        sqlite_migration.migrate_oauth_db(db, dry_run=dry_run),
+    ]
+    t = Table(show_lines=False, header_style="bold cyan")
+    for col in ("file", "table", "rows", "in mongo", "result"):
+        t.add_column(col)
+    for rep in reports:
+        name = Path(rep["path"]).name
+        if not rep["present"]:
+            t.add_row(name, "—", "—", "—", "not present")
+            continue
+        if rep.get("error"):
+            t.add_row(name, "—", "—", "—", f"[red]{rep['error']}[/red]")
+            continue
+        for table, entry in rep["tables"].items():
+            if entry.get("skipped"):
+                result = f"skipped ({entry['skipped']})"
+            elif dry_run:
+                result = f"would import {entry.get('would_import', 0)}"
+            else:
+                result = f"imported {entry['imported']}"
+            t.add_row(name, table, str(entry["rows"]), str(entry["existing"]), result)
+    console.print(t)
+    if dry_run:
+        console.print("[yellow]Dry run — nothing written or renamed.[/yellow]")
+        return
+    for rep in reports:
+        if rep.get("renamed_to"):
+            console.print(f"[green]Renamed[/green] {rep['path']} → {rep['renamed_to']}")
 
 
 # ── embeddings ──────────────────────────────────────────────────────────

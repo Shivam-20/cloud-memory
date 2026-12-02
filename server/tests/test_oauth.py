@@ -565,18 +565,13 @@ def test_expired_source_token_invalidates_oauth_access(client) -> None:
 
 
 def test_oauth_store_migrates_legacy_schema(tmp_path) -> None:
+    """A pre-grant-columns oauth.db imports with default grants, then is renamed."""
     import sqlite3
+    import time
 
     path = tmp_path / "oauth.db"
+    access = "moa_legacy-access"
     with sqlite3.connect(path) as conn:
-        conn.execute(
-            """CREATE TABLE oauth_codes (
-              code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
-              subject TEXT NOT NULL, scopes TEXT NOT NULL, resource TEXT NOT NULL,
-              redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL,
-              expires_at INTEGER NOT NULL, used_at INTEGER
-            )"""
-        )
         conn.execute(
             """CREATE TABLE oauth_tokens (
               token_hash TEXT PRIMARY KEY, family_id TEXT NOT NULL,
@@ -586,13 +581,21 @@ def test_oauth_store_migrates_legacy_schema(tmp_path) -> None:
               created_at INTEGER NOT NULL, last_used_at INTEGER
             )"""
         )
-    store = OAuthTokenStore(path)
-    store.register_client("legacy", [REDIRECT], ["memory:read"])
-    with sqlite3.connect(path) as conn:
-        code_cols = {row[1] for row in conn.execute("PRAGMA table_info(oauth_codes)")}
-        token_cols = {row[1] for row in conn.execute("PRAGMA table_info(oauth_tokens)")}
-    assert {"source_token_id", "memory_access", "allowed_projects"} <= code_cols
-    assert {"source_token_id", "memory_access", "allowed_projects"} <= token_cols
+        conn.execute(
+            "INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL)",
+            (
+                __import__("hashlib").sha256(access.encode()).hexdigest(),
+                "fam1", "access", "alice", "mcpc_x", '["memory:read"]', RESOURCE,
+                int(time.time()) + 600, int(time.time()),
+            ),
+        )
+    store = OAuthTokenStore()
+    tok = store.verify_access(access, RESOURCE)
+    assert tok is not None
+    assert tok.memory_access == "all"
+    assert tok.allowed_projects == [] and tok.source_token_id is None
+    assert not path.exists()
+    assert (tmp_path / "oauth.db.migrated-to-mongo").is_file()
 
 
 def test_oauth_registration_is_throttled_per_ip(client, monkeypatch) -> None:
@@ -624,12 +627,10 @@ def test_stale_client_sweep_removes_only_dead_registrations(client) -> None:
     # Fresh, never-used client -> survives (age guard).
     fresh = store.register_client("fresh", [REDIRECT], ["memory:read"])
 
-    with store._connect() as conn:  # noqa: SLF001 - test-only backdate
-        conn.execute(
-            "UPDATE oauth_clients SET created_at=? WHERE client_id IN (?, ?)",
-            (int(__import__("time").time()) - STALE_CLIENT_MAX_AGE_SEC - 1, dead.client_id, used.client_id),
-        )
-        conn.commit()
+    store._clients().update_many(  # noqa: SLF001 - test-only backdate
+        {"_id": {"$in": [dead.client_id, used.client_id]}},
+        {"$set": {"created_at": int(__import__("time").time()) - STALE_CLIENT_MAX_AGE_SEC - 1}},
+    )
 
     removed = store.sweep_stale_clients()
     assert removed == 1

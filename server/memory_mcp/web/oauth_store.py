@@ -1,7 +1,10 @@
-"""SQLite store for the built-in OAuth 2.1 authorization server.
+"""Mongo store for the built-in OAuth 2.1 authorization server.
 
-Only SHA-256 hashes of codes and tokens are persisted. The database lives next
-to the other memory state in ``~/.config/memory`` (0700 dir, 0600 file).
+Only SHA-256 hashes of codes and tokens are persisted. Collections:
+``oauth_clients``, ``oauth_codes``, ``oauth_tokens``, ``oauth_consents`` (same
+database as memories). Codes and tokens carry an ``expires_dt`` date with a
+TTL index, so expired rows are cleaned up by Mongo. A leftover SQLite
+``oauth.db`` is imported once, then renamed ``oauth.db.migrated-to-mongo``.
 """
 
 from __future__ import annotations
@@ -9,18 +12,27 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import json
+import logging
 import secrets
-import sqlite3
 import time
-from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..config import config_dir
+from pymongo import DESCENDING, ReturnDocument
+from pymongo.errors import PyMongoError
 
-OAUTH_DB_NAME = "oauth.db"
+from .. import mongo_db, sqlite_migration
+from ..mongo_db import StoreUnavailable
+from ..sqlite_migration import CODE_TTL_GRACE_SEC, TOKEN_TTL_GRACE_SEC, consent_id, ttl_date
+
+log = logging.getLogger(__name__)
+
+OAUTH_DB_NAME = sqlite_migration.OAUTH_DB_NAME
+CLIENTS_COLLECTION = "oauth_clients"
+CODES_COLLECTION = "oauth_codes"
+TOKENS_COLLECTION = "oauth_tokens"
+CONSENTS_COLLECTION = "oauth_consents"
 ACCESS_PREFIX = "moa_"
 REFRESH_PREFIX = "mor_"
 CODE_PREFIX = "moc_"
@@ -32,7 +44,7 @@ STALE_CLIENT_MAX_AGE_SEC = 60 * 60 * 24 * 30
 
 
 def oauth_path() -> Path:
-    return config_dir() / OAUTH_DB_NAME
+    return sqlite_migration.oauth_db_path()
 
 
 def _hash(value: str) -> str:
@@ -56,14 +68,8 @@ def _now() -> int:
     return int(time.time())
 
 
-def _json_list(value: Optional[str]) -> List[str]:
-    if not value:
-        return []
-    try:
-        parsed = json.loads(value)
-    except (TypeError, ValueError):
-        return []
-    return [str(item) for item in parsed] if isinstance(parsed, list) else []
+def _str_list(value: Any) -> List[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
 
 
 @dataclass
@@ -114,116 +120,60 @@ class OAuthToken:
     allowed_memory_scopes: List[str] = field(default_factory=list)
 
 
-_CODE_EXTRA = {
-    "source_token_id": "TEXT",
-    "memory_access": "TEXT NOT NULL DEFAULT 'all'",
-    "allowed_projects": "TEXT",
-    "allowed_tags": "TEXT",
-    "allowed_memory_scopes": "TEXT",
-}
-
-_TOKEN_EXTRA = {
-    "source_token_id": "TEXT",
-    "memory_access": "TEXT NOT NULL DEFAULT 'all'",
-    "allowed_projects": "TEXT",
-    "allowed_tags": "TEXT",
-    "allowed_memory_scopes": "TEXT",
-}
+def _setup(db: Any) -> None:
+    db[CLIENTS_COLLECTION].create_index([("created_at", DESCENDING)])
+    db[CODES_COLLECTION].create_index("expires_dt", expireAfterSeconds=0)
+    tokens = db[TOKENS_COLLECTION]
+    tokens.create_index("family_id")
+    tokens.create_index("subject")
+    tokens.create_index("client_id")
+    tokens.create_index("expires_dt", expireAfterSeconds=0)
+    db[CONSENTS_COLLECTION].create_index("client_id")
+    sqlite_migration.migrate_oauth_db(db)
 
 
-def _ensure_columns(
-    conn: sqlite3.Connection, table: str, columns: Dict[str, str]
-) -> None:
-    """Add nullable/defaulted columns to pre-existing SQLite tables."""
-    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-    for name, decl in columns.items():
-        if name not in existing:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+def _grants(
+    source_token_id: Optional[str],
+    memory_access: str,
+    allowed_projects: Optional[Sequence[str]],
+    allowed_tags: Optional[Sequence[str]],
+    allowed_memory_scopes: Optional[Sequence[str]],
+) -> Dict[str, Any]:
+    return {
+        "source_token_id": source_token_id,
+        "memory_access": memory_access,
+        "allowed_projects": list(allowed_projects or []),
+        "allowed_tags": list(allowed_tags or []),
+        "allowed_memory_scopes": list(allowed_memory_scopes or []),
+    }
 
 
 class OAuthTokenStore:
-    """SQLite-backed clients, one-time codes and hashed access/refresh tokens."""
+    """Mongo-backed clients, one-time codes and hashed access/refresh tokens."""
 
     def __init__(self, path: Optional[Path] = None):
+        # ``path`` is ignored (kept so older tests/callers still construct).
         self._path = path or oauth_path()
 
     @property
     def path(self) -> Path:
         return self._path
 
-    def _connect(self) -> sqlite3.Connection:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self._path.parent.chmod(0o700)
-        except OSError:
-            pass
-        conn = sqlite3.connect(str(self._path))
-        conn.row_factory = sqlite3.Row
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS oauth_clients (
-              client_id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              redirect_uris TEXT NOT NULL,
-              scopes TEXT NOT NULL,
-              created_at INTEGER NOT NULL,
-              revoked_at INTEGER
-            )"""
-        )
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS oauth_codes (
-              code_hash TEXT PRIMARY KEY,
-              client_id TEXT NOT NULL,
-              subject TEXT NOT NULL,
-              scopes TEXT NOT NULL,
-              resource TEXT NOT NULL,
-              redirect_uri TEXT NOT NULL,
-              challenge TEXT NOT NULL,
-              expires_at INTEGER NOT NULL,
-              used_at INTEGER,
-              source_token_id TEXT,
-              memory_access TEXT NOT NULL DEFAULT 'all',
-              allowed_projects TEXT,
-              allowed_tags TEXT,
-              allowed_memory_scopes TEXT
-            )"""
-        )
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS oauth_tokens (
-              token_hash TEXT PRIMARY KEY,
-              family_id TEXT NOT NULL,
-              kind TEXT NOT NULL,
-              subject TEXT NOT NULL,
-              client_id TEXT NOT NULL,
-              scopes TEXT NOT NULL,
-              resource TEXT NOT NULL,
-              expires_at INTEGER NOT NULL,
-              revoked_at INTEGER,
-              created_at INTEGER NOT NULL,
-              last_used_at INTEGER,
-              source_token_id TEXT,
-              memory_access TEXT NOT NULL DEFAULT 'all',
-              allowed_projects TEXT,
-              allowed_tags TEXT,
-              allowed_memory_scopes TEXT
-            )"""
-        )
-        _ensure_columns(conn, "oauth_codes", _CODE_EXTRA)
-        _ensure_columns(conn, "oauth_tokens", _TOKEN_EXTRA)
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS oauth_consents (
-              subject TEXT NOT NULL,
-              client_id TEXT NOT NULL,
-              scopes TEXT NOT NULL,
-              updated_at INTEGER NOT NULL,
-              PRIMARY KEY (subject, client_id)
-            )"""
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)")
-        try:
-            self._path.chmod(0o600)
-        except OSError:
-            pass
-        return conn
+    @staticmethod
+    def _db() -> Any:
+        return mongo_db.ensure_once("oauth", _setup)
+
+    def _clients(self) -> Any:
+        return self._db()[CLIENTS_COLLECTION]
+
+    def _codes(self) -> Any:
+        return self._db()[CODES_COLLECTION]
+
+    def _tokens(self) -> Any:
+        return self._db()[TOKENS_COLLECTION]
+
+    def _consents(self) -> Any:
+        return self._db()[CONSENTS_COLLECTION]
 
     # ── clients ────────────────────────────────────────────────────────
     def register_client(
@@ -236,96 +186,78 @@ class OAuthTokenStore:
             scopes=list(dict.fromkeys(scopes)),
             created_at=_now(),
         )
-        with closing(self._connect()) as conn:
-            conn.execute(
-                "INSERT INTO oauth_clients VALUES (?,?,?,?,?,NULL)",
-                (
-                    client.client_id,
-                    client.name,
-                    json.dumps(client.redirect_uris),
-                    json.dumps(client.scopes),
-                    client.created_at,
-                ),
-            )
-            conn.commit()
+        self._clients().insert_one(
+            {
+                "_id": client.client_id,
+                "name": client.name,
+                "redirect_uris": client.redirect_uris,
+                "scopes": client.scopes,
+                "created_at": client.created_at,
+                "revoked_at": None,
+            }
+        )
         return client
 
     def sweep_stale_clients(self, max_age_sec: int = STALE_CLIENT_MAX_AGE_SEC) -> int:
         """Delete clients older than max_age_sec that never issued a token or
         earned consent — dead registration spam, not real users."""
         cutoff = int(time.time()) - max_age_sec
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            rows = conn.execute(
-                """SELECT c.client_id FROM oauth_clients c
-                   WHERE c.revoked_at IS NULL AND c.created_at < ?
-                     AND NOT EXISTS (
-                       SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id
-                     )
-                     AND NOT EXISTS (
-                       SELECT 1 FROM oauth_consents s WHERE s.client_id = c.client_id
-                     )""",
-                (cutoff,),
-            ).fetchall()
-            for row in rows:
-                conn.execute(
-                    "DELETE FROM oauth_clients WHERE client_id=? AND revoked_at IS NULL",
-                    (row["client_id"],),
-                )
-            conn.commit()
-            return len(rows)
+        candidates = self._clients().find(
+            {"revoked_at": None, "created_at": {"$lt": cutoff}}, {"_id": 1}
+        )
+        removed = 0
+        for doc in candidates:
+            cid = doc["_id"]
+            if self._tokens().find_one({"client_id": cid}, {"_id": 1}):
+                continue
+            if self._consents().find_one({"client_id": cid}, {"_id": 1}):
+                continue
+            removed += self._clients().delete_one({"_id": cid, "revoked_at": None}).deleted_count
+        return removed
 
     def get_client(self, client_id: str) -> Optional[OAuthClient]:
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT * FROM oauth_clients WHERE client_id=?", (client_id or "",)
-            ).fetchone()
-        return self._client(row) if row else None
+        doc = self._clients().find_one({"_id": client_id or ""})
+        return self._client(doc) if doc else None
 
     def list_clients(self) -> List[OAuthClient]:
-        with closing(self._connect()) as conn:
-            rows = conn.execute("SELECT * FROM oauth_clients ORDER BY created_at DESC").fetchall()
-        return [self._client(row) for row in rows]
+        rows = self._clients().find({}).sort([("created_at", DESCENDING), ("_id", DESCENDING)])
+        return [self._client(doc) for doc in rows]
 
     def revoke_client(self, client_id: str) -> bool:
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                "UPDATE oauth_clients SET revoked_at=? WHERE client_id=? AND revoked_at IS NULL",
-                (_now(), client_id),
-            )
-            conn.commit()
-            return cur.rowcount > 0
+        res = self._clients().update_one(
+            {"_id": client_id, "revoked_at": None}, {"$set": {"revoked_at": _now()}}
+        )
+        return res.modified_count > 0
 
     @staticmethod
-    def _client(row: sqlite3.Row) -> OAuthClient:
+    def _client(doc: Dict[str, Any]) -> OAuthClient:
         return OAuthClient(
-            client_id=row["client_id"],
-            name=row["name"],
-            redirect_uris=_json_list(row["redirect_uris"]),
-            scopes=_json_list(row["scopes"]),
-            created_at=row["created_at"],
-            revoked_at=row["revoked_at"],
+            client_id=doc["_id"],
+            name=doc.get("name") or "",
+            redirect_uris=_str_list(doc.get("redirect_uris")),
+            scopes=_str_list(doc.get("scopes")),
+            created_at=int(doc.get("created_at") or 0),
+            revoked_at=doc.get("revoked_at"),
         )
 
     # ── consent ────────────────────────────────────────────────────────
     def has_consent(self, subject: str, client_id: str, scopes: Sequence[str]) -> bool:
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT scopes FROM oauth_consents WHERE subject=? AND client_id=?",
-                (subject, client_id),
-            ).fetchone()
-        return bool(row) and set(scopes).issubset(set(_json_list(row["scopes"])))
+        doc = self._consents().find_one({"_id": consent_id(subject, client_id)})
+        return bool(doc) and set(scopes).issubset(set(_str_list(doc.get("scopes"))))
 
     def save_consent(self, subject: str, client_id: str, scopes: Sequence[str]) -> None:
-        with closing(self._connect()) as conn:
-            conn.execute(
-                """INSERT INTO oauth_consents(subject, client_id, scopes, updated_at)
-                   VALUES (?,?,?,?)
-                   ON CONFLICT(subject, client_id) DO UPDATE SET
-                     scopes=excluded.scopes, updated_at=excluded.updated_at""",
-                (subject, client_id, json.dumps(list(scopes)), _now()),
-            )
-            conn.commit()
+        self._consents().update_one(
+            {"_id": consent_id(subject, client_id)},
+            {
+                "$set": {
+                    "subject": subject,
+                    "client_id": client_id,
+                    "scopes": list(scopes),
+                    "updated_at": _now(),
+                }
+            },
+            upsert=True,
+        )
 
     # ── codes ──────────────────────────────────────────────────────────
     def save_code(
@@ -345,30 +277,25 @@ class OAuthTokenStore:
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
     ) -> None:
-        with closing(self._connect()) as conn:
-            conn.execute(
-                """INSERT INTO oauth_codes
-                   (code_hash, client_id, subject, scopes, resource, redirect_uri,
-                    challenge, expires_at, used_at, source_token_id, memory_access,
-                    allowed_projects, allowed_tags, allowed_memory_scopes)
-                   VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)""",
-                (
-                    _hash(code),
-                    client_id,
-                    subject,
-                    json.dumps(list(scopes)),
-                    resource,
-                    redirect_uri,
-                    challenge,
-                    _now() + max(1, int(ttl)),
-                    source_token_id,
-                    memory_access,
-                    json.dumps(list(allowed_projects or [])),
-                    json.dumps(list(allowed_tags or [])),
-                    json.dumps(list(allowed_memory_scopes or [])),
+        expires = _now() + max(1, int(ttl))
+        self._codes().insert_one(
+            {
+                "_id": _hash(code),
+                "client_id": client_id,
+                "subject": subject,
+                "scopes": list(scopes),
+                "resource": resource,
+                "redirect_uri": redirect_uri,
+                "challenge": challenge,
+                "expires_at": expires,
+                "expires_dt": ttl_date(expires, CODE_TTL_GRACE_SEC),
+                "used_at": None,
+                **_grants(
+                    source_token_id, memory_access, allowed_projects, allowed_tags,
+                    allowed_memory_scopes,
                 ),
-            )
-            conn.commit()
+            }
+        )
 
     def consume_code(
         self,
@@ -379,39 +306,35 @@ class OAuthTokenStore:
         resource: str,
     ) -> Optional[OAuthCode]:
         """Redeem a code once. Any failed attempt burns it (RFC 6749 §4.1.2)."""
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM oauth_codes WHERE code_hash=?", (_hash(code),)
-            ).fetchone()
-            if not row:
-                conn.rollback()
-                return None
-            valid = (
-                row["used_at"] is None
-                and row["expires_at"] > _now()
-                and hmac.compare_digest(str(row["client_id"]), client_id or "")
-                and hmac.compare_digest(str(row["redirect_uri"]), redirect_uri or "")
-                and hmac.compare_digest(str(row["resource"]), resource or "")
-                and hmac.compare_digest(str(row["challenge"]), pkce_challenge(verifier or ""))
-            )
-            conn.execute("UPDATE oauth_codes SET used_at=? WHERE code_hash=?", (_now(), _hash(code)))
-            conn.commit()
+        doc = self._codes().find_one_and_update(
+            {"_id": _hash(code), "used_at": None},
+            {"$set": {"used_at": _now()}},
+            return_document=ReturnDocument.BEFORE,
+        )
+        if not doc:
+            return None
+        valid = (
+            int(doc["expires_at"]) > _now()
+            and hmac.compare_digest(str(doc["client_id"]), client_id or "")
+            and hmac.compare_digest(str(doc["redirect_uri"]), redirect_uri or "")
+            and hmac.compare_digest(str(doc["resource"]), resource or "")
+            and hmac.compare_digest(str(doc["challenge"]), pkce_challenge(verifier or ""))
+        )
         if not valid:
             return None
         return OAuthCode(
-            client_id=row["client_id"],
-            subject=row["subject"],
-            scopes=_json_list(row["scopes"]),
-            resource=row["resource"],
-            redirect_uri=row["redirect_uri"],
-            challenge=row["challenge"],
-            expires_at=row["expires_at"],
-            source_token_id=row["source_token_id"],
-            memory_access=row["memory_access"] or "all",
-            allowed_projects=_json_list(row["allowed_projects"]),
-            allowed_tags=_json_list(row["allowed_tags"]),
-            allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
+            client_id=doc["client_id"],
+            subject=doc["subject"],
+            scopes=_str_list(doc.get("scopes")),
+            resource=doc["resource"],
+            redirect_uri=doc["redirect_uri"],
+            challenge=doc["challenge"],
+            expires_at=int(doc["expires_at"]),
+            source_token_id=doc.get("source_token_id"),
+            memory_access=doc.get("memory_access") or "all",
+            allowed_projects=_str_list(doc.get("allowed_projects")),
+            allowed_tags=_str_list(doc.get("allowed_tags")),
+            allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
         )
 
     # ── tokens ─────────────────────────────────────────────────────────
@@ -435,38 +358,30 @@ class OAuthTokenStore:
         access = _random(ACCESS_PREFIX)
         refresh = _random(REFRESH_PREFIX)
         now = _now()
-        with closing(self._connect()) as conn:
-            conn.executemany(
-                """INSERT INTO oauth_tokens
-                   (token_hash, family_id, kind, subject, client_id, scopes,
-                    resource, expires_at, revoked_at, created_at, last_used_at,
-                    source_token_id, memory_access, allowed_projects,
-                    allowed_tags, allowed_memory_scopes)
-                   VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,?,?,?,?,?)""",
-                [
-                    (
-                        _hash(token),
-                        family,
-                        kind,
-                        subject,
-                        client_id,
-                        json.dumps(list(scopes)),
-                        resource,
-                        now + ttl,
-                        now,
-                        source_token_id,
-                        memory_access,
-                        json.dumps(list(allowed_projects or [])),
-                        json.dumps(list(allowed_tags or [])),
-                        json.dumps(list(allowed_memory_scopes or [])),
-                    )
-                    for token, kind, ttl in (
-                        (access, "access", access_ttl),
-                        (refresh, "refresh", refresh_ttl),
-                    )
-                ],
+        grants = _grants(
+            source_token_id, memory_access, allowed_projects, allowed_tags, allowed_memory_scopes
+        )
+        docs = []
+        for token, kind, ttl in ((access, "access", access_ttl), (refresh, "refresh", refresh_ttl)):
+            expires = now + ttl
+            docs.append(
+                {
+                    "_id": _hash(token),
+                    "family_id": family,
+                    "kind": kind,
+                    "subject": subject,
+                    "client_id": client_id,
+                    "scopes": list(scopes),
+                    "resource": resource,
+                    "expires_at": expires,
+                    "expires_dt": ttl_date(expires, TOKEN_TTL_GRACE_SEC),
+                    "revoked_at": None,
+                    "created_at": now,
+                    "last_used_at": None,
+                    **grants,
+                }
             )
-            conn.commit()
+        self._tokens().insert_many(docs)
         return {
             "access_token": access,
             "refresh_token": refresh,
@@ -475,32 +390,30 @@ class OAuthTokenStore:
             "scope": " ".join(scopes),
         }
 
+    @staticmethod
+    def _to_token(doc: Dict[str, Any]) -> OAuthToken:
+        return OAuthToken(
+            token_hash=doc["_id"],
+            kind=doc["kind"],
+            subject=doc["subject"],
+            client_id=doc["client_id"],
+            scopes=_str_list(doc.get("scopes")),
+            resource=doc.get("resource") or "",
+            expires_at=int(doc["expires_at"]),
+            revoked_at=doc.get("revoked_at"),
+            family_id=doc["family_id"],
+            source_token_id=doc.get("source_token_id"),
+            memory_access=doc.get("memory_access") or "all",
+            allowed_projects=_str_list(doc.get("allowed_projects")),
+            allowed_tags=_str_list(doc.get("allowed_tags")),
+            allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
+        )
+
     def _token(self, token: str, kind: str) -> Optional[OAuthToken]:
         if not token.startswith(ACCESS_PREFIX if kind == "access" else REFRESH_PREFIX):
             return None
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT * FROM oauth_tokens WHERE token_hash=? AND kind=?",
-                (_hash(token), kind),
-            ).fetchone()
-        if not row:
-            return None
-        return OAuthToken(
-            token_hash=row["token_hash"],
-            kind=row["kind"],
-            subject=row["subject"],
-            client_id=row["client_id"],
-            scopes=_json_list(row["scopes"]),
-            resource=row["resource"],
-            expires_at=row["expires_at"],
-            revoked_at=row["revoked_at"],
-            family_id=row["family_id"],
-            source_token_id=row["source_token_id"],
-            memory_access=row["memory_access"] or "all",
-            allowed_projects=_json_list(row["allowed_projects"]),
-            allowed_tags=_json_list(row["allowed_tags"]),
-            allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
-        )
+        doc = self._tokens().find_one({"_id": _hash(token), "kind": kind})
+        return self._to_token(doc) if doc else None
 
     @staticmethod
     def _usable(token: Optional[OAuthToken], resource: str) -> bool:
@@ -512,16 +425,19 @@ class OAuthTokenStore:
         )
 
     def verify_access(self, token: str, resource: Optional[str] = None) -> Optional[OAuthToken]:
-        rec = self._token(token, "access")
-        expected = resource or (rec.resource if rec else "")
-        if not self._usable(rec, expected):
-            return None
-        assert rec is not None  # _usable() is True only for a resolved token
-        with closing(self._connect()) as conn:
-            conn.execute(
-                "UPDATE oauth_tokens SET last_used_at=? WHERE token_hash=?", (_now(), rec.token_hash)
+        """Resolve a usable access token. Fails closed when Mongo is unavailable."""
+        try:
+            rec = self._token(token, "access")
+            expected = resource or (rec.resource if rec else "")
+            if not self._usable(rec, expected):
+                return None
+            assert rec is not None  # _usable() is True only for a resolved token
+            self._tokens().update_one(
+                {"_id": rec.token_hash}, {"$set": {"last_used_at": _now()}}
             )
-            conn.commit()
+        except (StoreUnavailable, PyMongoError):
+            log.warning("oauth verify: token store unavailable", exc_info=True)
+            return None
         return rec
 
     def rotate_refresh(
@@ -535,51 +451,29 @@ class OAuthTokenStore:
         """Burn a refresh token once and mint a new family for its client."""
         if not token.startswith(REFRESH_PREFIX):
             return None
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM oauth_tokens WHERE token_hash=? AND kind='refresh'",
-                (_hash(token),),
-            ).fetchone()
-            if not row:
-                conn.rollback()
-                return None
-            if row["revoked_at"] is not None:
+        token_hash = _hash(token)
+        doc = self._tokens().find_one_and_update(
+            {"_id": token_hash, "kind": "refresh", "revoked_at": None},
+            {"$set": {"revoked_at": _now()}},
+            return_document=ReturnDocument.BEFORE,
+        )
+        if not doc:
+            burned = self._tokens().find_one({"_id": token_hash, "kind": "refresh"})
+            if burned is not None:
                 # Reuse of an already-revoked token: assume theft and kill the
                 # whole token family (RFC 6749 refresh-token rotation best
                 # practice), including any sibling minted by earlier rotations.
-                conn.execute(
-                    "UPDATE oauth_tokens SET revoked_at=? WHERE family_id=? AND revoked_at IS NULL",
-                    (_now(), row["family_id"]),
+                self._tokens().update_many(
+                    {"family_id": burned["family_id"], "revoked_at": None},
+                    {"$set": {"revoked_at": _now()}},
                 )
-                conn.commit()
-                return None
-            rec = OAuthToken(
-                token_hash=row["token_hash"],
-                kind=row["kind"],
-                subject=row["subject"],
-                client_id=row["client_id"],
-                scopes=_json_list(row["scopes"]),
-                resource=row["resource"],
-                expires_at=row["expires_at"],
-                revoked_at=row["revoked_at"],
-                family_id=row["family_id"],
-                source_token_id=row["source_token_id"],
-                memory_access=row["memory_access"] or "all",
-                allowed_projects=_json_list(row["allowed_projects"]),
-                allowed_tags=_json_list(row["allowed_tags"]),
-                allowed_memory_scopes=_json_list(row["allowed_memory_scopes"]),
-            )
-            valid = self._usable(rec, resource) and hmac.compare_digest(
-                str(row["client_id"]), client_id or ""
-            )
-            cur = conn.execute(
-                "UPDATE oauth_tokens SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
-                (_now(), row["token_hash"]),
-            )
-            conn.commit()
-            if not valid or cur.rowcount != 1:
-                return None
+            return None
+        rec = self._to_token(doc)
+        valid = self._usable(rec, resource) and hmac.compare_digest(
+            str(rec.client_id), client_id or ""
+        )
+        if not valid:
+            return None
         return self.issue_tokens(
             rec.subject,
             rec.client_id,
@@ -598,19 +492,13 @@ class OAuthTokenStore:
     def revoke(self, token: str) -> bool:
         if not token.startswith((ACCESS_PREFIX, REFRESH_PREFIX)):
             return False
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                "UPDATE oauth_tokens SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
-                (_now(), _hash(token)),
-            )
-            conn.commit()
-            return cur.rowcount > 0
+        res = self._tokens().update_one(
+            {"_id": _hash(token), "revoked_at": None}, {"$set": {"revoked_at": _now()}}
+        )
+        return res.modified_count > 0
 
     def revoke_user(self, subject: str) -> int:
-        with closing(self._connect()) as conn:
-            cur = conn.execute(
-                "UPDATE oauth_tokens SET revoked_at=? WHERE subject=? AND revoked_at IS NULL",
-                (_now(), subject),
-            )
-            conn.commit()
-            return cur.rowcount
+        res = self._tokens().update_many(
+            {"subject": subject, "revoked_at": None}, {"$set": {"revoked_at": _now()}}
+        )
+        return res.modified_count

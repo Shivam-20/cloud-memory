@@ -452,7 +452,7 @@ def _login_html(
         f"<div id='section-token' class='auth-section'{token_hidden}>"
         "<div class='field'><label for='token'>Personal / Agent API Token</label>"
         f"<input id='token' name='token' type='password' autocomplete='off' placeholder='mem_tok_...' spellcheck='false'{' required' if is_token_active else ''}>"
-        "<p class='field-hint'>Paste an existing API token (<code>mem_...</code>) from your console or <code>~/.config/memory/tokens.db</code>.</p></div>"
+        "<p class='field-hint'>Paste an existing API token (<code>mem_...</code>) from your console or the Tokens tab.</p></div>"
         "</div>"
         "<button type='submit' class='btn-submit'>Authorize</button>"
         "<div class='actions-sub'>"

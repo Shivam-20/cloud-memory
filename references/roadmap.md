@@ -132,6 +132,18 @@ Touches auth, tokens, UI; treat as a project.
 
 Details: `rd/phase-5-integrations.md`, `references/phase-5.md`.
 
+## Scaling — shared state in Mongo  *(in progress)*
+
+- ✅ **SQLite stores → Mongo** — API tokens + usage, webhooks and OAuth
+  clients/codes/tokens/consents moved from `tokens.db` / `oauth.db` into the
+  memories database (users already were). One cached `MongoClient` per process
+  (`memory_mcp/mongo_db.py`); OAuth codes and refresh tokens are single-use via
+  atomic `find_one_and_update`; TTL indexes clean expired OAuth rows. Legacy
+  files import once and are renamed (`memory migrate-sqlite [--dry-run]`).
+  `creds.db` stays local (it holds the Mongo URI).
+- ⬜ Shared rate limiter, login/signup throttles and metrics (still
+  in-process), then multiple uvicorn workers / instances.
+
 ## Suggested immediate next step
 
 Phases 0–4 are largely shipped (Phase 2 semantic search + Phase 3 dedup/merge

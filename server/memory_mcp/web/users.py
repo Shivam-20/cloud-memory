@@ -28,11 +28,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from pymongo import ASCENDING, MongoClient
+from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
-from ..config import Config, config_dir
-from ..store import MONGO_CLIENT_KWARGS
+from .. import mongo_db
+from ..config import config_dir
+from ..mongo_db import StoreUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -47,13 +48,7 @@ ROLE_SCOPES: Dict[str, List[str]] = {
 }
 _PBKDF2_ITERS = 200_000
 
-_override_client: Optional[Any] = None
-_override_db: Optional[str] = None
-_indexes_done = False
-
-
-class UsersUnavailable(Exception):
-    """Raised when MongoDB is not configured or unreachable."""
+UsersUnavailable = StoreUnavailable
 
 
 def users_path() -> Path:
@@ -61,11 +56,8 @@ def users_path() -> Path:
 
 
 def bind_mongo_client(client: Optional[Any], db: str = "test_memory") -> None:
-    """Tests: pin UserStore/SignupStore to a mongomock client (or clear)."""
-    global _override_client, _override_db, _indexes_done
-    _override_client = client
-    _override_db = db if client is not None else None
-    _indexes_done = False
+    """Tests: pin every Mongo-backed store to a mongomock client (or clear)."""
+    mongo_db.bind_test_client(client, db)
 
 
 def normalize_role(role: str) -> str:
@@ -144,35 +136,19 @@ class SignupRequest:
         }
 
 
-def _mongo_db():
-    if _override_client is not None:
-        return _override_client[_override_db or "test_memory"]
-    cfg = Config.load(allow_partial=True)
-    if not cfg.is_mongo_configured():
-        raise UsersUnavailable("MongoDB is not configured")
-    client = MongoClient(cfg.mongodb_uri, **MONGO_CLIENT_KWARGS)
-    return client[cfg.mongodb_db]
+def _setup(db) -> None:
+    db[USERS_COLLECTION].create_index("username", unique=True)
+    db[SIGNUP_COLLECTION].create_index("username")
+    db[SIGNUP_COLLECTION].create_index([("status", ASCENDING), ("requested_at", ASCENDING)])
+    _maybe_migrate_sqlite(db)
 
 
 def _users_coll():
-    global _indexes_done
-    db = _mongo_db()
-    coll = db[USERS_COLLECTION]
-    if not _indexes_done:
-        try:
-            coll.create_index("username", unique=True)
-            db[SIGNUP_COLLECTION].create_index("username")
-            db[SIGNUP_COLLECTION].create_index([("status", ASCENDING), ("requested_at", ASCENDING)])
-            _indexes_done = True
-        except Exception:  # noqa: BLE001
-            log.warning("users: could not ensure indexes", exc_info=True)
-        _maybe_migrate_sqlite(db)
-    return coll
+    return mongo_db.ensure_once("users", _setup)[USERS_COLLECTION]
 
 
 def _signup_coll():
-    _users_coll()
-    return _mongo_db()[SIGNUP_COLLECTION]
+    return mongo_db.ensure_once("users", _setup)[SIGNUP_COLLECTION]
 
 
 def _user_from_doc(doc: Optional[Dict[str, Any]]) -> Optional[User]:
