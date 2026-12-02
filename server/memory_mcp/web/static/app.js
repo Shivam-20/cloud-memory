@@ -3398,12 +3398,20 @@ function renderDashHealthFromStatus(statusRes) {
   if (!health) return;
   if (statusRes.ok && statusRes.data.status) {
     const s = statusRes.data.status;
-    const row = (name, ok, msg, meta = "") =>
-      `<li class="dash-status-row">
+    const row = (name, ok, msg, meta = "") => {
+      const text = meta || (ok ? "healthy" : "fail");
+      const pill =
+        text === "healthy"
+          ? "dash-status-meta--ok"
+          : ok
+            ? ""
+            : "dash-status-meta--fail";
+      return `<li class="dash-status-row">
         <span class="dash-status-dot dash-status-dot--${ok ? "ok" : "fail"}"></span>
         <span class="dash-status-name">${escapeHtml(name)}</span>
-        <span class="dash-status-meta" title="${escapeHtml(msg || "")}">${escapeHtml(meta || (ok ? "healthy" : "fail"))}</span>
+        <span class="dash-status-meta ${pill}" title="${escapeHtml(msg || "")}">${escapeHtml(text)}</span>
       </li>`;
+    };
     let html = row("Memory store", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
     html += row("Object store", s.r2 && s.r2.ok, s.r2 && s.r2.message);
     const sem = s.semantic || {};
@@ -3418,7 +3426,7 @@ function renderDashHealthFromStatus(statusRes) {
     if (s.public_base) {
       html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
         <span class="dash-status-name">Public base</span>
-        <a class="dash-status-meta" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
+        <a class="dash-status-meta dash-status-meta--link" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
     }
     if (s.webhook_configured) {
       html += row("Webhook", true, "", "on");

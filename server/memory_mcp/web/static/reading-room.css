@@ -4459,6 +4459,58 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
 #tab-dashboard .dash-status {
   grid-column: span 6;
 }
+#tab-dashboard .dash-status {
+  display: flex;
+  flex-direction: column;
+}
+#tab-dashboard .dash-status .dash-card-head {
+  margin-bottom: 6px;
+}
+#tab-dashboard #dash-health {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+#tab-dashboard #dash-health .dash-status-list {
+  height: 100%;
+  margin: 0;
+  gap: 2px;
+  justify-content: space-between;
+}
+#tab-dashboard .dash-status-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+}
+#tab-dashboard .dash-status-dot--fail {
+  background: var(--rr-crimson);
+}
+#tab-dashboard .dash-status-meta {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 9px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tab-dashboard .dash-status-meta--ok {
+  color: var(--rr-moss);
+  border-color: color-mix(in srgb, var(--rr-moss) 35%, var(--border));
+}
+#tab-dashboard .dash-status-meta--fail {
+  color: var(--rr-crimson);
+  border-color: color-mix(in srgb, var(--rr-crimson) 40%, var(--border));
+}
+#tab-dashboard a.dash-status-meta,
+#tab-dashboard .dash-status-meta--link {
+  color: var(--rr-oxide);
+  text-decoration: none;
+}
 #tab-dashboard .dash-charts-grid .dash-card {
   min-width: 0;
   overflow: hidden;
