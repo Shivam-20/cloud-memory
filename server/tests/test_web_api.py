@@ -597,8 +597,12 @@ def test_stats_endpoint(web_with_store) -> None:
     assert data["ok"] is True
     stats = data["stats"]
     assert stats["total"] == 3
+    assert stats["active"] == 3
+    assert stats["archived"] == 0
     assert stats["by_type"]["note"] == 2
     assert stats["by_type"]["decision"] == 1
+    assert "by_agent" in stats
+    assert len(stats["created_by_day"]) == 30
 
 
 def test_list_returns_clean_error_when_backend_down(monkeypatch) -> None:
@@ -950,7 +954,9 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
     assert 'id="mem-links"' in html
-    assert 'id="mem-graph-modal"' in html
+    assert 'id="mem-graph-pane"' in html
+    assert 'id="mem-view-seg"' in html
+    assert 'id="dash-chart-activity"' in html
     assert 'id="mem-tags-btn"' in html
     assert 'id="bulk-edit-modal"' in html
     assert 'id="tags-modal"' in html
@@ -1020,6 +1026,9 @@ def test_own_token_only_sees_own_memories(authed_web_with_store) -> None:
     # Dashboard stats must be scoped too — no leaking of other memories' counts.
     st = client.get("/api/stats", headers=h).json()["stats"]
     assert st["total"] == 1
+    assert st["active"] == 1
+    assert st["archived"] == 0
+    assert sum(d["n"] for d in st["created_by_day"]) == 1
 
 
 def test_own_token_purge_only_affects_own(authed_web_with_store) -> None:

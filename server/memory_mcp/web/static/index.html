@@ -227,11 +227,8 @@
       </header>
 
       <div class="dash-bento">
-        <div class="dash-card dash-kpi">
-          <h3 class="dash-card-title">Overview</h3>
-          <div id="dash-stats" class="dash-kpi-grid stats-grid">
-            <div class="stat-card"><div class="stat-value">—</div><div class="stat-label">Total</div></div>
-          </div>
+        <div id="dash-stats" class="dash-kpi-grid stats-grid" aria-label="Overview">
+          <div class="dash-kpi-item stat-card"><div class="dash-kpi-body"><span class="dash-kpi-value stat-value">—</span><span class="dash-kpi-label stat-label">Total</span></div></div>
         </div>
 
         <div class="dash-card dash-actions">
@@ -271,11 +268,22 @@
           </div>
         </div>
 
-        <div class="dash-card dash-types">
-          <h3 class="dash-card-title">By type</h3>
-          <ul class="dash-bar-list" id="dash-type-bars">
-            <li class="muted small">Loading…</li>
-          </ul>
+        <div class="dash-charts-grid" id="dash-charts">
+          <div class="dash-card dash-chart-activity">
+            <h3 class="dash-card-title">Created · last 30 days</h3>
+            <p id="dash-chart-activity-sub" class="dash-chart-sub"></p>
+            <div id="dash-chart-activity" class="dash-chart-host"></div>
+          </div>
+          <div class="dash-card dash-chart-types">
+            <h3 class="dash-card-title">By type</h3>
+            <p class="dash-chart-sub">Active memories</p>
+            <ul class="dash-bar-list" id="dash-chart-types"></ul>
+          </div>
+          <div class="dash-card dash-chart-mix">
+            <h3 class="dash-card-title">Projects &amp; agents</h3>
+            <p class="dash-chart-sub">Top five · unset agent shown</p>
+            <ul class="dash-bar-list" id="dash-chart-mix"></ul>
+          </div>
         </div>
 
         <div class="dash-bento-pair">
@@ -374,6 +382,16 @@
           <button type="button" class="memv-seg-btn is-on" data-status="active">Active</button>
           <button type="button" class="memv-seg-btn" data-status="archived">Archived</button>
           <button type="button" class="memv-seg-btn" data-status="all">All</button>
+        </div>
+        <div class="memv-seg memv-seg--view" id="mem-view-seg" role="radiogroup" aria-label="Memories view">
+          <button type="button" class="memv-seg-btn is-on" data-view="list">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10"/></svg>
+            <span class="memv-seg-label">List</span>
+          </button>
+          <button type="button" class="memv-seg-btn" data-view="graph">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="4" cy="8" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M6 8h4M10.3 5.5l-4.6 2M10.3 10.5l-4.6-2"/></svg>
+            <span class="memv-seg-label">Graph</span>
+          </button>
         </div>
         <div class="memv-actions" role="group" aria-label="Memory actions">
           <button type="button" class="btn btn--ghost memv-act mem-filters-toggle" id="mem-filters-toggle" aria-expanded="false" aria-controls="mem-filters">Filters</button>
@@ -485,7 +503,6 @@
                   <summary class="memv-link">More</summary>
                   <div class="mem-detail-more-menu" role="menu">
                     <button type="button" class="mem-detail-more-item" id="mem-history" role="menuitem" disabled>History</button>
-                    <button type="button" class="mem-detail-more-item" id="mem-graph-btn" role="menuitem">Link graph</button>
                     <button type="button" class="mem-detail-more-item" id="mem-view-md" role="menuitem" disabled>View .md</button>
                     <button type="button" class="mem-detail-more-item" id="mem-download" role="menuitem" disabled>Download .md</button>
                   </div>
@@ -511,6 +528,10 @@
             </div>
           </div>
         </article>
+        <div class="memv-graph-pane hidden" id="mem-graph-pane">
+          <p id="mem-graph-status" class="memv-graph-status muted small" aria-live="polite"></p>
+          <div id="mem-graph" class="mem-graph"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1223,23 +1244,6 @@
       <p id="mem-history-status" class="mem-status muted" aria-live="polite"></p>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-mem-history>Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Memory link graph -->
-  <div class="modal hidden" id="mem-graph-modal" role="dialog" aria-modal="true" aria-labelledby="mem-graph-title">
-    <div class="modal-backdrop" data-close-mem-graph></div>
-    <div class="modal-dialog modal-dialog--wide">
-      <div class="modal-header">
-        <h2 id="mem-graph-title">Link graph</h2>
-        <button type="button" class="btn btn--ghost btn--xs" data-close-mem-graph>✕</button>
-      </div>
-      <p class="muted small">Nodes are memories; edges are explicit links (related_ids). The current memory is highlighted.</p>
-      <div id="mem-graph" class="mem-graph"></div>
-      <p id="mem-graph-status" class="mem-status muted" aria-live="polite"></p>
-      <div class="actions" style="margin-top: 12px;">
-        <button type="button" class="btn btn--ghost" data-close-mem-graph>Close</button>
       </div>
     </div>
   </div>

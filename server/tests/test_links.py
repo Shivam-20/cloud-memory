@@ -58,3 +58,8 @@ def test_graph(store):
     g = s.graph()
     assert {a["id"], b["id"]} <= {n["id"] for n in g["nodes"]}
     assert {"from": a["id"], "to": b["id"]} in g["edges"]
+    s.archive(b["id"])
+    g_active = s.graph(status="active")
+    assert b["id"] not in {n["id"] for n in g_active["nodes"]}
+    g_all = s.graph(status="all")
+    assert {a["id"], b["id"]} <= {n["id"] for n in g_all["nodes"]}

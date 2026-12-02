@@ -2431,12 +2431,20 @@ def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
 
 
 @app.get("/api/graph", tags=["memories"], summary="Memory link graph")
-def memory_graph(request: Request) -> Dict[str, Any]:
+def memory_graph(
+    request: Request,
+    status: str = Query("active", description="Lifecycle: active | archived | all"),
+) -> Dict[str, Any]:
     """Nodes + edges for the link graph (owner-scoped)."""
+    status_v = (status or "active").strip().lower()
+    if status_v not in ("active", "archived", "all"):
+        return _bad_request("invalid status: use active, archived, or all")
     try:
         identity = getattr(request.state, "auth", None)
         g = _store().graph(
-            owner=_owner_filter(request), constraint=_token_constraint(identity)
+            owner=_owner_filter(request),
+            status=status_v,
+            constraint=_token_constraint(identity),
         )
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")

@@ -324,10 +324,16 @@ def test_stats_counts(store):
     s.store(content="c", type="note", scope="project", project="p1")
     st = s.stats()
     assert st["total"] == 3
+    assert st["active"] == 3
+    assert st["archived"] == 0
     assert st["by_type"]["note"] == 2
     assert st["by_type"]["task"] == 1
     assert st["by_scope"]["global"] == 2
     assert st["by_scope"]["project"] == 1
+    assert st["by_agent"].get("unset", 0) == 3
+    assert len(st["created_by_day"]) == 30
+    assert sum(d["n"] for d in st["created_by_day"]) == 3
+    assert any(d["n"] for d in st["created_by_day"])
 
 
 def test_ping(store):

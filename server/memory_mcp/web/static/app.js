@@ -19,6 +19,7 @@ const MEM_STATUS_KEY = "memory.list_status";
 // ── State ────────────────────────────────────────────────────────────────
 let SCHEMA = { fields: [], types: [], scopes: [], defaults: {} };
 let selectedMemoryId = null;
+let memoriesView = "list";
 let selectedMemoryContent = "";
 let selectedMemoryDoc = null;
 let currentTab = "dashboard";
@@ -643,8 +644,12 @@ function renderAuthGate() {
   if (cfg) cfg.innerHTML = "";
   const health = $("#dash-health");
   if (health) health.innerHTML = `<span class="muted small">${escapeHtml(msg)}</span>`;
-  const types = $("#dash-type-bars");
-  if (types) types.innerHTML = `<li class="muted small">${escapeHtml(msg)}</li>`;
+  ["dash-chart-activity", "dash-chart-types", "dash-chart-mix"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.innerHTML = `<p class="muted small">${escapeHtml(msg)}</p>`;
+  });
+  const actSub = $("#dash-chart-activity-sub");
+  if (actSub) actSub.textContent = "";
   const mem = $("#dash-memories");
   if (mem) {
     mem.innerHTML = `<div class="empty-state"><div class="empty-state-title">Sign in required</div>
@@ -3499,120 +3504,138 @@ async function loadDashboard() {
   }
 }
 
-function dashKpiShareBar(pct, fillClass, label) {
-  const w = Math.max(4, Math.min(100, Math.round(pct)));
-  return `<div class="dash-kpi-chart dash-kpi-chart--bar" role="img" aria-label="${escapeHtml(label)}">
-    <div class="dash-kpi-bar-track"><div class="dash-kpi-bar-fill ${fillClass}" style="width:${w}%"></div></div>
-    <span class="dash-kpi-bar-pct muted small">${w}%</span>
-  </div>`;
+function formatChartDay(iso) {
+  const parts = String(iso || "").split("-");
+  if (parts.length < 3) return iso || "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const month = months[Number(parts[1]) - 1] || parts[1];
+  return `${Number(parts[2])} ${month}`;
 }
 
-function dashKpiTypeStack(byType, total) {
-  const order = [
-    "note", "task", "decision", "fact", "reference", "code", "preference", "conversation",
-  ];
-  const denom = total || 1;
-  let segs = "";
-  order.forEach((type) => {
-    const n = byType[type] || 0;
-    if (!n) return;
-    const w = (n / denom) * 100;
-    segs += `<span class="dash-kpi-stack-seg dash-bar-fill--${escapeHtml(type)}" style="width:${w}%" title="${escapeHtml(type)}: ${n}"></span>`;
-  });
-  if (!segs) segs = `<span class="dash-kpi-stack-seg dash-kpi-stack-seg--empty"></span>`;
-  return `<div class="dash-kpi-chart dash-kpi-chart--stack" role="img" aria-label="Memory mix by type">${segs}</div>`;
-}
-
-function dashKpiProjectSpark(byProject, projectCount) {
-  const rows = Object.entries(byProject || {})
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5);
-  if (!rows.length) {
-    return `<div class="dash-kpi-chart dash-kpi-chart--spark" role="img" aria-hidden="true"><span class="dash-kpi-spark-empty muted small">—</span></div>`;
+function svgLine(points) {
+  const total = (points || []).reduce((sum, p) => sum + (p.n || 0), 0);
+  if (!points.length || !total) {
+    return { html: `<p class="muted small">No memories created in the last 30 days.</p>`, sub: "" };
   }
-  const max = rows[0][1] || 1;
-  const bars = rows
-    .map(([name, n]) => {
-      const h = Math.max(12, Math.round((n / max) * 100));
-      return `<span class="dash-kpi-spark-col" style="--h:${h}%" title="${escapeHtml(name)}: ${n}"></span>`;
+  const W = 640;
+  const H = 140;
+  const padL = 8;
+  const padR = 8;
+  const padT = 8;
+  const padB = 4;
+  const max = Math.max(1, ...points.map((p) => p.n || 0));
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  const coords = points.map((p, i) => {
+    const x = padL + (points.length === 1 ? innerW / 2 : (i / (points.length - 1)) * innerW);
+    const y = padT + innerH - ((p.n || 0) / max) * innerH;
+    return { x, y };
+  });
+  const line = coords.map((c, i) => `${i ? "L" : "M"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const last = coords[coords.length - 1];
+  const base = (padT + innerH).toFixed(1);
+  const area = `M${coords[0].x.toFixed(1)},${base} ${coords
+    .map((c) => `L${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    .join(" ")} L${last.x.toFixed(1)},${base} Z`;
+  let peak = points[0];
+  points.forEach((p) => {
+    if ((p.n || 0) > (peak.n || 0)) peak = p;
+  });
+  const sub = `${total.toLocaleString()} memories · most on ${formatChartDay(peak.day)}`;
+  return {
+    html: `<svg class="dash-svg dash-svg--line" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Memories created over 30 days">
+    <path class="dash-svg-area" d="${area}"/>
+    <path class="dash-svg-line" d="${line}"/>
+    <line class="dash-svg-base" x1="${padL}" y1="${base}" x2="${(W - padR).toFixed(1)}" y2="${base}"/>
+  </svg>
+  <div class="dash-svg-axis-row">
+    <span>${escapeHtml(formatChartDay(points[0].day))}</span>
+    <span>${escapeHtml(formatChartDay(points[points.length - 1].day))}</span>
+  </div>`,
+    sub,
+  };
+}
+
+function dashBarList(rows) {
+  if (!rows.length) return `<li class="muted small">No data yet.</li>`;
+  const max = Math.max(1, ...rows.map((r) => r.n || 0));
+  return rows
+    .map((r) => {
+      const pct = Math.max(4, Math.round(((r.n || 0) / max) * 100));
+      const fill = r.fill || "";
+      return `<li><span class="dash-bar-label">${escapeHtml(r.label)}</span>
+      <div class="dash-bar-track"><div class="dash-bar-fill ${fill}" style="width:${pct}%"></div></div>
+      <span class="dash-bar-num">${escapeHtml(String(r.n))}</span></li>`;
     })
     .join("");
-  const label = `Top projects of ${projectCount}`;
-  return `<div class="dash-kpi-chart dash-kpi-chart--spark" role="img" aria-label="${escapeHtml(label)}">${bars}</div>`;
+}
+
+function topStatRows(obj, n) {
+  return Object.entries(obj || {})
+    .filter(([k, v]) => k && k !== "null" && v)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, n)
+    .map(([label, count]) => ({ label, n: count }));
+}
+
+function renderDashboardCharts(stats) {
+  const act = $("#dash-chart-activity");
+  const actSub = $("#dash-chart-activity-sub");
+  const types = $("#dash-chart-types");
+  const mix = $("#dash-chart-mix");
+  if (!stats) {
+    [act, types, mix].forEach((el) => {
+      if (el) el.innerHTML = `<p class="muted small">No stats yet.</p>`;
+    });
+    if (actSub) actSub.textContent = "";
+    return;
+  }
+  const drawn = svgLine(stats.created_by_day || []);
+  if (act) act.innerHTML = drawn.html;
+  if (actSub) actSub.textContent = drawn.sub;
+  const order = ["task", "note", "fact", "reference", "decision", "code", "preference", "conversation"];
+  const byType = stats.by_type || {};
+  const typeRows = [];
+  order.forEach((t) => {
+    if (byType[t]) typeRows.push({ label: t, n: byType[t], fill: `dash-bar-fill--${t}` });
+  });
+  Object.keys(byType).forEach((t) => {
+    if (!order.includes(t) && byType[t]) typeRows.push({ label: t, n: byType[t] });
+  });
+  if (types) types.innerHTML = dashBarList(typeRows);
+  const combined = [
+    ...topStatRows(stats.by_project, 5).map((r) => ({ ...r, fill: "dash-bar-fill--task" })),
+    ...topStatRows(stats.by_agent, 5).map((r) => ({ ...r, fill: "dash-bar-fill--decision" })),
+  ]
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 5);
+  if (mix) mix.innerHTML = dashBarList(combined);
 }
 
 function renderDashboardStats(stats, err) {
   const grid = $("#dash-stats");
   if (!grid) return;
   grid.innerHTML = "";
-  const add = (value, label, chartHtml = "", extraClass = "") => {
+  const add = (value, label) => {
     const item = document.createElement("div");
-    item.className = `dash-kpi-item stat-card dash-kpi-item--charted ${extraClass}`.trim();
+    item.className = "dash-kpi-item stat-card";
     item.innerHTML = `<div class="dash-kpi-body">
         <span class="dash-kpi-value stat-value">${escapeHtml(String(value))}</span>
         <span class="dash-kpi-label stat-label">${escapeHtml(label)}</span>
-      </div>
-      ${chartHtml}`;
+      </div>`;
     grid.appendChild(item);
   };
   if (!stats) {
     add("—", err ? "Not configured" : "Total");
-    renderDashTypeBars(null);
+    renderDashboardCharts(null);
     return;
   }
-  const total = stats.total || 0;
-  const byType = stats.by_type || {};
-  const byProject = stats.by_project || {};
-  add(stats.total, "Total", dashKpiTypeStack(byType, total));
-  if (byType.decision) {
-    add(
-      byType.decision,
-      "Decisions",
-      dashKpiShareBar(
-        total ? (byType.decision / total) * 100 : 0,
-        "dash-kpi-bar-fill--decision",
-        "Share of all memories that are decisions"
-      )
-    );
-  }
-  const weekish = (byType.task || 0) + (byType.note || 0);
-  if (weekish) {
-    add(
-      weekish,
-      "Notes & tasks",
-      dashKpiShareBar(total ? (weekish / total) * 100 : 0, "dash-kpi-bar-fill--note-task", "Share of all memories that are notes or tasks")
-    );
-  }
-  const projectCount = Object.keys(byProject).length;
-  if (projectCount) {
-    add(projectCount, "Projects", dashKpiProjectSpark(byProject, projectCount));
-  }
-  if (!grid.children.length) add(stats.total || 0, "Total");
-  renderDashTypeBars(stats);
-}
-
-function renderDashTypeBars(stats) {
-  const list = $("#dash-type-bars");
-  if (!list) return;
-  list.innerHTML = "";
-  if (!stats || !stats.by_type) {
-    list.innerHTML = `<li class="muted small">No type data yet.</li>`;
-    return;
-  }
-  const byType = stats.by_type || {};
-  const total = stats.total || 1;
-  const order = ["decision", "note", "task", "fact", "reference", "code", "preference", "conversation"];
-  order.forEach((type) => {
-    const n = byType[type];
-    if (!n) return;
-    const pct = Math.max(4, Math.round((n / total) * 100));
-    const li = document.createElement("li");
-    li.innerHTML = `<span class="dash-bar-label">${escapeHtml(type)}</span>
-      <div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--${escapeHtml(type)}" style="width:${pct}%"></div></div>
-      <span class="dash-bar-num">${escapeHtml(String(n))}</span>`;
-    list.appendChild(li);
-  });
-  if (!list.children.length) list.innerHTML = `<li class="muted small">No memories yet.</li>`;
+  const active = Number(stats.active != null ? stats.active : stats.total) || 0;
+  const archived = Number(stats.archived) || 0;
+  add(active.toLocaleString(), "Active");
+  add(archived.toLocaleString(), "Archived");
+  add((active + archived).toLocaleString(), "Total");
+  renderDashboardCharts(stats);
 }
 
 function memoryCardEl(r, { selected = false, bulk = true } = {}) {
@@ -4028,6 +4051,7 @@ async function loadMemories(opts = {}) {
       : `Showing ${shown} of ${memTotal} · page ${memPage}/${memTotalPages}`,
     "info"
   );
+  if (memoriesView === "graph") loadGraphPane();
   if (!opts.keepSelection) {
     // clear selection only when page changes intentionally — caller controls
   }
@@ -4982,20 +5006,82 @@ async function onUnlinkMemory(rid) {
   await selectMemory(id);
 }
 
-async function openGraph() {
-  $("#mem-graph-modal")?.classList.remove("hidden");
+function setMemoriesView(mode) {
+  memoriesView = mode === "graph" ? "graph" : "list";
+  const wrap = $("#tab-memories .memv");
+  wrap?.classList.toggle("is-graph", memoriesView === "graph");
+  $("#mem-graph-pane")?.classList.toggle("hidden", memoriesView !== "graph");
+  $$("#mem-view-seg [data-view]").forEach((btn) => {
+    btn.classList.toggle("is-on", btn.dataset.view === memoriesView);
+  });
+  if (memoriesView === "graph") {
+    closeMemoryPreview();
+    loadGraphPane();
+  }
+}
+
+async function loadGraphPane() {
   const host = $("#mem-graph");
   const st = $("#mem-graph-status");
-  if (host) host.innerHTML = `<p class="muted small">Loading…</p>`;
-  const { ok, data, error } = await api("/api/graph");
+  if (host) host.innerHTML = `<p class="muted small">Loading graph…</p>`;
+  const status = (($("#mem-status-filter") || {}).value || "active");
+  const { ok, data, error } = await api(`/api/graph?status=${encodeURIComponent(status)}`);
   if (!ok) {
     if (host) host.innerHTML = "";
-    if (st) st.textContent = `✗ ${error || "Failed"}`;
+    if (st) st.textContent = error || "Could not load graph";
     return;
   }
   const g = data.graph || { nodes: [], edges: [] };
-  if (st) st.textContent = `${g.nodes.length} nodes · ${g.edges.length} edges`;
+  if (st) {
+    st.textContent = g.nodes.length
+      ? `${g.nodes.length} nodes · ${g.edges.length} edges · click a node to open it in the list`
+      : "";
+  }
   renderGraph(g);
+}
+
+function bindGraphPanZoom(svg, W, H) {
+  const state = { x: 0, y: 0, w: W, h: H, drag: false, sx: 0, sy: 0, ox: 0, oy: 0 };
+  const apply = () => svg.setAttribute("viewBox", `${state.x} ${state.y} ${state.w} ${state.h}`);
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".mg-node")) return;
+    state.drag = true;
+    state.sx = e.clientX;
+    state.sy = e.clientY;
+    state.ox = state.x;
+    state.oy = state.y;
+    svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener("pointermove", (e) => {
+    if (!state.drag) return;
+    const rect = svg.getBoundingClientRect();
+    const dx = ((e.clientX - state.sx) / rect.width) * state.w;
+    const dy = ((e.clientY - state.sy) / rect.height) * state.h;
+    state.x = state.ox - dx;
+    state.y = state.oy - dy;
+    apply();
+  });
+  svg.addEventListener("pointerup", () => {
+    state.drag = false;
+  });
+  svg.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const mx = state.x + ((e.clientX - rect.left) / rect.width) * state.w;
+      const my = state.y + ((e.clientY - rect.top) / rect.height) * state.h;
+      const factor = e.deltaY < 0 ? 0.9 : 1.1;
+      const nw = Math.min(W * 4, Math.max(W * 0.25, state.w * factor));
+      const nh = (nw / state.w) * state.h;
+      state.x = mx - ((mx - state.x) / state.w) * nw;
+      state.y = my - ((my - state.y) / state.h) * nh;
+      state.w = nw;
+      state.h = nh;
+      apply();
+    },
+    { passive: false }
+  );
 }
 
 function renderGraph(g) {
@@ -5003,7 +5089,10 @@ function renderGraph(g) {
   if (!host) return;
   const nodes = g.nodes || [];
   if (!nodes.length) {
-    host.innerHTML = `<p class="muted small">No linked memories yet.</p>`;
+    host.innerHTML = `<div class="empty-state">
+      <div class="empty-state-title">No linked memories yet</div>
+      <div class="empty-state-desc muted">Open a memory in the list and add a link from the detail pane to see it here.</div>
+    </div>`;
     return;
   }
   const W = 560;
@@ -5028,16 +5117,21 @@ function renderGraph(g) {
     .map((n) => {
       const p = pos.get(n.id);
       const cur = n.id === selectedMemoryId ? " mg-node--cur" : "";
+      const type = (n.type || "").replace(/[^a-z0-9_-]/gi, "");
+      const typeCls = type ? ` mg-node--${type}` : "";
       const label = n.title || n.id.slice(0, 6);
       const short = label.length > 16 ? label.slice(0, 15) + "…" : label;
-      return `<g class="mg-node${cur}" data-id="${escapeHtml(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})"><circle r="7" /><text y="-11" text-anchor="middle">${escapeHtml(short)}</text></g>`;
+      return `<g class="mg-node${cur}${typeCls}" data-id="${escapeHtml(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})"><circle r="7" /><text y="-11" text-anchor="middle">${escapeHtml(short)}</text></g>`;
     })
     .join("");
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="mg-svg" role="img" aria-label="Memory link graph">${edges}${dots}</svg>`;
+  const svg = host.querySelector("svg");
+  if (svg) bindGraphPanZoom(svg, W, H);
   host.querySelectorAll(".mg-node").forEach((el) =>
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setMemoriesView("list");
       selectMemory(el.dataset.id);
-      $("#mem-graph-modal")?.classList.add("hidden");
     })
   );
 }
@@ -5202,14 +5296,18 @@ async function boot() {
   $$("[data-close-mem-history]").forEach((el) =>
     el.addEventListener("click", () => $("#mem-history-modal")?.classList.add("hidden"))
   );
-  if ($("#mem-graph-btn")) $("#mem-graph-btn").addEventListener("click", openGraph);
+  const viewSeg = $("#mem-view-seg");
+  if (viewSeg) {
+    viewSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-view]");
+      if (!btn) return;
+      setMemoriesView(btn.dataset.view);
+    });
+  }
   if ($("#mem-link-add")) $("#mem-link-add").addEventListener("click", onAddLinkMemory);
   if ($("#mem-link-input")) {
     $("#mem-link-input").addEventListener("input", updateMemLinkAddBtn);
   }
-  $$("[data-close-mem-graph]").forEach((el) =>
-    el.addEventListener("click", () => $("#mem-graph-modal")?.classList.add("hidden"))
-  );
   $("#mem-copy-id").addEventListener("click", onCopyMemId);
   $("#mem-copy-content").addEventListener("click", onCopyMemContent);
   if ($("#mem-edit")) $("#mem-edit").addEventListener("click", onEditMemory);

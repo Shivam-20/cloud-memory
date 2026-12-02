@@ -246,7 +246,7 @@ test("mobile: chrome, overflow, and every tab", async ({ page }) => {
     }
     if (tab === "memories") {
       expect(report.metrics.memCount.visible).toBe(false);
-      expect(report.metrics.memvTop.h).toBeLessThanOrEqual(96);
+      expect(report.metrics.memvTop.h).toBeLessThanOrEqual(140);
       expect(report.metrics.store.visible).toBe(true);
       expect(report.metrics.filters.visible).toBe(true);
     }
@@ -346,6 +346,15 @@ test("overflow: every tab at phone tablet and desktop widths", async ({ page }) 
       }
       const report = await layoutAudit(page);
       expect(report.issues, `${tab} @ ${width}px`).toEqual([]);
+      if (tab === "dashboard") {
+        await expect(page.locator("#dash-charts")).toBeVisible();
+        await expect(page.locator("#dash-chart-activity")).toBeVisible();
+        const dashReport = await layoutAudit(page, {
+          charts: "#dash-charts",
+          activity: "#dash-chart-activity",
+        });
+        expect(dashReport.issues, `dashboard charts @ ${width}px`).toEqual([]);
+      }
       if (tab === "tokens") {
         await page.locator('[data-users-view="people"]').click();
       }
@@ -361,5 +370,15 @@ test("overflow: every tab at phone tablet and desktop widths", async ({ page }) 
         await page.locator("#mem-back").click();
       }
     }
+    await openTab(page, "memories", mobile);
+    await page.locator('#mem-view-seg [data-view="graph"]').click();
+    await expect(page.locator("#tab-memories .memv")).toHaveClass(/is-graph/);
+    const graphReport = await layoutAudit(page, {
+      graph: "#mem-graph-pane",
+      viewSeg: "#mem-view-seg",
+      store: "#mem-store-btn",
+    });
+    expect(graphReport.issues, `memory graph @ ${width}px`).toEqual([]);
+    await page.locator('#mem-view-seg [data-view="list"]').click();
   }
 });

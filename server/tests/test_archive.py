@@ -76,7 +76,10 @@ def test_stats_excludes_archived(store):
     s.archive(b["id"])
     st = s.stats()
     assert st["total"] == 1
+    assert st["active"] == 1
+    assert st["archived"] == 1
     assert st["by_type"].get("note") == 1
+    assert sum(d["n"] for d in st["created_by_day"]) == 2
 
 
 def test_purge_archived_removes_only_archived(store):

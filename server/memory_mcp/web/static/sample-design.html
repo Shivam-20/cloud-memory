@@ -214,15 +214,40 @@
                 <button type="button" class="btn btn--ghost btn--xs dash-status-link" data-go="configure">Manage →</button>
               </div>
 
-              <!-- Type breakdown -->
-              <div class="dash-card dash-types">
-                <h3 class="dash-card-title">By type</h3>
-                <ul class="dash-bar-list">
-                  <li><span class="dash-bar-label">decision</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--decision" style="width:37%"></div></div><span class="dash-bar-num">456</span></li>
-                  <li><span class="dash-bar-label">note</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--note" style="width:28%"></div></div><span class="dash-bar-num">348</span></li>
-                  <li><span class="dash-bar-label">task</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:26%"></div></div><span class="dash-bar-num">321</span></li>
-                  <li><span class="dash-bar-label">fact</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--fact" style="width:18%"></div></div><span class="dash-bar-num">118</span></li>
-                </ul>
+              <div class="dash-charts-grid" id="dash-charts">
+                <div class="dash-card dash-chart-activity">
+                  <h3 class="dash-card-title">Created · last 30 days</h3>
+                  <p class="dash-chart-sub">42 memories · most on 28 Nov</p>
+                  <svg class="dash-svg dash-svg--line" viewBox="0 0 640 120" role="img" aria-label="Memories created over 30 days">
+                    <path class="dash-svg-area" d="M16,108 L16,96 L37,94 L58,90 L79,92 L100,80 L121,84 L142,76 L163,78 L184,70 L205,74 L226,62 L247,66 L268,58 L289,64 L310,50 L331,54 L352,48 L373,60 L394,52 L415,46 L436,56 L457,40 L478,44 L499,36 L520,48 L541,42 L562,38 L583,34 L604,40 L624,32 L624,108 Z"/>
+                    <path class="dash-svg-line" d="M16,96 L37,94 L58,90 L79,92 L100,80 L121,84 L142,76 L163,78 L184,70 L205,74 L226,62 L247,66 L268,58 L289,64 L310,50 L331,54 L352,48 L373,60 L394,52 L415,46 L436,56 L457,40 L478,44 L499,36 L520,48 L541,42 L562,38 L583,34 L604,40 L624,32"/>
+                    <text class="dash-svg-axis" x="16" y="122">3 Nov</text>
+                    <text class="dash-svg-axis" x="624" y="122" text-anchor="end">2 Dec</text>
+                  </svg>
+                </div>
+                <div class="dash-card dash-chart-types">
+                  <h3 class="dash-card-title">By type</h3>
+                  <p class="dash-chart-sub">Active memories</p>
+                  <ul class="dash-bar-list">
+                    <li><span class="dash-bar-label">task</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:100%"></div></div><span class="dash-bar-num">636</span></li>
+                    <li><span class="dash-bar-label">note</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--note" style="width:79%"></div></div><span class="dash-bar-num">505</span></li>
+                    <li><span class="dash-bar-label">fact</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--fact" style="width:68%"></div></div><span class="dash-bar-num">430</span></li>
+                    <li><span class="dash-bar-label">reference</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:31%"></div></div><span class="dash-bar-num">197</span></li>
+                    <li><span class="dash-bar-label">decision</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--decision" style="width:23%"></div></div><span class="dash-bar-num">149</span></li>
+                    <li><span class="dash-bar-label">preference</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:5%"></div></div><span class="dash-bar-num">34</span></li>
+                  </ul>
+                </div>
+                <div class="dash-card dash-chart-mix">
+                  <h3 class="dash-card-title">Projects &amp; agents</h3>
+                  <p class="dash-chart-sub">Top five · unset agent shown</p>
+                  <ul class="dash-bar-list">
+                    <li><span class="dash-bar-label">x-account</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:100%"></div></div><span class="dash-bar-num">293</span></li>
+                    <li><span class="dash-bar-label">grok-bot</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:93%"></div></div><span class="dash-bar-num">274</span></li>
+                    <li><span class="dash-bar-label">investlogic</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--task" style="width:71%"></div></div><span class="dash-bar-num">208</span></li>
+                    <li><span class="dash-bar-label">claude</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--decision" style="width:54%"></div></div><span class="dash-bar-num">158</span></li>
+                    <li><span class="dash-bar-label">unset</span><div class="dash-bar-track"><div class="dash-bar-fill dash-bar-fill--decision" style="width:40%"></div></div><span class="dash-bar-num">118</span></li>
+                  </ul>
+                </div>
               </div>
 
               <!-- Recent memories (compact) -->
@@ -293,6 +318,16 @@
                 <button type="button" class="memv-seg-btn is-on" data-status="active">Active</button>
                 <button type="button" class="memv-seg-btn" data-status="archived">Archived</button>
                 <button type="button" class="memv-seg-btn" data-status="all">All</button>
+              </div>
+              <div class="memv-seg memv-seg--view" id="mem-view-seg" role="radiogroup" aria-label="Memories view">
+                <button type="button" class="memv-seg-btn is-on" data-view="list">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10"/></svg>
+                  <span class="memv-seg-label">List</span>
+                </button>
+                <button type="button" class="memv-seg-btn" data-view="graph">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="4" cy="8" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M6 8h4M10.3 5.5l-4.6 2M10.3 10.5l-4.6-2"/></svg>
+                  <span class="memv-seg-label">Graph</span>
+                </button>
               </div>
               <div class="memv-actions" role="group" aria-label="Memory actions">
                 <button type="button" class="btn btn--ghost memv-act" id="memv-filter-btn" aria-expanded="false" aria-controls="memv-filters">Filters</button>
@@ -441,7 +476,6 @@
                       <summary class="memv-link">More</summary>
                       <div class="mem-detail-more-menu" role="menu">
                         <button type="button" class="mem-detail-more-item" role="menuitem">History</button>
-                        <button type="button" class="mem-detail-more-item" role="menuitem">Link graph</button>
                         <button type="button" class="mem-detail-more-item" role="menuitem">View .md</button>
                         <button type="button" class="mem-detail-more-item" role="menuitem">Download .md</button>
                       </div>
@@ -472,6 +506,24 @@
                   </details>
                 </div>
               </article>
+            </div>
+            <div class="memv-graph-pane hidden" id="mem-graph-pane">
+              <p class="memv-graph-status muted small">6 nodes · 5 edges · click a node to open it in the list</p>
+              <div class="mem-graph" id="mem-graph">
+                <svg class="mg-svg" viewBox="0 0 560 340" role="img" aria-label="Memory link graph">
+                  <line class="mg-edge" x1="280" y1="50" x2="383.9" y2="110"/>
+                  <line class="mg-edge" x1="383.9" y1="110" x2="383.9" y2="230"/>
+                  <line class="mg-edge" x1="383.9" y1="230" x2="280" y2="290"/>
+                  <line class="mg-edge" x1="280" y1="290" x2="176.1" y2="230"/>
+                  <line class="mg-edge" x1="176.1" y1="110" x2="280" y2="50"/>
+                  <g class="mg-node mg-node--decision mg-node--cur" data-id="jwt" transform="translate(280,50)"><circle r="7"/><text y="-11" text-anchor="middle">Use JWT…</text></g>
+                  <g class="mg-node mg-node--task" data-id="worklog" transform="translate(383.9,110)"><circle r="7"/><text y="-11" text-anchor="middle">Thread Writer</text></g>
+                  <g class="mg-node mg-node--fact" data-id="python" transform="translate(383.9,230)"><circle r="7"/><text y="-11" text-anchor="middle">Python 3.11</text></g>
+                  <g class="mg-node mg-node--task" data-id="atlas" transform="translate(280,290)"><circle r="7"/><text y="-11" text-anchor="middle">Atlas cluster</text></g>
+                  <g class="mg-node mg-node--note" data-id="kickoff" transform="translate(176.1,230)"><circle r="7"/><text y="-11" text-anchor="middle">Kickoff notes</text></g>
+                  <g class="mg-node mg-node--reference" data-id="api" transform="translate(176.1,110)"><circle r="7"/><text y="-11" text-anchor="middle">API design</text></g>
+                </svg>
+              </div>
             </div>
           </div>
         </div>
@@ -1579,10 +1631,27 @@ Task: Draft one standalone X post…`,
     $("#memv-back")?.addEventListener("click", () => {
       document.body.classList.remove("mem-preview-open");
     });
-    $$(".memv-seg-btn").forEach((btn) => {
+    $$(".memv-seg:not(.memv-seg--view) .memv-seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $$(".memv-seg-btn").forEach((b) => b.classList.toggle("is-on", b === btn));
+        $$(".memv-seg:not(.memv-seg--view) .memv-seg-btn").forEach((b) => b.classList.toggle("is-on", b === btn));
       });
+    });
+    function setSampleMemoriesView(mode) {
+      const wrap = $(".memv");
+      wrap?.classList.toggle("is-graph", mode === "graph");
+      $("#mem-graph-pane")?.classList.toggle("hidden", mode !== "graph");
+      $$("#mem-view-seg .memv-seg-btn").forEach((b) => b.classList.toggle("is-on", b.dataset.view === mode));
+      if (mode !== "graph") document.body.classList.remove("mem-preview-open");
+    }
+    $$("#mem-view-seg .memv-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setSampleMemoriesView(btn.dataset.view));
+    });
+    $("#mem-graph")?.addEventListener("click", (e) => {
+      const node = e.target.closest(".mg-node");
+      if (!node) return;
+      setSampleMemoriesView("list");
+      const row = $(`.memv-row[data-id="${node.dataset.id}"]`);
+      if (row) row.click();
     });
     $("#memv-meta-toggle")?.addEventListener("click", (e) => {
       e.currentTarget.classList.toggle("memv-link--on");

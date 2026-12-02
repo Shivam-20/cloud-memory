@@ -141,6 +141,8 @@
 .dash-actions { grid-column: span 4; }
 .dash-status { grid-column: span 4; }
 .dash-types { grid-column: span 4; }
+.dash-charts,
+.dash-charts-grid { grid-column: span 12; }
 @media (max-width: 960px) {
   .dash-actions, .dash-status, .dash-types { grid-column: span 6; }
   .dash-bento-pair > .dash-recent,

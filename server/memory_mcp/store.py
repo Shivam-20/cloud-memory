@@ -26,7 +26,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pymongo
@@ -1351,14 +1351,15 @@ class MemoryStore:
         *,
         limit: int = 500,
         owner: Optional[str] = None,
+        status: str = "active",
         constraint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Nodes + edges (from related_ids) across active memories."""
+        """Nodes + edges (from related_ids) across memories."""
         self.ensure_indexes()
-        q: Dict[str, Any] = {"archived_at": None}
-        if owner is not None:
-            q["owner"] = owner
-        q = _with_constraint(q, constraint)
+        q = _with_constraint(
+            _build_filter(owner=owner, status=status),
+            constraint,
+        )
         nodes: List[Dict[str, Any]] = []
         edges: List[Dict[str, str]] = []
         cursor = self._coll.find(
@@ -1428,23 +1429,36 @@ class MemoryStore:
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Aggregate counts by type / scope / project (active memories only).
+        """Aggregate counts for the dashboard (owner + token scoped).
 
-        Pass ``owner`` to scope the counts to a single owner (own-only tokens).
+        ``total`` remains the active count. ``active`` / ``archived`` are
+        separate; mix charts use active rows. ``created_by_day`` includes
+        every lifecycle over the last 30 days.
         """
-        match: Dict[str, Any] = {"archived_at": None}
+        scoped: Dict[str, Any] = {}
         if owner is not None:
-            match["owner"] = owner
-        match = _with_constraint(match, constraint)
-        total = self._coll.count_documents(match)
-        by_type = _group_counts(self._coll, "$type", match)
-        by_scope = _group_counts(self._coll, "$scope", match)
-        by_project = _group_counts(self._coll, "$project", match)
+            scoped["owner"] = owner
+        scoped = _with_constraint(scoped, constraint)
+        match_active = _with_constraint({"archived_at": None}, scoped or None)
+        match_archived = _with_constraint(
+            {"archived_at": {"$ne": None}}, scoped or None
+        )
+        active = self._coll.count_documents(match_active)
+        archived = self._coll.count_documents(match_archived)
+        by_type = _group_counts(self._coll, "$type", match_active)
+        by_scope = _group_counts(self._coll, "$scope", match_active)
+        by_project = _group_counts(self._coll, "$project", match_active)
+        by_agent = _fold_unset_counts(_group_counts(self._coll, "$agent", match_active))
+        created_by_day = _created_by_day(self._coll, scoped, days=30)
         return {
-            "total": total,
+            "total": active,
+            "active": active,
+            "archived": archived,
             "by_type": by_type,
             "by_scope": by_scope,
             "by_project": by_project,
+            "by_agent": by_agent,
+            "created_by_day": created_by_day,
             "collection": self._cfg.memory_collection,
             "database": self._cfg.mongodb_db,
         }
@@ -1464,6 +1478,92 @@ class MemoryStore:
         if doc is None:
             raise NotFound(memory_id)
         return doc
+
+
+def _created_by_day(
+    coll, match: Optional[Dict[str, Any]], days: int = 30
+) -> List[Dict[str, Any]]:
+    """Daily create counts for the last ``days`` calendar days (UTC).
+
+    Prefer ``$dateToString`` grouping; fall back to a projected scan so
+    mongomock and mixed ``created_at`` encodings still produce a series.
+    """
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(days=days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    iso_start = start.strftime("%Y-%m-%d")
+    created_clause: Dict[str, Any] = {
+        "$or": [
+            {"created_at": {"$gte": start}},
+            {"created_at": {"$gte": iso_start}},
+        ]
+    }
+    if match:
+        filt: Dict[str, Any] = {"$and": [dict(match), created_clause]}
+    else:
+        filt = created_clause
+
+    def _day_key(dt: Any) -> Optional[str]:
+        if dt is None:
+            return None
+        if isinstance(dt, datetime):
+            if dt.tzinfo is None:
+                return dt.strftime("%Y-%m-%d")
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        return str(dt)[:10] or None
+
+    raw: Dict[str, int] = {}
+    try:
+        pipeline: List[Dict[str, Any]] = [
+            {"$match": filt},
+            {
+                "$group": {
+                    "_id": {
+                        "$dateToString": {
+                            "format": "%Y-%m-%d",
+                            "date": "$created_at",
+                        }
+                    },
+                    "n": {"$sum": 1},
+                }
+            },
+        ]
+        for g in coll.aggregate(pipeline):
+            key = g.get("_id")
+            if key:
+                raw[str(key)[:10]] = int(g["n"])
+    except Exception:  # noqa: BLE001 — mongomock / older servers
+        raw = {}
+
+    probe: List[str] = [
+        (start + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)
+    ]
+    aligned = sum(int(raw.get(day, 0)) for day in probe)
+    if aligned == 0:
+        raw = {}
+        scan = dict(match) if match else {}
+        for d in coll.find(scan, {"created_at": 1}):
+            key = _day_key(d.get("created_at"))
+            if not key or key < iso_start:
+                continue
+            raw[key] = raw.get(key, 0) + 1
+
+    out: List[Dict[str, Any]] = []
+    for day in probe:
+        out.append({"day": day, "n": int(raw.get(day, 0))})
+    return out
+
+
+def _fold_unset_counts(counts: Dict[str, int]) -> Dict[str, int]:
+    """Merge empty / null group keys into ``unset``."""
+    out = dict(counts)
+    extra = 0
+    for key in ("null", "", "None"):
+        extra += int(out.pop(key, 0) or 0)
+    if extra:
+        out["unset"] = int(out.get("unset", 0) or 0) + extra
+    return out
 
 
 def _group_counts(
