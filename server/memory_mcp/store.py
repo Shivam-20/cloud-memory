@@ -33,13 +33,14 @@ import pymongo
 from pymongo import ASCENDING, TEXT, MongoClient
 from pymongo.errors import (
     ConfigurationError,
+    DuplicateKeyError,
     OperationFailure,
 )
 
-from . import schema
+from . import organization, schema
 from .config import Config
 from .embeddings import cosine, get_embedder
-from .r2 import R2Client, R2Error
+from .r2 import R2Client, R2Conflict, R2Error
 
 log = logging.getLogger(__name__)
 
@@ -80,11 +81,6 @@ def _doc_version(doc: Dict[str, Any]) -> int:
         return int(raw) if raw is not None else 1
     except (TypeError, ValueError):
         return 1
-
-
-def _md5_etag(body: str) -> str:
-    """The etag R2/S3 reports for a single-part upload of ``body``."""
-    return hashlib.md5(body.encode("utf-8")).hexdigest()
 
 
 def _new_id() -> str:
@@ -227,6 +223,7 @@ class MemoryStore:
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
         self._history = self._db[f"{cfg.memory_collection}_history"]
+        self._mutations = self._db["memory_mutations"]
         self._embedder = get_embedder(cfg)
         self._indexes_ready = False
 
@@ -334,13 +331,21 @@ class MemoryStore:
         key = schema.r2_key_for(mid)
         now = _now()
 
+        dual_write = organization.dual_write_enabled()
+        org_fields = (
+            organization.canonical_fields(project, list(tags or []))
+            if dual_write
+            else {}
+        )
+        stored_project = org_fields.get("workspace_slug") if dual_write else project
+        stored_tags = org_fields.get("tag_slugs", list(tags or []))
         meta = {
             "id": mid,
             "title": title,
             "type": type,
-            "tags": list(tags or []),
+            "tags": stored_tags,
             "scope": scope,
-            "project": project,
+            "project": stored_project,
             "agent": agent,
             "source": source,
             "owner": owner,
@@ -352,7 +357,29 @@ class MemoryStore:
 
         # 1. R2 first.
         try:
-            etag, size = self._r2.put_md(key, md)
+            etag, size = self._r2.put_md(key, md, if_none_match="*")
+        except R2Conflict as exc:
+            try:
+                existing_md = self._r2.get_md(key)
+                existing_meta, existing_content = schema.parse_markdown(existing_md)
+                head = self._r2.head(key) or {}
+            except R2Error:
+                raise StoreError(
+                    f"memory already exists or was concurrently created: {mid}"
+                ) from exc
+            comparable = (
+                "id", "title", "type", "tags", "scope", "project", "agent",
+                "source", "owner", "related_ids", "expires_at",
+            )
+            if existing_content.strip() != content or any(
+                existing_meta.get(field) != meta.get(field)
+                for field in comparable
+            ):
+                raise StoreError(
+                    f"R2 object already exists with different content: {mid}"
+                ) from exc
+            etag = (head.get("etag") or "").strip('"')
+            size = int(head.get("bytes") or len(existing_md.encode("utf-8")))
         except R2Error:
             log.exception("store: R2 write failed for %s", key)
             raise
@@ -365,7 +392,7 @@ class MemoryStore:
             type_=meta["type"],
             tags=meta["tags"],
             scope=meta["scope"],
-            project=project,
+            project=stored_project,
             agent=agent,
             source=source,
             metadata=metadata or {},
@@ -375,6 +402,9 @@ class MemoryStore:
             updated_at=now,
             expires_at=expires_at,
             owner=owner,
+            workspace_slug=org_fields.get("workspace_slug"),
+            tag_slugs=org_fields.get("tag_slugs"),
+            organization_schema_version=org_fields.get("organization_schema_version", 0),
         )
         vec = self._embed(title, content)
         if vec is not None:
@@ -689,13 +719,12 @@ class MemoryStore:
             for r in d.get("related_ids") or []:
                 if r not in links and r != keep_id:
                     links.append(r)
-            self.archive(mid)
             merged.append(mid)
-        self._rewrite_frontmatter(keep, tags=tags, related_ids=links)
-        self._coll.update_one(
-            {"_id": keep_id},
-            {"$set": {"tags": tags, "related_ids": links, "updated_at": _now()}},
-        )
+        if merged:
+            self.update(keep_id, tags=tags, related_ids=links)
+            # Archive only after the retained memory safely contains the union.
+            for mid in merged:
+                self.archive(mid)
         return {"kept": keep_id, "merged": merged, "count": len(merged)}
 
     def count(
@@ -790,6 +819,7 @@ class MemoryStore:
         expires_at: Optional[datetime] = None,
         expected_version: Optional[int] = None,
         expected_etag: Optional[str] = None,
+        related_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Update an existing memory: rewrite R2 .md, then update Mongo.
 
@@ -823,6 +853,20 @@ class MemoryStore:
         if scope is not None and not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
 
+        dual_write = organization.dual_write_enabled()
+        requested_project = project if project is not None else doc.get("project")
+        requested_tags = list(tags) if tags is not None else list(doc.get("tags") or [])
+        requested_org_fields = (
+            organization.canonical_fields(requested_project, requested_tags)
+            if dual_write
+            else {}
+        )
+        # Existing raw project/tag spellings survive content-only edits. An
+        # explicit organization edit writes canonical slugs in frontmatter too.
+        if dual_write and project is not None:
+            project = requested_org_fields["workspace_slug"]
+        if dual_write and tags is not None:
+            tags = requested_org_fields["tag_slugs"]
         meta = {
             "id": memory_id,
             "title": new_title,
@@ -833,29 +877,34 @@ class MemoryStore:
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
             "owner": doc.get("owner"),
-            "related_ids": doc.get("related_ids"),
+            "related_ids": list(related_ids)
+            if related_ids is not None
+            else doc.get("related_ids"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
             "expires_at": expires_at
             if expires_at is not None
             else doc.get("expires_at"),
         }
+        org_fields = requested_org_fields
         md = schema.render_markdown(meta, new_content)
-
-        # Snapshot the previous state so a past version can be restored.
-        self._snapshot(doc)
 
         # Snapshot the previous R2 body so we can restore if Mongo $set fails.
         prev_md: Optional[str] = None
         try:
             prev_md = self._r2.get_md(doc["r2_key"])
-        except R2Error:
-            log.warning("update: could not snapshot previous R2 body for %s", memory_id)
+        except R2Error as exc:
+            raise StoreError(
+                f"Cannot safely update memory without reading its R2 object: {memory_id}"
+            ) from exc
 
-        # 1. R2 first.
-        etag, size = self._r2.put_md(doc["r2_key"], md)
+        expected_r2_etag = (doc.get("r2_etag") or "").strip('"')
+        if not expected_r2_etag:
+            head = self._r2.head(doc["r2_key"])
+            expected_r2_etag = (head or {}).get("etag", "").strip('"')
+        if not expected_r2_etag:
+            raise StoreError(f"Cannot safely update memory without an R2 ETag: {memory_id}")
 
-        # 2. Mongo.
         update_set: Dict[str, Any] = {
             "content": new_content,
             "title": new_title,
@@ -863,9 +912,8 @@ class MemoryStore:
             "tags": meta["tags"],
             "scope": meta["scope"],
             "updated_at": now,
-            "r2_etag": etag,
-            "bytes": size,
         }
+        update_set.update(org_fields)
         if project is not None:
             update_set["project"] = project
         if agent is not None:
@@ -876,6 +924,8 @@ class MemoryStore:
             update_set["expires_at"] = expires_at
         if metadata is not None:
             update_set["metadata"] = dict(metadata)
+        if related_ids is not None:
+            update_set["related_ids"] = list(related_ids)
 
         vec = self._embed(new_title, new_content)
         if vec is not None:
@@ -884,6 +934,51 @@ class MemoryStore:
         # Legacy docs (created before versioning) count as version 1, so the
         # first PATCH moves them to 2 — clients that saw 1 get a strict increment.
         update_set["version"] = current_ver + 1
+
+        mutation = {
+            "_id": memory_id,
+            "phase": "prepared",
+            "r2_key": doc["r2_key"],
+            "expected_version": doc.get("version"),
+            "expected_etag": expected_r2_etag,
+            "old_body_hash": hashlib.sha256(prev_md.encode("utf-8")).hexdigest(),
+            "new_body_hash": hashlib.sha256(md.encode("utf-8")).hexdigest(),
+            "set_fields": {k: v for k, v in update_set.items() if k != "content"},
+            "created_at": now,
+        }
+        try:
+            self._mutations.insert_one(mutation)
+        except DuplicateKeyError as exc:
+            raise Conflict(f"memory has a pending mutation: {memory_id}") from exc
+
+        # 1. R2 first, guarded by the exact version read above.
+        try:
+            etag, size = self._r2.put_md(
+                doc["r2_key"], md, if_match=expected_r2_etag
+            )
+        except R2Conflict as exc:
+            self._clear_mutation(memory_id)
+            raise Conflict("R2 object changed concurrently") from exc
+        except R2Error as exc:
+            # The request outcome may be ambiguous after a network failure.
+            # Keep the journal entry so repair can inspect the R2 body hash.
+            raise StoreError(
+                f"R2 update outcome is uncertain; repair mutation for {memory_id}"
+            ) from exc
+
+        try:
+            self._mutations.update_one(
+                {"_id": memory_id, "phase": "prepared"},
+                {"$set": {"phase": "r2_written", "new_etag": etag, "bytes": size}},
+            )
+        except Exception as exc:  # R2 changed; preserve journal for repair.
+            raise StoreError(
+                f"R2 updated but mutation journal needs repair for {memory_id}"
+            ) from exc
+        update_set["r2_etag"] = etag
+        update_set["bytes"] = size
+
+        # 2. Mongo.
 
         mongo_filt: Dict[str, Any] = {"_id": memory_id}
         # Compare-and-swap is unconditional: even without a client-supplied
@@ -904,58 +999,148 @@ class MemoryStore:
             )
         except Exception:
             log.exception("update: Mongo update failed for %s", memory_id)
-            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+            restored = self._restore_r2_snapshot(
+                memory_id, doc["r2_key"], prev_md, expected_etag=etag
+            )
+            if restored:
+                self._clear_mutation(memory_id)
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
-            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+            restored = self._restore_r2_snapshot(
+                memory_id, doc["r2_key"], prev_md, expected_etag=etag
+            )
+            if restored:
+                self._clear_mutation(memory_id)
             raise Conflict("version mismatch")
+        self._clear_mutation(memory_id)
+        self._snapshot(doc)
         return schema.public_view(updated)
 
+    def _clear_mutation(self, memory_id: str) -> None:
+        try:
+            self._mutations.delete_one({"_id": memory_id})
+        except Exception:  # noqa: BLE001 — repair can clear the committed journal
+            log.exception("could not clear mutation journal for %s", memory_id)
+
     def _restore_r2_snapshot(
-        self, memory_id: str, r2_key: str, prev_md: Optional[str]
-    ) -> None:
+        self,
+        memory_id: str,
+        r2_key: str,
+        prev_md: Optional[str],
+        *,
+        expected_etag: str,
+    ) -> bool:
         """Best-effort R2 rollback after a failed Mongo update.
 
-        Only restores when the snapshot is still the authoritative body:
-        a concurrent writer may have committed a newer R2 body between our
-        snapshot and our failed update, and restoring a stale snapshot would
-        clobber it. Authority = the current index ``r2_etag`` matching the
-        snapshot's md5 etag (R2 reports md5 for single-part uploads). When
-        the memory is gone there is nothing to protect, so the snapshot wins.
+        Restoration is conditional on the ETag written by this update. A newer
+        concurrent R2 body therefore cannot be overwritten, even if Mongo is
+        unavailable while handling the failed index update.
         """
         if prev_md is None:
-            return
+            return False
         try:
-            current = self._coll.find_one({"_id": memory_id}, {"r2_etag": 1})
-        except Exception:  # noqa: BLE001 — restore is best-effort
-            log.exception("update: could not re-read index for %s", memory_id)
-            current = None
-        if current is not None:
-            winner = (current.get("r2_etag") or "").strip('"')
-            if winner != _md5_etag(prev_md):
-                log.error(
-                    "update: %s lost a write race (index etag %s, snapshot %s); "
-                    "leaving the winner's R2 body in place",
-                    memory_id,
-                    winner or "(none)",
-                    _md5_etag(prev_md),
-                )
-                return
-        try:
-            self._r2.put_md(r2_key, prev_md)
+            self._r2.put_md(r2_key, prev_md, if_match=expected_etag)
+            return True
+        except R2Conflict:
+            log.error(
+                "update: %s lost a write race; conditional R2 rollback did not match, "
+                "leaving the current body in place",
+                memory_id,
+            )
+            return False
         except R2Error:
             log.warning("update: could not restore previous R2 body for %s", memory_id)
+            return False
+
+    def recover_mutations(self, memory_id: Optional[str] = None) -> Dict[str, Any]:
+        """Resolve durable update journals by comparing the actual R2 body.
+
+        An unchanged old body discards an operation that never reached R2. An
+        intended new body completes its Mongo CAS. Unknown bodies remain
+        journaled for manual repair and are never overwritten.
+        """
+        query = {"_id": memory_id} if memory_id else {}
+        recovered: List[str] = []
+        cleared: List[str] = []
+        errors: List[Dict[str, str]] = []
+        for mutation in self._mutations.find(query):
+            mid = str(mutation["_id"])
+            try:
+                body = self._r2.get_md(mutation["r2_key"])
+                body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                doc = self._coll.find_one({"_id": mid})
+                if body_hash == mutation["old_body_hash"]:
+                    self._clear_mutation(mid)
+                    cleared.append(mid)
+                    continue
+                if body_hash != mutation["new_body_hash"] or doc is None:
+                    raise StoreError("R2 body is neither the recorded old nor new version")
+
+                head = self._r2.head(mutation["r2_key"])
+                if head is None:
+                    raise StoreError("R2 object disappeared during recovery")
+                r2_etag = (head.get("etag") or "").strip('"')
+                current_etag = (doc.get("r2_etag") or "").strip('"')
+                expected_version = mutation.get("expected_version")
+                target_version = int(mutation["set_fields"]["version"])
+                if current_etag == r2_etag and _doc_version(doc) == target_version:
+                    self._clear_mutation(mid)
+                    recovered.append(mid)
+                    continue
+                if current_etag != mutation["expected_etag"] or _doc_version(doc) != (
+                    int(expected_version) if expected_version is not None else 1
+                ):
+                    raise StoreError("Mongo document changed since the mutation began")
+
+                _, body_text = schema.parse_markdown(body)
+                set_fields = dict(mutation["set_fields"])
+                set_fields.update(
+                    {
+                        "content": body_text.strip(),
+                        "r2_etag": r2_etag,
+                        "bytes": int(head.get("bytes") or len(body.encode("utf-8"))),
+                    }
+                )
+                mongo_filter: Dict[str, Any] = {
+                    "_id": mid,
+                    "r2_etag": doc.get("r2_etag"),
+                }
+                if expected_version is None:
+                    mongo_filter["version"] = {"$exists": False}
+                else:
+                    mongo_filter["version"] = expected_version
+                updated = self._coll.find_one_and_update(
+                    mongo_filter,
+                    {"$set": set_fields},
+                    return_document=pymongo.ReturnDocument.AFTER,
+                )
+                if updated is None:
+                    raise StoreError("Mongo compare-and-swap failed during recovery")
+                self._clear_mutation(mid)
+                recovered.append(mid)
+            except Exception as exc:  # retain the journal for operator repair
+                errors.append({"id": mid, "error": str(exc)})
+        return {"recovered": recovered, "cleared": cleared, "errors": errors}
 
     # ── Delete ───────────────────────────────────────────────────────
     def delete(self, memory_id: str) -> Dict[str, Any]:
         """Delete Mongo index FIRST, then R2 content."""
+        if self._mutations.find_one({"_id": memory_id}):
+            raise Conflict(f"memory has a pending mutation: {memory_id}")
         doc = self._require(memory_id)
         key = doc["r2_key"]
+        delete_filter: Dict[str, Any] = {"_id": memory_id}
+        if "version" in doc:
+            delete_filter["version"] = doc["version"]
+        else:
+            delete_filter["version"] = {"$exists": False}
         try:
-            self._coll.delete_one({"_id": memory_id})
+            result = self._coll.delete_one(delete_filter)
         except Exception:
             log.exception("delete: Mongo delete failed for %s", memory_id)
             raise StoreError(f"Failed to delete index for {memory_id}") from None
+        if not result.deleted_count:
+            raise Conflict(f"memory changed concurrently: {memory_id}")
         # Best-effort R2 cleanup; never raise.
         try:
             self._r2.delete(key)
@@ -993,13 +1178,18 @@ class MemoryStore:
         orphans = [
             {"r2_key": key} for key in self._r2.list_md() if key not in indexed
         ]
+        pending_mutations = [
+            {"id": item["_id"], "phase": item.get("phase")}
+            for item in self._mutations.find({}, {"phase": 1})
+        ]
         return {
             "docs": len(docs),
             "r2_objects": len(indexed) + len(orphans),
             "missing_objects": missing,
             "etag_mismatch": mismatch,
             "orphan_objects": orphans,
-            "consistent": not (missing or mismatch or orphans),
+            "pending_mutations": pending_mutations,
+            "consistent": not (missing or mismatch or orphans or pending_mutations),
         }
 
     # ── Archive / restore ────────────────────────────────────────────
@@ -1050,13 +1240,27 @@ class MemoryStore:
             filt["archived_at"] = {"$ne": None, "$lt": before}
         filt = _with_constraint(filt, constraint)
         removed = 0
-        for doc in self._coll.find(filt, {"r2_key": 1}):
+        for doc in self._coll.find(
+            filt, {"r2_key": 1, "version": 1, "archived_at": 1}
+        ):
             mid = str(doc["_id"])
+            if self._mutations.find_one({"_id": mid}):
+                continue
             key = doc.get("r2_key") or schema.r2_key_for(mid)
             try:
-                self._coll.delete_one({"_id": mid})
+                delete_filter: Dict[str, Any] = {
+                    "_id": mid,
+                    "archived_at": doc.get("archived_at"),
+                }
+                if "version" in doc:
+                    delete_filter["version"] = doc["version"]
+                else:
+                    delete_filter["version"] = {"$exists": False}
+                result = self._coll.delete_one(delete_filter)
             except Exception:
                 log.exception("purge: Mongo delete failed for %s", mid)
+                continue
+            if not result.deleted_count:
                 continue
             try:
                 self._r2.delete(key)
@@ -1137,36 +1341,9 @@ class MemoryStore:
                     new_tags.append(t)
             if new_tags == tags:
                 continue
-            self._rewrite_frontmatter(doc, tags=new_tags)
-            self._coll.update_one(
-                {"_id": doc["_id"]},
-                {"$set": {"tags": new_tags, "updated_at": _now()}},
-            )
+            self.update(str(doc["_id"]), tags=new_tags)
             changed += 1
         return changed
-
-    def _rewrite_frontmatter(self, doc: Dict[str, Any], **overrides: Any) -> None:
-        """Re-render a doc's R2 .md frontmatter (best-effort; used by tag/bulk edit)."""
-        meta = {
-            "id": str(doc["_id"]),
-            "title": overrides.get("title", doc.get("title")),
-            "type": overrides.get("type", doc.get("type")),
-            "tags": list(overrides.get("tags", doc.get("tags") or [])),
-            "scope": overrides.get("scope", doc.get("scope")),
-            "project": overrides.get("project", doc.get("project")),
-            "agent": overrides.get("agent", doc.get("agent")),
-            "source": overrides.get("source", doc.get("source")),
-            "owner": overrides.get("owner", doc.get("owner")),
-            "related_ids": list(overrides.get("related_ids", doc.get("related_ids") or [])),
-            "created_at": doc.get("created_at"),
-            "updated_at": _now(),
-            "expires_at": overrides.get("expires_at", doc.get("expires_at")),
-        }
-        md = schema.render_markdown(meta, doc.get("content", ""))
-        try:
-            self._r2.put_md(doc["r2_key"], md)
-        except R2Error:
-            log.warning("frontmatter rewrite failed for %s", doc.get("r2_key"))
 
     # ── Bulk edit ────────────────────────────────────────────────────
     def bulk_edit(
@@ -1199,17 +1376,16 @@ class MemoryStore:
             for t in add:
                 if t not in tags:
                     tags.append(t)
-            set_fields: Dict[str, Any] = {"tags": tags, "updated_at": _now()}
-            overrides: Dict[str, Any] = {"tags": tags}
-            if scope is not None:
-                set_fields["scope"] = scope
-                overrides["scope"] = scope
-            if project is not None:
-                set_fields["project"] = project
-                overrides["project"] = project
-            self._rewrite_frontmatter(doc, **overrides)
-            self._coll.update_one({"_id": mid}, {"$set": set_fields})
-            updated.append(mid)
+            try:
+                self.update(
+                    mid,
+                    tags=tags,
+                    scope=scope,
+                    project=project,
+                )
+                updated.append(mid)
+            except (Conflict, StoreError) as exc:
+                errors.append({"id": mid, "error": str(exc)})
         return {"updated": updated, "errors": errors, "count": len(updated)}
 
     # ── History (versions) ───────────────────────────────────────────
@@ -1291,21 +1467,13 @@ class MemoryStore:
         self._require(related_id)
         doc = self._require(memory_id)
         ids = list(dict.fromkeys([*(doc.get("related_ids") or []), related_id]))
-        self._rewrite_frontmatter(doc, related_ids=ids)
-        self._coll.update_one(
-            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
-        )
-        return self.get(memory_id, include_content=False)
+        return self.update(memory_id, related_ids=ids)
 
     def unlink(self, memory_id: str, related_id: str) -> Dict[str, Any]:
         """Remove a link memory_id → related_id."""
         doc = self._require(memory_id)
         ids = [i for i in (doc.get("related_ids") or []) if i != related_id]
-        self._rewrite_frontmatter(doc, related_ids=ids)
-        self._coll.update_one(
-            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
-        )
-        return self.get(memory_id, include_content=False)
+        return self.update(memory_id, related_ids=ids)
 
     def related(
         self,

@@ -28,7 +28,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .config import Config, ConfigError, config_path
-from . import mcp_install, mongo_db, sqlite_migration
+from . import mcp_install, mongo_db, organization_migration, sqlite_migration
 from .setup_wizard import run_setup, show_config
 from .store import MemoryStore, NotFound, StoreError
 
@@ -715,6 +715,61 @@ def migrate_sqlite_cmd(
             console.print(f"[green]Renamed[/green] {rep['path']} → {rep['renamed_to']}")
 
 
+# ── workspace organization migration ───────────────────────────────────
+@app.command("migrate-organization")
+def migrate_organization_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and emit a deterministic plan; write nothing."),
+    apply_plan: bool = typer.Option(False, "--apply", help="Apply one bounded batch from an approved plan."),
+    plan_hash: Optional[str] = typer.Option(None, "--plan-hash", help="Hash returned by the reviewed dry run."),
+    resume_job: Optional[str] = typer.Option(None, "--resume", help="Resume a migration by job ID."),
+    verify_job: Optional[str] = typer.Option(None, "--verify", help="Run canonical parity checks for a job ID."),
+    mapping_file: Optional[Path] = typer.Option(None, "--mapping", help="Reviewed JSON mapping file."),
+    batch_size: int = typer.Option(100, "--batch-size", min=1, max=1000, help="Maximum memories per apply batch."),
+) -> None:
+    """Dry-run, apply, resume, or verify the Mongo-only workspace/tag migration."""
+    actions = int(dry_run) + int(apply_plan) + int(resume_job is not None) + int(verify_job is not None)
+    if actions != 1:
+        raise typer.BadParameter("choose exactly one of --dry-run, --apply, --resume, or --verify")
+    if apply_plan and not plan_hash:
+        raise typer.BadParameter("--apply requires --plan-hash from a reviewed dry run")
+    if not apply_plan and plan_hash:
+        raise typer.BadParameter("--plan-hash is only valid with --apply")
+    if mapping_file and not mapping_file.is_file():
+        raise typer.BadParameter(f"mapping file does not exist: {mapping_file}")
+    mapping: Optional[dict] = None
+    if mapping_file:
+        try:
+            mapping = json.loads(mapping_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise typer.BadParameter(f"could not read JSON mapping: {exc}") from exc
+        if not isinstance(mapping, dict):
+            raise typer.BadParameter("mapping file must contain a JSON object")
+    try:
+        db = mongo_db.get_db()
+        memory_collection = Config.load(allow_partial=True).memory_collection
+        if dry_run:
+            result = organization_migration.dry_run(db, memory_collection, mapping)
+        elif apply_plan:
+            result = organization_migration.apply(
+                db, plan_hash or "", memory_collection, mapping, batch_size
+            )
+        elif resume_job:
+            if mapping_file:
+                raise typer.BadParameter("resume uses the mapping bound to the original plan; omit --mapping")
+            result = organization_migration.resume(db, resume_job, batch_size)
+        else:
+            if mapping_file:
+                raise typer.BadParameter("verify uses the mapping bound to the original plan; omit --mapping")
+            result = organization_migration.verify(db, verify_job or "")
+    except mongo_db.StoreUnavailable as exc:
+        console.print(f"[red]{exc}[/red] — run `memory setup` first.")
+        raise typer.Exit(code=1) from exc
+    except (ValueError, OSError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print_json(data=json.dumps(result, ensure_ascii=False, default=str))
+
+
 # ── embeddings ──────────────────────────────────────────────────────────
 @app.command("embed-backfill")
 def embed_backfill_cmd(
@@ -823,15 +878,26 @@ def repair_cmd(
     dry_run: bool = typer.Option(
         True,
         "--dry-run/--apply",
-        help="Report only (default). --apply is not implemented.",
+        help="Report only (default); --apply permits journal recovery.",
+    ),
+    recover_mutations: bool = typer.Option(
+        False,
+        "--recover-mutations",
+        help="Resolve pending R2 update journals by matching recorded body hashes.",
     ),
 ) -> None:
-    """Report index/R2 inconsistencies without changing any data."""
-    if not dry_run:
+    """Report integrity or explicitly recover deterministic pending mutations."""
+    if recover_mutations and dry_run:
+        console.print("[red]Use --apply with --recover-mutations to change data.[/red]")
+        raise typer.Exit(code=2)
+    if not dry_run and not recover_mutations:
         console.print(
-            "[red]Destructive repair is not implemented; run with --dry-run.[/red]"
+            "[red]--apply requires --recover-mutations; other repairs are not implemented.[/red]"
         )
         raise typer.Exit(code=2)
+    if recover_mutations:
+        result = _run(_store().recover_mutations)
+        _print_json(result)
     report = _run(_store().repair_report)
     _print_json(report)
     if report["consistent"]:

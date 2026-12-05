@@ -67,6 +67,40 @@ def test_bulk_edit_add_remove_tags_and_scope(store):
     assert da["scope"] == "project"
 
 
+def test_bulk_edit_updates_r2_etag_and_version(store):
+    s, r2 = store
+    a = s.store(content="a", tags=["before"])
+    before_version = a["version"]
+    result = s.bulk_edit([a["id"]], add_tags=["after"])
+    updated = s.get(a["id"], include_content=False)
+    head = r2.head(a["r2_key"])
+    assert result["count"] == 1
+    assert updated["version"] == before_version + 1
+    assert updated["r2_etag"] == head["etag"]
+    assert "tags: [before, after]" in r2.get_md(a["r2_key"])
+
+
+def test_retag_conflict_preserves_concurrent_r2_body(store, monkeypatch):
+    from memory_mcp.store import Conflict
+
+    s, r2 = store
+    a = s.store(content="a", tags=["old"])
+    original_put = r2.put_md
+
+    def race(key, body, *, if_match=None, if_none_match=None):
+        if if_match is not None:
+            r2.put_md(key, "concurrent winner\n")
+        return original_put(
+            key, body, if_match=if_match, if_none_match=if_none_match
+        )
+
+    monkeypatch.setattr(r2, "put_md", race)
+    with pytest.raises(Conflict, match="changed concurrently"):
+        s.rename_tag("old", "new")
+    assert s.get(a["id"], include_content=False)["tags"] == ["old"]
+    assert r2.get_md(a["r2_key"]) == "concurrent winner\n"
+
+
 def test_bulk_edit_invalid_scope_raises(store):
     s, _ = store
     a = s.store(content="a")

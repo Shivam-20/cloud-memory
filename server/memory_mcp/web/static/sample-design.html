@@ -139,6 +139,7 @@
                 <h2 class="dash-title">Your shared memory</h2>
                 <p class="dash-sub muted">1,243 memories across agents · Mongo + R2 healthy</p>
               </div>
+              <div class="org-surface-context org-dash-context"><span>Viewing</span><label for="org-dashboard-workspace">Workspace</label><select id="org-dashboard-workspace" class="select select--sm"><option>All workspaces</option><option selected>Product</option><option>Research</option><option>Personal</option></select></div>
               <form class="dash-search" id="dash-search-form" role="search">
                 <svg class="dash-search-ico" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
                 <input type="search" class="dash-search-input" id="dash-search-input" placeholder="Search memories, tags, decisions…" autocomplete="off" />
@@ -363,6 +364,7 @@
                   <option value="semantic">semantic</option>
                 </select>
               </label>
+              <fieldset class="org-tag-filter"><legend>Tags</legend><button type="button" class="org-tag is-selected">auth ×</button><button type="button" class="org-tag">backend +</button><span class="org-tag-match" role="group" aria-label="Match selected tags"><button type="button" class="is-selected" aria-pressed="true">Any</button><button type="button" aria-pressed="false">All</button></span></fieldset>
               <select id="density-select" class="select select--sm" aria-label="Density">
                 <option value="comfortable" selected>Comfortable</option>
                 <option value="compact">Compact</option>
@@ -371,11 +373,50 @@
             </div>
             <div class="memv-chips" id="memv-chips">
               <button type="button" class="memv-chip">type: decision</button>
+              <button type="button" class="memv-chip">workspace: Product</button>
+              <button type="button" class="memv-chip">tag: auth ×</button>
               <button type="button" class="memv-chip">scope: project</button>
+            </div>
+            <div class="org-bulk-bar" role="region" aria-label="Bulk organization actions">
+              <strong>2 memories selected</strong>
+              <button type="button">Move to…</button><button type="button">Add tags…</button><button type="button">Archive</button><button type="button" class="org-bulk-more">More actions</button>
+              <span class="org-bulk-note">Selection clears when workspace or filters change</span>
             </div>
 
             <div class="memv-pane">
+              <aside class="org-library" id="org-library" aria-label="Memory library">
+                <div class="org-library-head">
+                  <div><p class="org-eyebrow">LIBRARY</p><h3>Organize</h3></div>
+                  <button type="button" class="btn btn--ghost btn--xs org-mobile-close" aria-label="Close library">Close</button>
+                </div>
+                <nav class="org-nav" aria-label="Memory locations">
+                  <button type="button" class="org-nav-item is-active" data-workspace="All workspaces" aria-current="page"><span aria-hidden="true">▦</span> All memories <span class="org-nav-count">1,925</span></button>
+                  <button type="button" class="org-nav-item" data-workspace="Unassigned"><span aria-hidden="true">○</span> Unassigned <span class="org-nav-count">182</span></button>
+                </nav>
+                <div class="org-section-head"><span>WORKSPACES</span><button type="button" class="org-icon-action" aria-label="Create workspace">＋</button></div>
+                <nav class="org-nav" aria-label="Workspaces">
+                  <button type="button" class="org-nav-item is-current" data-workspace="Product"><span class="org-color-dot org-color-dot--blue"></span> Product <span class="org-nav-count">684</span></button>
+                  <button type="button" class="org-nav-item" data-workspace="Research"><span class="org-color-dot org-color-dot--green"></span> Research <span class="org-nav-count">318</span></button>
+                  <button type="button" class="org-nav-item" data-workspace="Personal"><span class="org-color-dot org-color-dot--amber"></span> Personal <span class="org-nav-count">147</span></button>
+                  <button type="button" class="org-nav-item" data-workspace="Platform"><span class="org-color-dot org-color-dot--violet"></span> Platform <span class="org-nav-count">92</span></button>
+                </nav>
+                <div class="org-section-head"><span>SAVED VIEWS</span><button type="button" class="org-icon-action" aria-label="Save current view">＋</button></div>
+                <nav class="org-nav" aria-label="Saved views">
+                  <button type="button" class="org-nav-item"><span aria-hidden="true">◷</span> Recently changed</button>
+                  <button type="button" class="org-nav-item"><span aria-hidden="true">⌑</span> Decisions to review <span class="org-nav-count">12</span></button>
+                  <button type="button" class="org-nav-item"><span aria-hidden="true">♧</span> Team · Onboarding</button>
+                </nav>
+                <div class="org-section-head"><span>PINNED TAGS</span><button type="button" class="org-icon-action" aria-label="Manage pinned tags">＋</button></div>
+                <div class="org-pinned-tags"><button type="button" class="org-tag">auth</button><button type="button" class="org-tag">roadmap</button><button type="button" class="org-tag">backend</button></div>
+                <button type="button" class="org-manage">Manage workspaces <span aria-hidden="true">→</span></button>
+              </aside>
               <div class="memv-list-pane">
+                <div class="org-context-bar">
+                  <button type="button" class="org-mobile-open" aria-controls="org-library" aria-expanded="false">☰ <span>Library</span></button>
+                  <label class="org-context-label" for="org-current-workspace">Workspace</label>
+                  <select id="org-current-workspace" class="select select--sm"><option>Product</option><option>All workspaces</option><option>Unassigned</option><option>Research</option><option>Personal</option></select>
+                  <span class="org-context-count">684 memories</span>
+                </div>
                 <div class="memv-list" id="memv-list" role="listbox" aria-label="Memory list">
                   <button type="button" class="memv-row memv-row--decision memv-row--on" role="option" aria-selected="true" data-id="jwt">
                     <span class="memv-dot" aria-hidden="true"></span>
@@ -508,6 +549,7 @@
               </article>
             </div>
             <div class="memv-graph-pane hidden" id="mem-graph-pane">
+              <div class="org-surface-context"><span>Graph context</span><label for="org-graph-workspace">Workspace</label><select id="org-graph-workspace" class="select select--sm"><option>Product</option><option>All workspaces</option><option>Research</option></select></div>
               <p class="memv-graph-status muted small">6 nodes · 5 edges · click a node to open it in the list</p>
               <div class="mem-graph" id="mem-graph">
                 <svg class="mg-svg" viewBox="0 0 560 340" role="img" aria-label="Memory link graph">
@@ -1390,6 +1432,55 @@ Recall at session start → store during work → end-of-task checklist
 
   <script>
     "use strict";
+
+    // Workspace prototype interactions (fake data only).
+    document.querySelector(".org-mobile-open")?.addEventListener("click", () => {
+      document.body.classList.add("org-library-open");
+      document.querySelector(".org-mobile-open")?.setAttribute("aria-expanded", "true");
+      document.querySelector(".org-mobile-close")?.focus();
+    });
+    const closeOrgLibrary = () => {
+      document.body.classList.remove("org-library-open");
+      document.querySelector(".org-mobile-open")?.setAttribute("aria-expanded", "false");
+      document.querySelector(".org-mobile-open")?.focus();
+    };
+    document.querySelector(".org-mobile-close")?.addEventListener("click", closeOrgLibrary);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && document.body.classList.contains("org-library-open")) closeOrgLibrary();
+    });
+    document.addEventListener("click", (event) => {
+      if (document.body.classList.contains("org-library-open") && !event.target.closest(".org-library, .org-mobile-open")) closeOrgLibrary();
+    });
+    document.querySelectorAll(".org-nav-item").forEach((item) => item.addEventListener("click", () => {
+      document.querySelectorAll(".org-nav-item").forEach((other) => {
+        other.classList.remove("is-active");
+        other.removeAttribute("aria-current");
+      });
+      item.classList.add("is-active");
+      item.setAttribute("aria-current", "page");
+      if (item.dataset.workspace) {
+        document.querySelectorAll("#org-dashboard-workspace, #org-current-workspace, #org-graph-workspace").forEach((select) => {
+          if ([...select.options].some((option) => option.text === item.dataset.workspace)) select.value = item.dataset.workspace;
+        });
+      }
+      document.body.classList.remove("org-library-open");
+    }));
+    document.querySelectorAll(".org-tag-match button").forEach((button) => button.addEventListener("click", () => {
+      button.parentElement.querySelectorAll("button").forEach((other) => {
+        const selected = other === button;
+        other.classList.toggle("is-selected", selected);
+        other.setAttribute("aria-pressed", String(selected));
+      });
+    }));
+    ["org-dashboard-workspace", "org-current-workspace", "org-graph-workspace"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", (event) => {
+        document.querySelectorAll("#org-dashboard-workspace, #org-current-workspace, #org-graph-workspace").forEach((select) => {
+          if ([...select.options].some((option) => option.value === event.target.value || option.text === event.target.value)) {
+            select.value = event.target.value;
+          }
+        });
+      });
+    });
 
     const MEMORIES = {
       jwt: {

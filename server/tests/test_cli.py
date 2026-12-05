@@ -23,8 +23,28 @@ def test_help_lists_commands():
     for cmd in [
         "setup", "store", "search", "get", "download", "update", "delete",
         "list", "stats", "config", "mirror-export", "import-notes", "telegram-run",
+        "migrate-organization",
     ]:
         assert cmd in out
+
+
+def test_organization_migration_cli_documents_reviewed_hash_flow():
+    result = runner.invoke(app, ["migrate-organization", "--help"])
+    assert result.exit_code == 0
+    for option in ("--dry-run", "--apply", "--plan-hash", "--resume", "--verify", "--mapping"):
+        assert option in result.stdout
+
+
+def test_repair_recovery_requires_explicit_apply():
+    result = runner.invoke(app, ["repair", "--recover-mutations"])
+    assert result.exit_code == 2
+    assert "Use --apply" in result.stdout
+
+
+def test_repair_apply_requires_recovery_operation():
+    result = runner.invoke(app, ["repair", "--apply"])
+    assert result.exit_code == 2
+    assert "requires --recover-mutations" in result.stdout
 
 
 def test_config_path_prints_path(tmp_path, monkeypatch):

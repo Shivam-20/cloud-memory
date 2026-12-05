@@ -111,6 +111,41 @@ memory stats
 
 Counts by type / scope / project.
 
+## Organization migration (operator-only)
+
+Organization migration is a Mongo-only backfill. It does not rewrite R2 Markdown.
+Take an export/backup first, review the complete dry-run report and any collision
+or unresolved-memory mapping, and only apply the exact reviewed plan hash.
+
+```bash
+# Read-only analysis; save/edit mapping_template if it reports unresolved rows.
+memory migrate-organization --dry-run
+
+# After reviewing the report, optionally pass the edited JSON mapping template.
+memory migrate-organization --dry-run --mapping organization-mapping.json
+
+# Apply a reviewed plan in bounded batches; copy the returned job_id to resume.
+memory migrate-organization --apply --plan-hash <sha256> --mapping organization-mapping.json
+memory migrate-organization --resume <job_id> --batch-size 100
+memory migrate-organization --verify <job_id>
+```
+
+Set `MEMORY_ORG_DUAL_WRITE=1` before allowing writes during/after the migration.
+New stores and explicit project/tag edits write canonical slugs to Mongo and
+frontmatter; content-only edits preserve legacy raw project/tag spellings. The
+migration CAS-checks the raw fields, retains a resumable worklist, and writes
+per-memory failures to `schema_migration_errors`. Do not enable canonical reads
+until verification reports `ready: true` and shadow workspace/tag/ACL mismatch
+counts are zero.
+
+Mapping JSON accepts `projects` and `tags` objects mapping each raw value to a
+canonical slug, and `memory_projects` mapping project-scoped memories without a
+project to an explicit workspace slug. Example:
+
+```json
+{"projects": {"Old Name": "new-name"}, "tags": {}, "memory_projects": {"memory-id": "new-name"}}
+```
+
 ## Examples
 
 ```bash

@@ -188,6 +188,85 @@ def test_conflict_restore_is_etag_guarded(store, monkeypatch):
     assert fake_r2.get_md(key_b) == snapshot
 
 
+def test_conditional_rollback_does_not_overwrite_newer_r2_body(store):
+    import hashlib
+
+    s, fake_r2 = store
+    created = s.store(content="original", title="rollback")
+    mid, key = created["id"], created["r2_key"]
+    snapshot = fake_r2.get_md(key)
+    fake_r2.put_md(key, "concurrent winner\n")
+    s._restore_r2_snapshot(
+        mid,
+        key,
+        snapshot,
+        expected_etag=hashlib.md5(b"our losing body\n").hexdigest(),
+    )
+    assert fake_r2.get_md(key) == "concurrent winner\n"
+
+
+def test_recover_completes_mutation_after_mongo_commit_failure(store, monkeypatch):
+    from memory_mcp.store import StoreError
+
+    s, fake_r2 = store
+    created = s.store(content="before", title="recover")
+
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError("simulated process interruption after R2 write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s._coll, "find_one_and_update", fail_commit)
+        patch.setattr(s, "_restore_r2_snapshot", lambda *args, **kwargs: False)
+        with pytest.raises(StoreError, match="Failed to update index"):
+            s.update(created["id"], content="after")
+
+    assert s._mutations.find_one({"_id": created["id"]})
+    result = s.recover_mutations(created["id"])
+    assert result == {"recovered": [created["id"]], "cleared": [], "errors": []}
+    current = s.get(created["id"])
+    assert current["content"].strip() == "after"
+    assert s.repair_report()["consistent"] is True
+
+
+def test_recover_clears_mutation_when_r2_is_still_old(store):
+    import hashlib
+
+    s, _ = store
+    created = s.store(content="unchanged")
+    body = s._r2.get_md(created["r2_key"])
+    s._mutations.insert_one(
+        {
+            "_id": created["id"],
+            "phase": "prepared",
+            "r2_key": created["r2_key"],
+            "old_body_hash": hashlib.sha256(body.encode()).hexdigest(),
+            "new_body_hash": "not-the-current-body",
+        }
+    )
+    result = s.recover_mutations(created["id"])
+    assert result == {"recovered": [], "cleared": [created["id"]], "errors": []}
+
+
+def test_delete_does_not_remove_memory_changed_after_read(store, monkeypatch):
+    from memory_mcp.store import Conflict
+
+    s, fake_r2 = store
+    created = s.store(content="keep me")
+    original_delete = s._coll.delete_one
+
+    def race(delete_filter):
+        s._coll.update_one(
+            {"_id": created["id"]}, {"$inc": {"version": 1}}
+        )
+        return original_delete(delete_filter)
+
+    monkeypatch.setattr(s._coll, "delete_one", race)
+    with pytest.raises(Conflict, match="changed concurrently"):
+        s.delete(created["id"])
+    assert s.get(created["id"])["content"].strip() == "keep me"
+    assert fake_r2.get_md(created["r2_key"])
+
+
 def test_unconditional_update_uses_version_cas(store, monkeypatch):
     """Updates without expected_version must still lose a racing write."""
     s, fake_r2 = store

@@ -75,7 +75,7 @@ Promote the existing scalar `project` field into a first-class workspace system 
 - Unique canonical slug indexes for workspaces and tag definitions; alias collision validation in the service/migration plan.
 - Memories: `workspace_slug` with lifecycle/update sort support, multikey `tag_slugs`, and `organization_schema_version` for coverage scans.
 - Saved views: owner/visibility/workspace/name lookup indexes.
-- Unique migration plan/version and operation idempotency indexes; one active `memory_mutations` record per memory plus lease/state indexes for recovery/resumable work.
+- Unique migration plan/version and operation idempotency indexes; one `memory_mutations` journal per memory keyed by `_id` (Mongo's built-in unique index). No TTL expiry: ambiguous writes remain blocked until deterministic recovery or manual repair.
 - Create and verify these explicitly during deploy/migration. Do not rely on the current best-effort lazy `ensure_once()` path, which logs and swallows setup failures.
 
 ### Principal changes
@@ -154,12 +154,15 @@ Promote the existing scalar `project` field into a first-class workspace system 
 7. Run shadow comparisons for legacy versus canonical query results, tag counts, workspace counts, and authorization decisions across representative/generated identities. Cut reads/ACLs over only with complete coverage and zero unresolved collisions/errors.
 8. Store migration checkpoints in `schema_migrations` with phase, plan hash, stable cursor/high-water mark, atomic lease, counts, and bounded error IDs. Checkpoint after durable batches; resume must be harmless.
 9. Store user-triggered workspace/tag removal work separately in `organization_operations` with unique idempotency keys, state, cursor, counts, and bounded errors. API/CLI clients execute one bounded batch at a time and call continue/resume; do not introduce a fragile in-process worker.
-10. Before organization reassign/unassign or tag merge/detach, add a per-memory Mongo mutation lease honored by every R2-mutating path (update, delete, restore, merge, link/unlink, bulk/tag operations). A durable `memory_mutations` record stores a unique token/generation, expiry, expected version/ETag, intended Mongo patch, deterministic old/new rendered-body hashes, and phase (`acquired|r2_write|mongo_commit|repair_required`). Acquire atomically, renew while active, and verify ownership before phase changes, R2 write, and Mongo commit.
-11. An expired lease is automatically reclaimable only from the pre-R2 `acquired` phase. Expiry/loss after entering `r2_write` blocks further writes and triggers reconciliation: fetch/hash R2; the old hash aborts safely, the intended-new hash completes the versioned Mongo commit, and any third value quarantines the memory as `repair_required`. Successful commit updates ETag/bytes/version and clears the mutation record atomically.
-12. Replace unsafe bulk/frontmatter helpers with the leased, versioned mutation path so changes expose per-item conflicts and retry safely. New creates retain their existing unique-ID race handling. Source and target workspaces must be accessible and active; unassign requires `__unassigned__` access.
-13. Removal dry-run includes dependent ACLs, shared/private views, workspace defaults, tag pins, and target-name collisions. Source allowlist entries are removed at completion; target access is never granted implicitly.
-14. Before migration: produce an export backup and run `memory repair --dry-run`. After migration: verify canonical coverage and confirm `repair` output/R2 ETags are unchanged, because the backfill must not touch R2.
-15. Full historical R2/frontmatter normalization is out of this release. Plan it later as a maintenance-mode job that blocks writes, rewrites sequentially, updates Mongo ETag/bytes/version, verifies, then reopens writes.
+10. Use R2 conditional `PutObject` (`If-Match` for updates/rollback, `If-None-Match: *` for create) as the cross-process fencing primitive. Cloudflare R2 supports these conditions; a Mongo lease alone cannot fence a stale in-flight object write.
+11. Before update, insert one durable `memory_mutations` journal per memory with expected version/ETag, intended index patch, and SHA-256 of old/new rendered bodies. The unique `_id` blocks concurrent updates until commit/rollback/recovery. No timeout or TTL releases a journal while R2 outcome is uncertain.
+12. After a successful R2 write, commit Mongo with version+ETag CAS, then clear the journal. If Mongo commit fails, restore the old object only with `If-Match` on the ETag written by this operation; clear the journal only after successful rollback.
+13. Recovery fetches and hashes current R2: old hash clears an uncommitted operation; intended-new hash completes Mongo CAS using journaled fields plus parsed content/current ETag; any third hash remains journaled and quarantined for manual repair. `repair_report` surfaces pending journal IDs and CLI `repair --apply --recover-mutations` runs deterministic recovery.
+14. Replace unsafe bulk/frontmatter helpers with the conditional, journaled update path so changes expose per-item conflicts and retry safely. New creates retain create-once R2 protection. Source and target workspaces must be accessible and active; unassign requires `__unassigned__` access.
+15. R2 does not support conditional `DeleteObject`; delete/purge therefore use Mongo version/lifecycle CAS first, then delete R2. Conditional create/update rules prevent a stale updater from recreating an object after deletion; orphan cleanup remains visible in `repair_report`.
+16. Removal dry-run includes dependent ACLs, shared/private views, workspace defaults, tag pins, and target-name collisions. Source allowlist entries are removed at completion; target access is never granted implicitly.
+17. Before migration: produce an export backup and run `memory repair --dry-run`. After migration: verify canonical coverage and confirm `repair` output/R2 ETags are unchanged, because the backfill must not touch R2.
+18. Full historical R2/frontmatter normalization is out of this release. Plan it later as a maintenance-mode job that blocks writes, rewrites sequentially, updates Mongo ETag/bytes/version, verifies, then reopens writes.
 
 ## UI Workflow
 
@@ -218,7 +221,7 @@ Promote the existing scalar `project` field into a first-class workspace system 
 
 - Unit tests for slug/tag normalization, collisions, aliases, immutable workspace slugs, reserved identifiers, default application, and saved-view validation.
 - Migration tests for dry-run purity, plan-hash rejection, stable-cursor idempotency, atomic lease/resume after injected Mongo failure, CAS retries, collision approval, token/user/OAuth ACL migration, shadow parity, and proof that R2/frontmatter/ETags are untouched.
-- Mutation tests for two concurrent writers, lease expiry/renewal/loss, interruption before/after R2 write, old-hash abort, new-hash completion, third-hash quarantine, stale token/version attempts, and bulk retry without double application.
+- Mutation tests for two concurrent writers, conditional write rejection, interruption before/after R2 write, old-hash clearing, new-hash completion, third-hash quarantine, stale version attempts, and bulk retry without double application.
 - Authorization matrix covering admin, viewer/editor with and without extra grants, own/all tokens, workspace-restricted users/tokens, OAuth identities, and `__unassigned__`.
 - Include regressions proving source-token OAuth preserves `scope_acl`, password OAuth reads live user access, API-token `for_user` does not imply inheritance, REST/MCP owner keys match, restricted managers cannot self-expand, and management scopes require `memory:read` for user-facing clients.
 - API tests for legacy project compatibility, conflicting project/workspace rejection, any/all tags, hidden-definition non-disclosure, permission grants, CRUD, removal choices, and partial bulk failures.
