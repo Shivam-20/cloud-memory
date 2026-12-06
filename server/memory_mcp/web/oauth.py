@@ -606,6 +606,10 @@ async def authorize_submit(request: Request) -> Any:
     allowed_projects: list = []
     allowed_tags: list = []
     allowed_memory_scopes: list = []
+    workspace_access = "all"
+    allowed_workspaces: list = []
+    allowed_tag_slugs: list = []
+    scope_acl = False
 
     if auth.login_rate_limited(ip):
         return HTMLResponse(
@@ -671,6 +675,10 @@ async def authorize_submit(request: Request) -> Any:
         allowed_projects = list(rec.allowed_projects or [])
         allowed_tags = list(rec.allowed_tags or [])
         allowed_memory_scopes = list(rec.allowed_memory_scopes or [])
+        workspace_access = rec.workspace_access
+        allowed_workspaces = list(rec.allowed_workspaces or [])
+        allowed_tag_slugs = list(rec.allowed_tag_slugs or [])
+        scope_acl = bool(rec.scope_acl)
     else:
         if not username and not password:
             return HTMLResponse(
@@ -727,6 +735,15 @@ async def authorize_submit(request: Request) -> Any:
                 status_code=403,
             )
         auth.clear_login_failures(ip)
+        access_fields = auth._user_access_fields(username, role)
+        if access_fields is None:
+            return HTMLResponse(
+                _login_html(fields, values["scopes"], values["client"].name,
+                            error="Account is disabled."),
+                status_code=403,
+            )
+        workspace_access = access_fields["workspace_access"]
+        allowed_workspaces = list(access_fields["allowed_workspaces"] or [])
         subject = username
         auth_method = "password"
         actor_id = None
@@ -747,6 +764,10 @@ async def authorize_submit(request: Request) -> Any:
         allowed_projects=allowed_projects,
         allowed_tags=allowed_tags,
         allowed_memory_scopes=allowed_memory_scopes,
+        workspace_access=workspace_access,
+        allowed_workspaces=allowed_workspaces,
+        allowed_tag_slugs=allowed_tag_slugs,
+        scope_acl=scope_acl,
     )
     store.save_consent(subject, values["client_id"], scopes)
     audit.record_from_request(
@@ -812,6 +833,10 @@ async def token(request: Request) -> JSONResponse:
             allowed_projects=redeemed.allowed_projects,
             allowed_tags=redeemed.allowed_tags,
             allowed_memory_scopes=redeemed.allowed_memory_scopes,
+            workspace_access=redeemed.workspace_access,
+            allowed_workspaces=redeemed.allowed_workspaces,
+            allowed_tag_slugs=redeemed.allowed_tag_slugs,
+            scope_acl=redeemed.scope_acl,
         )
         audit.record_from_request(
             request,

@@ -644,6 +644,10 @@ def test_me_reports_auth_disabled(client) -> None:
     assert data["ok"] is True
     assert data["auth_enabled"] is False
     assert data["authenticated"] is True
+    assert data["username"] is None
+    assert data["workspace_access"] == "all"
+    assert set(data["permissions"]) == {"tag:manage", "workspace:manage"}
+    assert data["capabilities"]["memory:write"] is True
 
 
 def test_protected_routes_401_when_auth_enabled(tmp_path, monkeypatch) -> None:
@@ -673,6 +677,10 @@ def test_login_flow(tmp_path, monkeypatch) -> None:
     # Session cookie now grants access to protected routes.
     me = c.get("/api/me").json()
     assert me["authenticated"] is True
+    assert me["kind"] == "admin" and me["role"] == "admin"
+    assert me["workspace_access"] == "all"
+    assert set(me["permissions"]) == {"workspace:manage", "tag:manage"}
+    assert me["capabilities"]["memory:delete"] is True
     assert c.get("/api/config").status_code == 200
 
     # Logout clears the session.
@@ -1271,6 +1279,7 @@ def test_list_filters_by_tag_and_project(web_with_store) -> None:
     s.store(content="other task", title="t2", type="task", tags=["todo"], project="other")
     s.store(content="done task", title="t3", type="task", tags=["done"], project="memory")
     s.store(content="a note", title="n1", type="note", tags=["todo"], project="memory")
+    s.store(content="both labels", title="both", type="note", tags=["todo", "done"], project="elsewhere")
 
     r = client.get("/api/memories?tag=todo&type=task")
     data = r.json()
@@ -1298,6 +1307,10 @@ def test_list_filters_by_tag_and_project(web_with_store) -> None:
     r = client.get("/api/memories?tag=todo&tag=done&type=task")
     data = r.json()
     assert data["total"] == 3
+    all_tags = client.get("/api/memories?tag=todo&tag=done&tag_match=all")
+    assert all_tags.json()["total"] == 1
+    invalid_match = client.get("/api/memories?tag_match=none")
+    assert invalid_match.status_code == 400
 
 
 def test_list_invalid_filters_are_400(web_with_store) -> None:
@@ -1448,6 +1461,119 @@ def test_http_metadata_round_trip(web_with_store) -> None:
     assert bad.status_code == 422
 
 
+def test_user_workspace_access_enforced_from_live_user_grants(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.users import UserStore
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    UserStore().create(
+        username="workspace-editor", password="pw", role="editor",
+        workspace_access="selected", allowed_workspaces=["alpha"],
+    )
+    alpha = store.store(content="visible", project="alpha", owner="someone")
+    beta = store.store(content="hidden", project="beta", owner="someone")
+    login = client.post(
+        "/api/login", json={"username": "workspace-editor", "password": "pw"}
+    )
+    assert login.json()["ok"] is True
+
+    listed = client.get("/api/memories")
+    assert [row["id"] for row in listed.json()["rows"]] == [alpha["id"]]
+    assert client.get(f"/api/memories/{beta['id']}").status_code == 403
+    assert client.get("/api/memories", params={"project": "beta"}).status_code == 403
+    me = client.get("/api/me").json()
+    assert me["workspace_access"] == "selected"
+    assert me["allowed_workspaces"] == ["alpha"]
+
+
+def test_workspace_alias_http_queries_writes_and_conflicts(authed_web_with_store, monkeypatch) -> None:
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    store._db.workspaces.insert_one({"slug": "alpha", "aliases": ["Alpha Project"], "state": "active"})
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+
+    created = client.post(
+        "/api/memories", json={"content": "workspace memory", "workspace": "Alpha Project"}
+    )
+    assert created.status_code == 200
+    memory = created.json()["memory"]
+    assert memory["project"] == "alpha"
+    assert memory["workspace_slug"] == "alpha"
+    listed = client.get("/api/memories", params={"workspace": "Alpha Project"})
+    assert [row["id"] for row in listed.json()["rows"]] == [memory["id"]]
+
+    conflict = client.get(
+        "/api/memories", params={"workspace": "alpha", "project": "beta"}
+    )
+    assert conflict.status_code == 400
+    bad_write = client.post(
+        "/api/memories",
+        json={"content": "conflicting", "workspace": "alpha", "project": "beta"},
+    )
+    assert bad_write.status_code == 400
+
+
+def test_tag_management_scope_is_an_alternative_to_memory_write(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, store = authed_web_with_store
+    store.store(content="tagged", tags=["old"])
+    _rec, manager_token = TokenStore().create(
+        name="tag-manager", scopes=["memory:read", "tag:manage"],
+        memory_access="all",
+    )
+    headers = {"Authorization": f"Bearer {manager_token}"}
+    renamed = client.post(
+        "/api/tags/rename", headers=headers,
+        json={"from_tag": "old", "to_tag": "new"},
+    )
+    assert renamed.status_code == 200 and renamed.json()["count"] == 1
+    assert store.list_tags()[0]["tag"] == "new"
+
+    _reader, reader_token = TokenStore().create(
+        name="reader", scopes=["memory:read"], memory_access="all"
+    )
+    denied = client.post(
+        "/api/tags/delete", headers={"Authorization": f"Bearer {reader_token}"},
+        json={"tag": "new"},
+    )
+    assert denied.status_code == 403
+
+
+def test_workspace_limited_token_is_enforced_at_store_boundary(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    _rec, plaintext = TokenStore().create(
+        name="workspace-limited",
+        scopes=["memory:read", "memory:write", "memory:delete"],
+        memory_access="all",
+        workspace_access="selected",
+        allowed_workspaces=["alpha"],
+    )
+    alpha = s.store(content="visible", project="alpha", owner="another-owner")
+    beta = s.store(content="hidden", project="beta", owner="another-owner")
+    headers = {"Authorization": f"Bearer {plaintext}"}
+
+    listed = client.get("/api/memories", headers=headers)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["rows"]] == [alpha["id"]]
+    assert client.get(f"/api/memories/{beta['id']}", headers=headers).status_code == 403
+    assert client.get(
+        "/api/memories", headers=headers, params={"project": "beta"}
+    ).status_code == 403
+    denied_write = client.post(
+        "/api/memories", headers=headers,
+        json={"content": "not allowed", "project": "beta"},
+    )
+    assert denied_write.status_code == 403
+    assert client.get("/api/stats", headers=headers).json()["stats"]["active"] == 1
+
+
 def test_project_limited_token(authed_web_with_store) -> None:
     from memory_mcp.web.api_tokens import TokenStore
 
@@ -1513,13 +1639,16 @@ def test_empty_allowlist_keeps_own_and_all(authed_web_with_store) -> None:
 
     _all, all_pt = TokenStore().create(
         name="all-open",
-        scopes=["memory:read"],
+        scopes=["memory:read", "memory:write"],
         memory_access="all",
     )
-    all_rows = client.get(
-        "/api/memories", headers={"Authorization": f"Bearer {all_pt}"}
-    ).json()["rows"]
+    all_headers = {"Authorization": f"Bearer {all_pt}"}
+    all_rows = client.get("/api/memories", headers=all_headers).json()["rows"]
     assert {row["project"] for row in all_rows} == {"other", "memory"}
+    created = client.post(
+        "/api/memories", headers=all_headers, json={"content": "all access"}
+    ).json()["memory"]
+    assert created["owner"] == _all.id
 
 
 def test_tag_limited_token_matches_any_tag(authed_web_with_store) -> None:

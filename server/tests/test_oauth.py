@@ -70,7 +70,10 @@ def _authorize_params(client_id, verifier, scope="memory:read memory:write", sta
     }
 
 
-def _code(client, client_id, verifier, scope="memory:read memory:write", password: Optional[str] = None):
+def _code(
+    client, client_id, verifier, scope="memory:read memory:write",
+    password: Optional[str] = None, username: str = ADMIN_USER,
+):
     params = _authorize_params(client_id, verifier, scope)
     password = password or os.environ["MEMORY_ADMIN_PASSWORD"]
     page = client.get("/oauth/authorize", params=params)
@@ -78,7 +81,7 @@ def _code(client, client_id, verifier, scope="memory:read memory:write", passwor
     assert "Sign in to memory" in page.text
     response = client.post(
         "/oauth/authorize",
-        data={**params, "username": ADMIN_USER, "password": password},
+        data={**params, "username": username, "password": password},
         follow_redirects=False,
     )
     assert response.status_code == 302, response.text
@@ -466,7 +469,7 @@ def _oauth_access_token(client, plaintext: str, scope="memory:read memory:write"
     return _token(client, client_id, query["code"][0], verifier)
 
 
-def test_oauth_preserves_source_token_restrictions(client) -> None:
+def test_oauth_preserves_source_token_restrictions(client, monkeypatch) -> None:
     from memory_mcp.web.api_tokens import TokenStore
 
     rec, plaintext = TokenStore().create(
@@ -474,8 +477,11 @@ def test_oauth_preserves_source_token_restrictions(client) -> None:
         scopes=["memory:read", "memory:write"],
         memory_access="own",
         allowed_projects=["alpha"],
+        workspace_access="selected",
+        allowed_workspaces=["alpha"],
         allowed_tags=["work"],
         allowed_memory_scopes=["project"],
+        scope_acl=True,
         expires_in_days=1,
         created_by=ADMIN_USER,
     )
@@ -486,6 +492,10 @@ def test_oauth_preserves_source_token_restrictions(client) -> None:
     assert stored.source_token_id == rec.id
     assert stored.memory_access == "own"
     assert stored.allowed_projects == ["alpha"]
+    assert stored.workspace_access == "selected"
+    assert stored.allowed_workspaces == ["alpha"]
+    assert stored.allowed_tag_slugs == ["work"]
+    assert stored.scope_acl is True
 
     identity, err = _resolve_identity(tokens["access_token"])
     assert err is None
@@ -495,8 +505,21 @@ def test_oauth_preserves_source_token_restrictions(client) -> None:
     assert identity.memory_owner() == rec.id
     assert identity.memory_access == "own"
     assert identity.allowed_projects == ["alpha"]
+    assert identity.workspace_access == "selected"
+    assert identity.allowed_workspaces == ["alpha"]
     assert identity.allowed_tags == ["work"]
+    assert identity.allowed_tag_slugs == ["work"]
     assert identity.allowed_memory_scopes == ["project"]
+    assert identity.scope_acl is True
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    from memory_mcp.access import can_access
+    scoped_doc = {
+        "owner": rec.id, "scope": "project", "workspace_slug": "alpha",
+        "tag_slugs": ["work"], "organization_schema_version": 1,
+    }
+    assert can_access(identity, scoped_doc)
+    assert not can_access(identity, {**scoped_doc, "workspace_slug": "beta"})
+    assert not can_access(identity, {**scoped_doc, "owner": "tok_other"})
 
     rotated = client.post(
         "/oauth/token",
@@ -511,12 +534,88 @@ def test_oauth_preserves_source_token_restrictions(client) -> None:
     assert refreshed is not None
     assert refreshed.source_token_id == rec.id
     assert refreshed.allowed_projects == ["alpha"]
+    assert refreshed.workspace_access == "selected"
+    assert refreshed.allowed_workspaces == ["alpha"]
+    assert refreshed.allowed_tag_slugs == ["work"]
+    assert refreshed.scope_acl is True
+
+    # Existing OAuth credentials revalidate the live source token's current ACL.
+    TokenStore().update(
+        rec.id, workspace_access="selected", allowed_workspaces=["beta"], scope_acl=False
+    )
+    live_identity, live_error = _resolve_identity(tokens["access_token"])
+    assert live_error is None and live_identity is not None
+    assert live_identity.allowed_workspaces == ["beta"]
+    assert live_identity.scope_acl is False
 
 
 def _client_id_for(tokens: dict) -> str:
     token = OAuthTokenStore().verify_access(tokens["access_token"], RESOURCE)
     assert token is not None
     return token.client_id
+
+
+def test_password_oauth_uses_live_user_access_and_matches_mcp_owner(client) -> None:
+    from types import SimpleNamespace
+
+    from memory_mcp.access import memory_owner
+    from memory_mcp.web.users import UserStore
+
+    users = UserStore()
+    users.create(
+        username="alice", password="alice-pw", role="editor",
+        permissions=["tag:manage"], workspace_access="selected",
+        allowed_workspaces=["alpha"],
+    )
+    client_id = _register(client)
+    verifier = secrets.token_urlsafe(48)
+    code = _code(
+        client, client_id, verifier, username="alice", password="alice-pw"
+    )
+    tokens = _token(client, client_id, code, verifier)
+    identity, err = _resolve_identity(tokens["access_token"])
+
+    assert err is None and identity is not None
+    assert identity.kind == "oauth"
+    assert identity.workspace_access == "selected"
+    assert identity.allowed_workspaces == ["alpha"]
+    assert identity.permissions == ["tag:manage"]
+    assert identity.owner_key == "oauth:alice"
+    assert memory_owner(identity) == "oauth:alice"
+    assert app_mod._actor_owner(SimpleNamespace(state=SimpleNamespace(auth=identity))) == memory_owner(identity)
+
+    me = client.get(
+        "/api/me", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+    ).json()
+    assert me["authenticated"] is True
+    assert me["kind"] == "oauth" and me["role"] == "editor"
+    assert me["workspace_access"] == "selected"
+    assert me["allowed_workspaces"] == ["alpha"]
+    assert me["capabilities"]["tag:manage"] is True
+    assert me["capabilities"]["memory:write"] is True
+
+    users.update("alice", role="viewer", allowed_workspaces=["beta"])
+    live_identity, live_error = _resolve_identity(tokens["access_token"])
+    assert live_error is None and live_identity is not None
+    assert live_identity.allowed_workspaces == ["beta"]
+    assert live_identity.scopes == ["memory:read"]
+    assert live_identity.permissions == ["tag:manage"]
+
+
+def test_for_user_token_oauth_does_not_inherit_user_role(client) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+    from memory_mcp.web.users import UserStore
+
+    UserStore().create(username="viewer", password="viewer-pw", role="viewer")
+    rec, plaintext = TokenStore().create(
+        name="independent", scopes=["memory:read", "memory:write"],
+        for_user="viewer", created_by="viewer",
+    )
+    tokens = _oauth_access_token(client, plaintext)
+    identity, err = _resolve_identity(tokens["access_token"])
+    assert err is None and identity is not None
+    assert identity.token_id == rec.id
+    assert identity.scopes == ["memory:read", "memory:write"]
 
 
 def test_revoked_source_token_invalidates_oauth_access(client) -> None:

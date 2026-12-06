@@ -18,12 +18,15 @@ from typing import Any, Dict, List, Optional, Tuple
 from mcp.server import MCPServer
 
 from .access import (
+    MemoryAccessContext,
     assert_write_allowed,
     can_access,
     memory_constraint,
     memory_owner,
+    memory_write_owner,
 )
 from .config import Config, ConfigError
+from . import organization
 from .store import MemoryStore, NotFound
 
 log = logging.getLogger(__name__)
@@ -61,6 +64,11 @@ def reset_request_identity(tokens: Tuple[Any, Any]) -> None:
     _remote_request.reset(remote_token)
 
 
+def _access_context() -> Optional[MemoryAccessContext]:
+    identity = _require_identity()
+    return MemoryAccessContext(identity) if identity is not None else None
+
+
 def _require_identity() -> Optional[object]:
     """Remote calls fail closed; local stdio calls stay unrestricted."""
     identity = current_identity()
@@ -73,7 +81,7 @@ def _visible_memory(memory_id: str):
     """Fetch a memory and enforce the caller's ownership/allowlist policy."""
     identity = _require_identity()
     store = _store_obj()
-    doc = store.get(memory_id, include_content=False)
+    doc = store.get(memory_id, include_content=False, access=_access_context())
     if not can_access(identity, doc):
         raise PermissionError("Memory not found or not accessible")
     return store, doc, identity
@@ -105,6 +113,7 @@ def create_server() -> MCPServer:
         project: Optional[str] = None,
         agent: Optional[str] = None,
         source: Optional[str] = None,
+        workspace: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Store a new memory. Writes a .md file to R2 and indexes it in MongoDB.
@@ -128,6 +137,9 @@ def create_server() -> MCPServer:
             "scope": scope or store.default_scope,
             "tags": list(tags or []),
         }
+        resolved_workspace = store.resolve_workspace_input(workspace, project)
+        if organization.auth_enabled():
+            values.update(organization.canonical_fields(resolved_workspace, list(tags or [])))
         assert_write_allowed(identity, values)
         return _json(
             store.store(
@@ -137,10 +149,12 @@ def create_server() -> MCPServer:
                 tags=tags,
                 scope=scope,
                 project=project,
+                workspace=workspace,
                 agent=agent,
                 source=source,
                 metadata=metadata,
-                owner=memory_owner(identity),
+                owner=memory_write_owner(identity),
+                access=_access_context(),
             )
         )
 
@@ -151,9 +165,12 @@ def create_server() -> MCPServer:
         tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
+        tag_match: str = "any",
         type: Optional[str] = None,
         limit: int = 20,
         mode: str = "hybrid",
+        include_archived_workspaces: bool = False,
     ) -> str:
         """Search memories. Returns previews (metadata + snippet).
 
@@ -176,11 +193,15 @@ def create_server() -> MCPServer:
                 tags=tags,
                 scope=scope,
                 project=project,
+                workspace=workspace,
+                tag_match=tag_match,
                 type=type,
                 limit=limit,
                 mode=mode_v,
+                include_archived_workspaces=include_archived_workspaces,
                 owner=memory_owner(identity),
                 constraint=memory_constraint(identity),
+                access=_access_context(),
             )
         )
 
@@ -194,7 +215,7 @@ def create_server() -> MCPServer:
             include_content: If False, return metadata only (no R2 fetch).
         """
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.get(memory_id, include_content=include_content))
+        return _json(store.get(memory_id, include_content=include_content, access=_access_context()))
 
     # ── memory_download ──────────────────────────────────────────────
     @mcp.tool()
@@ -207,7 +228,7 @@ def create_server() -> MCPServer:
                  of fetching the content inline.
         """
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.download(memory_id, url=url))
+        return _json(store.download(memory_id, url=url, access=_access_context()))
 
     # ── memory_update ────────────────────────────────────────────────
     @mcp.tool()
@@ -219,6 +240,7 @@ def create_server() -> MCPServer:
         tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
@@ -228,11 +250,19 @@ def create_server() -> MCPServer:
         Only provided fields are changed; omitted fields keep their current value.
         """
         store, doc, identity = _visible_memory(memory_id)
+        resolved_workspace = store.resolve_workspace_input(
+            workspace if workspace is not None else doc.get("workspace_slug"),
+            project if project is not None else (
+                doc.get("project") if "workspace_slug" not in doc else None
+            ),
+        )
         values = {
             "project": project if project is not None else doc.get("project"),
             "scope": scope if scope is not None else doc.get("scope"),
             "tags": list(tags if tags is not None else (doc.get("tags") or [])),
         }
+        if organization.auth_enabled():
+            values.update(organization.canonical_fields(resolved_workspace, values["tags"]))
         assert_write_allowed(identity, values)
         return _json(
             store.update(
@@ -243,9 +273,11 @@ def create_server() -> MCPServer:
                 tags=tags,
                 scope=scope,
                 project=project,
+                workspace=workspace,
                 agent=agent,
                 source=source,
                 metadata=metadata,
+                access=_access_context(),
             )
         )
 
@@ -254,20 +286,20 @@ def create_server() -> MCPServer:
     def memory_delete(memory_id: str) -> str:
         """Delete a memory from both MongoDB and R2."""
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.delete(memory_id))
+        return _json(store.delete(memory_id, access=_access_context()))
 
     # ── memory_archive / memory_unarchive ────────────────────────────
     @mcp.tool()
     def memory_archive(memory_id: str) -> str:
         """Archive a memory (soft-delete; content kept and recoverable)."""
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.archive(memory_id))
+        return _json(store.archive(memory_id, access=_access_context()))
 
     @mcp.tool()
     def memory_unarchive(memory_id: str) -> str:
         """Restore an archived memory to the active set."""
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.unarchive(memory_id))
+        return _json(store.unarchive(memory_id, access=_access_context()))
 
     # ── memory_list ──────────────────────────────────────────────────
     @mcp.tool()
@@ -275,9 +307,12 @@ def create_server() -> MCPServer:
         tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
+        tag_match: str = "any",
         type: Optional[str] = None,
         status: str = "active",
         limit: int = 50,
+        include_archived_workspaces: bool = False,
     ) -> str:
         """List memories by filter (no full-text). Newest first.
 
@@ -289,22 +324,30 @@ def create_server() -> MCPServer:
         identity = _require_identity()
         return _json(
             _store_obj().list(
-                tags=tags, scope=scope, project=project, type=type,
+                tags=tags, tag_match=tag_match, scope=scope, project=project, workspace=workspace, type=type,
                 status=status, limit=limit,
+                include_archived_workspaces=include_archived_workspaces,
                 owner=memory_owner(identity),
                 constraint=memory_constraint(identity),
+                access=_access_context(),
             )
         )
 
     # ── memory_stats ─────────────────────────────────────────────────
     @mcp.tool()
-    def memory_stats() -> str:
-        """Aggregate counts by type / scope / project."""
+    def memory_stats(
+        workspace: Optional[str] = None,
+        include_archived_workspaces: bool = False,
+    ) -> str:
+        """Aggregate counts by type / scope / project, optionally filtered by workspace."""
         identity = _require_identity()
         return _json(
             _store_obj().stats(
+                workspace=workspace,
+                include_archived_workspaces=include_archived_workspaces,
                 owner=memory_owner(identity),
                 constraint=memory_constraint(identity),
+                access=_access_context(),
             )
         )
 

@@ -46,15 +46,15 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 **Why:** permissions and workspace access must exist before any workspace filter can be enforced.
 
-- [ ] Scopes: `workspace:manage`, `tag:manage` (require `memory:read`; do not imply `memory:write`)
-- [ ] Users: `permissions`, `workspace_access` (`all|selected`), `allowed_workspaces`; create/edit/approval APIs; only admins grant
-- [ ] Tokens: same fields; migrate `allowed_projects` → `allowed_workspaces`; `[]` = none for `selected`, `all` ignores list
-- [ ] `AuthIdentity` + `access.py`: one canonical constraint (workspace allowlists, `__unassigned__`, tags, ownership, scope ACL) ANDed with `memory_access` own/all and r/w/delete scopes
-- [ ] Centralize enforcement in `MemoryStore` entry points (list/search/stats/get/store/update/archive/delete/bulk/tag/graph/duplicate/history)
-- [ ] OAuth: persist/revalidate workspace access + tag/scope allowlists + currently dropped `scope_acl`; fix REST/MCP owner key mismatch (`alice` vs `oauth:alice`)
-- [ ] `/api/me`: effective scopes, workspace mode/list, management caps; policy helper supports alternatives (`tag:manage OR memory:write`)
-- [ ] Auth matrix tests (admin/viewer/editor ± grants, own/all tokens, restricted, OAuth, `__unassigned__`)
-- [ ] (Gate) zero regression; matrix green
+- [x] Scopes: `workspace:manage`, `tag:manage` (require `memory:read`; do not imply `memory:write`)
+- [x] Users: `permissions`, `workspace_access` (`all|selected`), `allowed_workspaces`; create/edit/approval APIs; only admins grant
+- [x] Tokens: same fields; migrate `allowed_projects` → `allowed_workspaces`; `[]` = none for `selected`, `all` ignores list
+- [x] `AuthIdentity` + `access.py`: one canonical constraint (workspace allowlists, `__unassigned__`, tags, ownership, scope ACL) ANDed with `memory_access` own/all and r/w/delete scopes
+- [x] Centralize enforcement in `MemoryStore` entry points (list/search/stats/get/store/update/archive/delete/bulk/tag/graph/duplicate/history); verify canonical REST/store coverage and preserve legacy behavior with `MEMORY_ORG_AUTH=0`
+- [x] OAuth: persist/revalidate workspace access + tag/scope allowlists + currently dropped `scope_acl`; keep source-token grants independent; align REST/MCP owner stamps
+- [x] `/api/me`: effective scopes, workspace mode/list, management caps; policy helper supports alternatives (`tag:manage OR memory:write`)
+- [x] Auth matrix tests (admin, viewer/editor ± grants, own/all tokens, restricted, OAuth, `__unassigned__`)
+- [x] (Gate) zero regression; matrix green — full pytest passes with 11 environment/display-dependent skips
 
 **Rollback:** `MEMORY_ORG_AUTH=0` keeps legacy paths.
 

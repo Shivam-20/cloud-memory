@@ -104,6 +104,18 @@ def test_normalize_scopes() -> None:
         normalize_scopes([])
 
 
+def test_management_scopes_require_read_without_implying_write(store) -> None:
+    for management_scope in ("workspace:manage", "tag:manage"):
+        scopes = normalize_scopes(["memory:read", management_scope])
+        assert scopes == ["memory:read", management_scope]
+        assert "memory:write" not in scopes
+        with pytest.raises(ValueError, match="require memory:read"):
+            normalize_scopes([management_scope])
+
+    rec, _ = store.create(name="legacy-read", scopes=["memory:read"])
+    assert store.get(rec.id).scopes == ["memory:read"]
+
+
 def test_required_scope_map() -> None:
     assert auth_mod.required_scope("GET", "/api/memories") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/memories") == "memory:write"
@@ -242,6 +254,33 @@ def test_create_token_api_returns_secret_once(authed_client) -> None:
     # Config incomplete → ok:false body, but not 401/403
     assert r2.status_code == 200
     assert r2.json().get("ok") is False or r2.json().get("ok") is True
+
+
+def test_api_me_reports_effective_bearer_capabilities_over_admin_cookie(authed_client) -> None:
+    assert authed_client.post(
+        "/api/login", json={"username": "admin", "password": "test-admin-pw"}
+    ).json()["ok"]
+    rec, plaintext = TokenStore().create(
+        name="tag-manager",
+        scopes=["memory:read", "tag:manage"],
+        memory_access="all",
+        workspace_access="selected",
+        allowed_workspaces=["alpha"],
+    )
+    response = authed_client.get(
+        "/api/me", headers={"Authorization": f"Bearer {plaintext}"}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["kind"] == "token"
+    assert data["username"] == rec.name
+    assert data["role"] is None
+    assert data["scopes"] == ["memory:read", "tag:manage"]
+    assert data["permissions"] == ["tag:manage"]
+    assert data["workspace_access"] == "selected"
+    assert data["allowed_workspaces"] == ["alpha"]
+    assert data["capabilities"]["tag:manage"] is True
+    assert data["capabilities"]["memory:write"] is False
 
 
 def test_bearer_forbidden_on_config(authed_client) -> None:
@@ -396,7 +435,10 @@ def test_token_allowlists_roundtrip(store) -> None:
         allowed_memory_scopes=["global"],
     )
     assert rec.allowed_projects == ["memory"]
+    assert rec.workspace_access == "selected"
+    assert rec.allowed_workspaces == ["memory"]
     assert rec.allowed_tags == ["alpha"]
+    assert rec.allowed_tag_slugs == ["alpha"]
     assert rec.allowed_memory_scopes == ["global"]
     got = store.get(rec.id)
     assert got is not None
@@ -406,6 +448,8 @@ def test_token_allowlists_roundtrip(store) -> None:
     cleared = store.update(rec.id, allowed_projects=[])
     assert cleared is not None
     assert cleared.allowed_projects == []
+    assert cleared.workspace_access == "all"
+    assert cleared.allowed_workspaces == []
     assert store.get(rec.id).allowed_tags == ["alpha"]
 
     with pytest.raises(ValueError):
@@ -414,6 +458,72 @@ def test_token_allowlists_roundtrip(store) -> None:
             scopes=["memory:read"],
             allowed_memory_scopes=["nope"],
         )
+
+
+def test_token_workspace_access_defaults_and_legacy_migration(store) -> None:
+    from memory_mcp.web.api_tokens import _doc_to_record
+
+    fresh, _ = store.create(name="fresh", scopes=["memory:read"])
+    assert fresh.workspace_access == "selected"
+    assert fresh.allowed_workspaces == []
+
+    legacy_limited = _doc_to_record({
+        "_id": "legacy_limited", "scopes": ["memory:read"],
+        "allowed_projects": ["memory", "research"],
+    })
+    assert legacy_limited.workspace_access == "selected"
+    assert legacy_limited.allowed_workspaces == ["memory", "research"]
+    assert legacy_limited.allowed_projects == ["memory", "research"]
+
+    legacy_unrestricted = _doc_to_record({
+        "_id": "legacy_all", "scopes": ["memory:read"], "allowed_projects": [],
+    })
+    assert legacy_unrestricted.workspace_access == "all"
+    assert legacy_unrestricted.allowed_workspaces == []
+
+    canonical_tags = _doc_to_record({
+        "_id": "legacy_tags", "scopes": ["memory:read"],
+        "allowed_tags": ["Critical Tag"], "allowed_tag_slugs": ["priority"],
+    })
+    assert canonical_tags.allowed_tag_slugs == ["priority"]
+
+
+def test_token_workspace_access_semantics_and_legacy_updates(store) -> None:
+    selected, _ = store.create(
+        name="selected-empty", scopes=["memory:read"],
+        workspace_access="selected", allowed_workspaces=[],
+    )
+    assert selected.workspace_access == "selected"
+    assert selected.allowed_workspaces == []
+
+    unrestricted, _ = store.create(
+        name="all", scopes=["memory:read"], workspace_access="all",
+        allowed_workspaces=["ignored"],
+    )
+    assert unrestricted.workspace_access == "all"
+    assert unrestricted.allowed_workspaces == []
+    assert unrestricted.allowed_projects == []
+
+    legacy, _ = store.create(
+        name="legacy-allowlist", scopes=["memory:read"], allowed_projects=["memory"]
+    )
+    assert legacy.workspace_access == "selected"
+    assert legacy.allowed_workspaces == ["memory"]
+    cleared = store.update(legacy.id, allowed_projects=[])
+    assert cleared.workspace_access == "all"
+    assert cleared.allowed_workspaces == []
+
+    updated_all = store.update(
+        selected.id, workspace_access="all", allowed_workspaces=["ignored"]
+    )
+    assert updated_all.workspace_access == "all"
+    assert updated_all.allowed_workspaces == []
+
+    empty_selected = store.update(
+        unrestricted.id, workspace_access="selected", allowed_workspaces=[]
+    )
+    assert empty_selected.workspace_access == "selected"
+    assert empty_selected.allowed_workspaces == []
 
 
 def test_identity_memory_owner() -> None:
@@ -451,6 +561,12 @@ def test_required_scope_archive_routes() -> None:
     assert auth_mod.required_scope("GET", "/api/tags") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/tags/rename") == "memory:write"
     assert auth_mod.required_scope("POST", "/api/tags/delete") == "memory:write"
+    assert auth_mod.required_scope_policy("POST", "/api/tags/rename") == (
+        "memory:write", "tag:manage"
+    )
+    assert auth_mod.required_scope_policy("POST", "/api/tags/delete") == (
+        "memory:write", "tag:manage"
+    )
     assert auth_mod.required_scope("POST", "/api/memories/merge") == "memory:write"
     assert auth_mod.required_scope("POST", "/api/memories/batch") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/memories/not-a-route") == (
@@ -482,6 +598,29 @@ def test_create_token_api_memory_access(authed_client) -> None:
     assert bad.json()["ok"] is False
 
 
+def test_create_token_api_workspace_access(authed_client) -> None:
+    created = authed_client.post(
+        "/api/tokens",
+        json={
+            "name": "workspace-limited", "preset": "read",
+            "workspace_access": "selected", "allowed_workspaces": ["alpha"],
+        },
+    ).json()["token"]
+    assert created["workspace_access"] == "selected"
+    assert created["allowed_workspaces"] == ["alpha"]
+    assert created["allowed_projects"] == ["alpha"]
+
+    listed = authed_client.get("/api/tokens").json()["tokens"]
+    assert next(token for token in listed if token["id"] == created["id"])["allowed_workspaces"] == ["alpha"]
+
+    updated = authed_client.patch(
+        f"/api/tokens/{created['id']}",
+        json={"workspace_access": "selected", "allowed_workspaces": []},
+    ).json()["token"]
+    assert updated["workspace_access"] == "selected"
+    assert updated["allowed_workspaces"] == []
+
+
 def test_create_token_api_allowlists(authed_client) -> None:
     r = authed_client.post(
         "/api/tokens",
@@ -496,6 +635,8 @@ def test_create_token_api_allowlists(authed_client) -> None:
     assert r.status_code == 200
     tok = r.json()["token"]
     assert tok["allowed_projects"] == ["memory"]
+    assert tok["workspace_access"] == "selected"
+    assert tok["allowed_workspaces"] == ["memory"]
     assert tok["allowed_tags"] == ["cloud"]
     assert tok["allowed_memory_scopes"] == ["project"]
     tid = tok["id"]
@@ -506,6 +647,8 @@ def test_create_token_api_allowlists(authed_client) -> None:
 
     upd = authed_client.patch(f"/api/tokens/{tid}", json={"allowed_projects": []})
     assert upd.json()["token"]["allowed_projects"] == []
+    assert upd.json()["token"]["workspace_access"] == "all"
+    assert upd.json()["token"]["allowed_workspaces"] == []
     assert upd.json()["token"]["allowed_tags"] == ["cloud"]
 
     bad = authed_client.post(
@@ -523,11 +666,14 @@ def test_create_token_defaults_to_own(authed_client) -> None:
     """New tokens default to own-memory scoping unless 'all' is requested."""
     r = authed_client.post("/api/tokens", json={"name": "d", "preset": "read_write"})
     assert r.json()["token"]["memory_access"] == "own"
+    assert r.json()["token"]["workspace_access"] == "selected"
+    assert r.json()["token"]["allowed_workspaces"] == []
 
     r2 = authed_client.post(
         "/api/tokens", json={"name": "d2", "preset": "read_write", "memory_access": "all"}
     )
     assert r2.json()["token"]["memory_access"] == "all"
+    assert r2.json()["token"]["workspace_access"] == "selected"
 
 
 def test_token_expiring(store) -> None:
@@ -631,6 +777,12 @@ def test_viewer_role_enforced(tmp_path, monkeypatch) -> None:
     assert login.json()["role"] == "viewer"
     me = client.get("/api/me").json()
     assert me["username"] == "vic" and me["role"] == "viewer"
+    assert me["kind"] == "user"
+    assert me["scopes"] == ["memory:read"]
+    assert me["permissions"] == []
+    assert me["workspace_access"] == "selected"
+    assert me["allowed_workspaces"] == []
+    assert not me["capabilities"]["memory:write"]
     assert client.get("/api/memories").status_code == 200  # read allowed
     assert client.post("/api/memories", json={"content": "x"}).status_code == 403  # write denied
     assert client.get("/api/config").status_code == 403  # admin-only

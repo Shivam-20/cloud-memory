@@ -118,6 +118,12 @@ def test_store_assigns_owner_and_write_allowlists(mcp_auth) -> None:
     )
     assert created["owner"] == rec.id
 
+    all_rec, all_headers = _token(name="all-owner", memory_access="all")
+    all_created = _payload(
+        _call(client, all_headers, "memory_store", {"content": "all access write"})
+    )
+    assert all_created["owner"] == all_rec.id
+
     denied = _call(
         client,
         headers,
@@ -125,7 +131,7 @@ def test_store_assigns_owner_and_write_allowlists(mcp_auth) -> None:
         {"content": "denied", "project": "beta", "tags": ["work"]},
     )
     assert denied["result"]["isError"] is True
-    assert store.count() == 1
+    assert store.count() == 2
 
 
 def test_foreign_update_delete_archive_are_blocked(mcp_auth) -> None:

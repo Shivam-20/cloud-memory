@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from memory_mcp.organization import OrganizationValidationError
 from memory_mcp.store import Conflict, NotFound, StoreError
 
 
@@ -83,6 +84,64 @@ def test_frontmatter_quotes_colon_and_comma_tags(store):
     got = s.get(created["id"])
     assert got["title"] == "Title: with colon"
     assert got["tags"] == ["a,b", "c:d"]
+
+
+def test_workspace_alias_filters_conflicts_and_unassigned(store):
+    s, _ = store
+    s._db.workspaces.insert_one({"slug": "team-x", "aliases": ["Old Team"], "state": "active"})
+    canonical = s.store(content="canonical workspace", workspace="Old Team")
+    legacy = s.store(content="legacy project", project="Old Team")
+    unassigned = s.store(content="unassigned")
+    # Simulate a pre-migration document with a legacy project alias.
+    s._coll.update_one({"_id": legacy["id"]}, {"$set": {"project": "Old Team"}, "$unset": {"workspace_slug": ""}})
+    # Projectless legacy records must not be mixed with project-bearing records
+    # when the caller explicitly selects __unassigned__.
+    s._coll.update_one({"_id": unassigned["id"]}, {"$unset": {"workspace_slug": ""}})
+
+    ids = {row["id"] for row in s.list(workspace="team-x", status="all")}
+    assert ids == {canonical["id"], legacy["id"]}
+    assert {row["id"] for row in s.list(workspace="Old Team", status="all")} == ids
+    assert {row["id"] for row in s.list(workspace="__unassigned__", status="all")} == {unassigned["id"]}
+    with pytest.raises(OrganizationValidationError, match="different workspaces"):
+        s.resolve_workspace_input("team-x", "other")
+
+
+def test_store_and_update_accept_workspace(store):
+    s, _ = store
+    created = s.store(content="workspace assigned", workspace="team-x")
+    assert created["project"] == "team-x"
+    updated = s.update(created["id"], workspace="another-team")
+    assert updated["project"] == "another-team"
+
+
+def test_archived_workspaces_are_hidden_by_default_and_not_writable(store):
+    s, _ = store
+    memory = s.store(content="will be archived", workspace="old-team")
+    s._db.workspaces.insert_one({"slug": "old-team", "aliases": ["Old Team"], "status": "archived"})
+
+    assert s.list(workspace="old-team")  # Explicit workspace access remains available.
+    assert all(row["id"] != memory["id"] for row in s.list())
+    assert s.count() == 0
+    assert s.count(include_archived_workspaces=True) == 1
+    with pytest.raises(OrganizationValidationError, match="archived"):
+        s.store(content="new", workspace="Old Team")
+    with pytest.raises(OrganizationValidationError, match="archived"):
+        s.update(memory["id"], workspace="old-team")
+
+
+def test_tag_match_any_and_all(store):
+    s, _ = store
+    both = s.store(content="both tags", tags=["one", "two"])
+    one = s.store(content="one tag", tags=["one"])
+    assert {row["id"] for row in s.list(tags=["one", "two"], tag_match="any")} == {
+        both["id"], one["id"]
+    }
+    assert {row["id"] for row in s.search("", tags=["one", "two"], tag_match="all")} == {
+        both["id"]
+    }
+    assert s.count(tags=["one", "two"], tag_match="all") == 1
+    with pytest.raises(StoreError, match="tag_match"):
+        s.list(tags=["one"], tag_match="invalid")
 
 
 def test_search_text_and_filters(store):

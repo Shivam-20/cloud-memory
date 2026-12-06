@@ -11,22 +11,22 @@ Phase gates and rollback flags: [phased task list](1796416130083-phased-task-lis
 
 ## Next: Phase 2 — Authorization Prerequisite
 
-- [ ] Define and validate `workspace:manage` and `tag:manage`; require `memory:read`, and do not imply `memory:write`.
-  - Verify: unit tests for valid/invalid scope combinations and existing token compatibility.
-- [ ] Extend user records and admin create/edit/approval flows with `permissions`, `workspace_access`, and `allowed_workspaces`; admins always retain management permissions.
-  - Verify: user API tests for defaults, explicit grants, and rejection of non-admin grants.
-- [ ] Extend token create/edit/list APIs and UI-independent token services with the same workspace-access fields; migrate `allowed_projects` compatibly.
-  - Verify: token tests for existing-token migration, `all` ignoring lists, and `selected` with empty list meaning no access.
-- [ ] Extend `AuthIdentity` and access helpers to form one canonical constraint for workspace allowlists, `__unassigned__`, tags, ownership, and scope ACL.
-  - Verify: constraint unit tests prove restrictions are ANDed with token own/all and memory read/write/delete scopes.
-- [ ] Apply the constraint centrally to every `MemoryStore` read/write entry point listed in the plan; preserve legacy behavior when the auth feature flag is off.
-  - Verify: endpoint/store tests cover list, search, stats, get, store, update, lifecycle, bulk, tags, graph, duplicates, and history.
-- [ ] Preserve OAuth restrictions and source identity: persist/revalidate workspace/tag/scope ACLs, keep source-token permissions independent, and align REST/MCP owner keys.
-  - Verify: OAuth regressions for dropped `scope_acl`, user-live access, token non-inheritance, and equal owner keys.
-- [ ] Return effective permissions and workspace access from `/api/me`; update policy checks for alternatives such as `tag:manage OR memory:write`.
-  - Verify: admin, user, token, and OAuth capability response tests plus route denial tests.
-- [ ] Complete the authorization matrix and pass the Phase 2 gate before proceeding.
-  - Verify: admin/viewer/editor with and without grants; own/all tokens; selected/all workspaces; OAuth; `__unassigned__`; full `pytest`.
+- [x] Define and validate `workspace:manage` and `tag:manage`; require `memory:read`, and do not imply `memory:write`.
+  - Verified: `tests/test_api_tokens.py::test_management_scopes_require_read_without_implying_write`; existing `memory:read` tokens retain their scope list.
+- [x] Extend user records and admin create/edit/approval flows with `permissions`, `workspace_access`, and `allowed_workspaces`; admins always retain management permissions.
+  - Verified: `tests/test_users.py` covers defaults, legacy records, normalization, and admin grants; `tests/test_signup_flow.py` covers create/edit/approval and denies grants from a signed-in non-admin.
+- [x] Extend token create/edit/list APIs and UI-independent token services with the same workspace-access fields; migrate `allowed_projects` compatibly.
+  - Verified: `tests/test_api_tokens.py` covers defaults, create/edit/list round-trips, legacy allowlists and `all`/`selected` semantics; `tests/test_sqlite_migration.py::test_tokens_db_imports_once_and_is_renamed` verifies legacy unrestricted-token compatibility.
+- [x] Extend `AuthIdentity` and access helpers to form one canonical constraint for workspace allowlists, `__unassigned__`, tags, ownership, and scope ACL.
+  - Verified: canonical Mongo/Python parity tests cover selected/all/empty workspace access, `__unassigned__`, tag and scope ACL conjunctions, own/all ownership, operation-scope denial, and resolved user grants; full pytest passes with 11 environment/display-dependent skips.
+- [x] Apply the constraint centrally to every `MemoryStore` read/write entry point listed in the plan; preserve legacy behavior when the auth feature flag is off.
+  - Verified: `tests/test_store_access_context.py` covers canonical workspace/tag filtering, scopes, list/search/stats/count/get/download/store/update/lifecycle/bulk/tag mutations/graph/duplicates/related/history/restore/purge; REST workspace-token coverage is in `tests/test_web_api.py::test_workspace_limited_token_is_enforced_at_store_boundary`; legacy REST/MCP restrictions remain covered. Full `pytest` passes with 11 environment/display-dependent skips.
+- [x] Preserve OAuth restrictions and source identity: persist/revalidate workspace/tag/scope ACLs, keep source-token permissions independent, and align REST/MCP owner keys.
+  - Verified: `tests/test_oauth.py` covers OAuth grant persistence/refresh and source-token live revalidation, `scope_acl`, live password-user role/workspace grants, `for_user` non-inheritance, and OAuth owner parity; REST/MCP all-access token create-owner parity is covered by `tests/test_web_api.py::test_empty_allowlist_keeps_own_and_all` and `tests/test_mcp_authorization.py::test_store_assigns_owner_and_write_allowlists`.
+- [x] Return effective permissions and workspace access from `/api/me`; update policy checks for alternatives such as `tag:manage OR memory:write`.
+  - Verified: admin, viewer, token, and OAuth `/api/me` tests cover effective scopes/capabilities and selected/all workspace responses; tag-manager-only legacy routes succeed while read-only callers receive 403.
+- [x] Complete the authorization matrix and pass the Phase 2 gate before proceeding.
+  - Verified: coverage includes admin, viewer/editor with and without explicit grants, own/all tokens, selected/all workspaces, OAuth, `__unassigned__`, and feature-flag-off legacy paths; full pytest passes with 11 environment/display-dependent skips.
 
 ## Remaining phases (execute in order and honor each gate)
 

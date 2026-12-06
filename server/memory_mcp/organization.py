@@ -29,6 +29,13 @@ def dual_write_enabled() -> bool:
     }
 
 
+def auth_enabled() -> bool:
+    """Whether canonical workspace/tag constraints augment legacy access policy."""
+    return (os.environ.get("MEMORY_ORG_AUTH", "") or "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def normalize_slug(value: str) -> str:
     """Normalize a label to a bounded lowercase Unicode kebab slug."""
     normalized = unicodedata.normalize("NFKC", str(value or "")).casefold().strip()
@@ -55,6 +62,78 @@ def workspace_slug(project: str | None) -> str | None:
     if str(project).strip() == "__unassigned__":
         raise OrganizationValidationError("__unassigned__ is reserved for access filters")
     return normalize_slug(str(project))
+
+
+def workspace_definition(db: Any, value: str | None) -> Dict[str, Any] | None:
+    """Find a workspace by canonical slug or exact legacy alias.
+
+    Multiple alias matches are a migration/data-integrity error, never a reason
+    to choose an arbitrary workspace.
+    """
+    raw = str(value or "").strip()
+    if not raw or raw == "__unassigned__":
+        return None
+    candidate = workspace_slug(raw)
+    collection = db["workspaces"]
+    record = collection.find_one({"slug": candidate})
+    if record:
+        return record
+    matches = list(collection.find({"aliases": raw}).limit(2))
+    if len(matches) > 1:
+        raise OrganizationValidationError(
+            f"workspace alias is ambiguous: {raw!r}"
+        )
+    return matches[0] if matches else None
+
+
+def resolve_workspace(
+    db: Any, value: str | None, *, allow_unassigned: bool = False
+) -> str | None:
+    """Resolve canonical slugs and retained project aliases to one workspace key."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if raw == "__unassigned__":
+        if allow_unassigned:
+            return raw
+        raise OrganizationValidationError("__unassigned__ is reserved for access filters")
+    record = workspace_definition(db, raw)
+    return str(record["slug"]) if record else workspace_slug(raw)
+
+
+def assert_workspace_writable(db: Any, slug: str | None) -> None:
+    """Reject assignments to a registered archived workspace."""
+    if not slug:
+        return
+    record = db["workspaces"].find_one({"slug": slug})
+    if record and (record.get("status") or record.get("state")) == "archived":
+        raise OrganizationValidationError(f"workspace is archived: {slug}")
+
+
+def archived_workspace_values(db: Any) -> Tuple[List[str], List[str]]:
+    """Return canonical slugs and legacy aliases for archived workspaces."""
+    slugs: List[str] = []
+    projects: List[str] = []
+    for record in db["workspaces"].find({"$or": [{"status": "archived"}, {"state": "archived"}]}):
+        slug = str(record.get("slug") or "")
+        if slug:
+            slugs.append(slug)
+            projects.append(slug)
+        projects.extend(str(value) for value in record.get("aliases") or [] if value)
+    return list(dict.fromkeys(slugs)), list(dict.fromkeys(projects))
+
+
+def workspace_project_values(db: Any, value: str) -> List[str]:
+    """Compatibility project values that should match a resolved workspace."""
+    raw = str(value or "").strip()
+    if raw == "__unassigned__":
+        return []
+    slug = resolve_workspace(db, raw)
+    record = workspace_definition(db, raw)
+    values = [slug, raw]
+    if record:
+        values.extend(str(alias) for alias in record.get("aliases") or [])
+    return list(dict.fromkeys(v for v in values if v))
 
 
 def tag_slugs(tags: List[str] | None) -> List[str]:
