@@ -108,13 +108,15 @@ def assert_workspace_writable(db: Any, slug: str | None) -> None:
     record = db["workspaces"].find_one({"slug": slug})
     if record and (record.get("status") or record.get("state")) == "archived":
         raise OrganizationValidationError(f"workspace is archived: {slug}")
+    if record and (record.get("status") or record.get("state")) == "removing":
+        raise OrganizationValidationError(f"workspace removal is in progress: {slug}")
 
 
 def archived_workspace_values(db: Any) -> Tuple[List[str], List[str]]:
     """Return canonical slugs and legacy aliases for archived workspaces."""
     slugs: List[str] = []
     projects: List[str] = []
-    for record in db["workspaces"].find({"$or": [{"status": "archived"}, {"state": "archived"}]}):
+    for record in db["workspaces"].find({"$or": [{"status": {"$in": ["archived", "removing"]}}, {"state": "archived"}]}):
         slug = str(record.get("slug") or "")
         if slug:
             slugs.append(slug)
@@ -136,6 +138,32 @@ def workspace_project_values(db: Any, value: str) -> List[str]:
     return list(dict.fromkeys(v for v in values if v))
 
 
+def tag_definition(db: Any, value: str) -> Dict[str, Any] | None:
+    """Resolve a registered tag by canonical slug or retained raw alias."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    candidate = normalize_slug(raw)
+    record = db["tag_definitions"].find_one({"slug": candidate})
+    if record:
+        return record
+    matches = list(db["tag_definitions"].find({"aliases": {"$in": [raw, candidate]}}).limit(2))
+    if len(matches) > 1:
+        raise OrganizationValidationError(f"tag alias is ambiguous: {raw!r}")
+    return matches[0] if matches else None
+
+
+def resolve_tag_slugs(db: Any, tags: List[str] | None) -> List[str]:
+    """Resolve known aliases to registry slugs; normalize unknown values for validation."""
+    result: List[str] = []
+    for raw in tags or []:
+        definition = tag_definition(db, raw)
+        slug = str(definition["slug"]) if definition else normalize_slug(raw)
+        if slug not in result:
+            result.append(slug)
+    return result
+
+
 def tag_slugs(tags: List[str] | None) -> List[str]:
     """Normalize/de-duplicate tags while preserving their first-seen order."""
     result: List[str] = []
@@ -144,6 +172,35 @@ def tag_slugs(tags: List[str] | None) -> List[str]:
         slug = normalize_slug(tag)
         if slug not in seen:
             seen.add(slug)
+            result.append(slug)
+    return result
+
+
+def validate_tag_registry(db: Any, tags: List[str] | None, access: Any = None) -> List[str]:
+    """Resolve tags through the registry; only tag managers may create unknown tags.
+
+    Archived definitions remain valid on existing memories but cannot be newly
+    assigned. This runs only for canonical writes, leaving legacy mode intact.
+    """
+    result: List[str] = []
+    for raw in tags or []:
+        normalized = normalize_slug(raw)
+        definition = tag_definition(db, raw)
+        slug = str(definition["slug"]) if definition else normalized
+        if definition is None:
+            identity = getattr(access, "identity", None) if access is not None else None
+            checker = getattr(identity, "has_scope", None)
+            if not callable(checker) or not checker("tag:manage"):
+                raise OrganizationValidationError(f"unknown tag: {raw}")
+            db["tag_definitions"].update_one(
+                {"slug": slug},
+                {"$setOnInsert": {"slug": slug, "label": str(raw).strip(), "status": "active"}},
+                upsert=True,
+            )
+            definition = db["tag_definitions"].find_one({"slug": slug})
+        if definition and ((definition.get("status") or definition.get("state")) == "archived" or definition.get("archived_at")):
+            raise OrganizationValidationError(f"tag is archived: {slug}")
+        if slug not in result:
             result.append(slug)
     return result
 

@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Workspace Organization — Phase Tracker</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f5f4f1;
+      --surface: #fff;
+      --surface-2: #f9f8f6;
+      --ink: #272725;
+      --muted: #6b6b66;
+      --line: #e5e2dc;
+      --accent: #a24832;
+      --accent-soft: #f4e9e4;
+      --good: #287451;
+      --good-soft: #e8f3ed;
+      --warn: #9a6415;
+      --warn-soft: #fbf1db;
+      --blocked: #805c91;
+      --blocked-soft: #f2eaf5;
+      --shadow: 0 12px 32px rgba(31, 29, 25, .055);
+      --radius: 14px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --page: #171817;
+        --surface: #202220;
+        --surface-2: #252724;
+        --ink: #f1efe9;
+        --muted: #aaa9a1;
+        --line: #393b36;
+        --accent: #e29275;
+        --accent-soft: #3c2923;
+        --good: #83cba5;
+        --good-soft: #21382c;
+        --warn: #e7bd70;
+        --warn-soft: #3a3020;
+        --blocked: #c6a3d4;
+        --blocked-soft: #382d3d;
+        --shadow: 0 12px 32px rgba(0, 0, 0, .18);
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); line-height: 1.5; }
+    button, input { font: inherit; }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    .wrap { width: min(1060px, calc(100% - 36px)); margin: 0 auto; padding: 38px 0 64px; }
+    .eyebrow { margin: 0 0 8px; color: var(--accent); font-size: 12px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); line-height: 1.08; letter-spacing: -.04em; }
+    .intro { max-width: 680px; margin: 12px 0 0; color: var(--muted); font-size: 15px; }
+    .topline { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+    .saved-note { flex: 0 0 auto; margin-top: 4px; color: var(--muted); font-size: 12px; }
+    .summary { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(120px, .6fr)); gap: 12px; margin: 28px 0 24px; }
+    .summary-card { min-height: 106px; padding: 17px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+    .summary-main { display: flex; flex-direction: column; justify-content: space-between; }
+    .summary-label { color: var(--muted); font-size: 12px; font-weight: 650; }
+    .summary-value { display: block; margin-top: 3px; font-size: 25px; font-weight: 760; letter-spacing: -.04em; }
+    .summary-detail { color: var(--muted); font-size: 12px; }
+    .progress-track { height: 7px; margin-top: 12px; overflow: hidden; border-radius: 99px; background: var(--line); }
+    .progress-fill { width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s ease; }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
+    .search { flex: 1 1 220px; min-height: 42px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+    .search:focus-visible, button:focus-visible, input[type="checkbox"]:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 38%, transparent); outline-offset: 2px; }
+    .btn { min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: 13px; font-weight: 650; }
+    .btn:hover { border-color: var(--accent); }
+    .phase-list { display: grid; gap: 10px; }
+    .phase { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+    .phase[hidden] { display: none; }
+    .phase summary { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto 22px; align-items: center; gap: 13px; min-height: 78px; padding: 13px 17px; cursor: pointer; list-style: none; }
+    .phase summary::-webkit-details-marker { display: none; }
+    .phase summary::after { content: "⌄"; color: var(--muted); font-size: 19px; text-align: center; transition: transform .15s; }
+    .phase[open] summary::after { transform: rotate(180deg); }
+    .phase-num { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); color: var(--muted); font-size: 13px; font-weight: 760; }
+    .phase.complete .phase-num { border-color: transparent; background: var(--good-soft); color: var(--good); }
+    .phase.current .phase-num { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+    .phase-title { min-width: 0; }
+    .phase-title strong { display: block; font-size: 15px; letter-spacing: -.01em; }
+    .phase-title small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .phase-meta { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+    .phase-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .badge { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 9px; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 740; white-space: nowrap; }
+    .badge.complete { background: var(--good-soft); color: var(--good); }
+    .badge.current { background: var(--accent-soft); color: var(--accent); }
+    .badge.blocked { background: var(--blocked-soft); color: var(--blocked); }
+    .phase-body { padding: 0 18px 17px 72px; }
+    .phase-progress { height: 4px; margin: 0 0 12px; overflow: hidden; border-radius: 99px; background: var(--line); }
+    .phase-progress span { display: block; width: 0; height: 100%; background: var(--accent); }
+    .tasks { display: grid; gap: 2px; }
+    .task { display: flex; align-items: flex-start; gap: 10px; padding: 8px 2px; color: var(--ink); font-size: 13px; }
+    .task input { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--good); }
+    .task span { flex: 1; }
+    .task.done span { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 45%, transparent); }
+    .task small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; text-decoration: none; }
+    .phase-links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; }
+    .footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 12px; }
+    .empty { display: none; padding: 24px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--muted); text-align: center; }
+    .empty.visible { display: block; }
+    @media (max-width: 720px) {
+      .wrap { width: min(100% - 24px, 560px); padding-top: 25px; }
+      .topline { display: block; }
+      .saved-note { margin-top: 10px; }
+      .summary { grid-template-columns: repeat(3, 1fr); }
+      .summary-main { grid-column: 1 / -1; }
+      .summary-card { min-height: 88px; padding: 13px; }
+      .summary-value { font-size: 22px; }
+      .phase summary { grid-template-columns: 38px minmax(0, 1fr) 20px; gap: 10px; padding: 12px; }
+      .phase-meta { grid-column: 2; grid-row: 2; justify-content: flex-start; gap: 8px; }
+      .phase summary::after { grid-column: 3; grid-row: 1 / 3; }
+      .phase-title small { font-size: 11px; }
+      .phase-body { padding: 0 13px 15px 60px; }
+      .task { font-size: 12px; }
+    }
+    @media (max-width: 390px) {
+      .summary { gap: 7px; }
+      .summary-card { padding: 11px 9px; }
+      .summary-label { font-size: 11px; }
+      .phase-count { display: none; }
+      .phase-body { padding-left: 14px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topline">
+      <div>
+        <p class="eyebrow">Project tracker · Workspace organization</p>
+        <h1>Phase progress</h1>
+        <p class="intro">A simple view of what’s finished, what’s underway, and what’s next. Open a phase to review or update its checklist.</p>
+      </div>
+      <p class="saved-note" id="saved-note" aria-live="polite">Progress is saved in this browser.</p>
+    </header>
+
+    <section class="summary" aria-label="Overall progress">
+      <div class="summary-card summary-main">
+        <div><span class="summary-label">Overall checklist</span><strong class="summary-value" id="overall-value">—</strong></div>
+        <div><div class="progress-track" role="progressbar" aria-label="Overall checklist completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-fill" id="overall-fill"></div></div><span class="summary-detail" id="overall-detail">—</span></div>
+      </div>
+      <div class="summary-card"><span class="summary-label">Completed phases</span><strong class="summary-value" id="completed-value">—</strong><span class="summary-detail">of 10 phases</span></div>
+      <div class="summary-card"><span class="summary-label">Current phase</span><strong class="summary-value" id="current-value">—</strong><span class="summary-detail">active work</span></div>
+      <div class="summary-card"><span class="summary-label">Still to start</span><strong class="summary-value" id="upcoming-value">—</strong><span class="summary-detail">phases remaining</span></div>
+    </section>
+
+    <div class="toolbar" role="search">
+      <input class="search" id="phase-search" type="search" placeholder="Find a phase or task…" aria-label="Find a phase or task">
+      <button class="btn" id="incomplete-toggle" type="button" aria-pressed="false">Show incomplete only</button>
+      <button class="btn" id="export-button" type="button">Export progress</button>
+      <button class="btn" id="reset-button" type="button">Reset to plan baseline</button>
+    </div>
+
+    <section class="phase-list" id="phase-list" aria-label="Project phases">
+      <details class="phase" data-phase="0" open>
+        <summary><span class="phase-num">00</span><span class="phase-title"><strong>Baseline &amp; mutation safety</strong><small>Protect Mongo and R2 consistency before organization operations.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Journal memory mutations with expected version / ETag and body hashes.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Fence R2 create, update, and rollback with conditional writes.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Route update, restore, merge, links, bulk, and tag rewrites through safe mutation paths.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Use lifecycle/version CAS for delete and purge; keep R2 cleanup best-effort.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Add deterministic mutation recovery and expose unresolved records.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Cover failure recovery, rollback fencing, history, links, and bulk behavior.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Run the full test suite against the mutation-safety baseline.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="1">
+        <summary><span class="phase-num">01</span><span class="phase-title"><strong>Persistence &amp; dual-write</strong><small>Add canonical organization fields without rewriting legacy data or R2 content.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Add organization collections, fields, and explicit indexes.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Dual-write canonical fields through shared store write paths behind a flag.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Keep legacy reads authoritative during shadow mode.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Build deterministic dry-run mapping and plan-hash approval.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Apply / resume / verify migration with CAS and durable checkpoints.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Compare legacy and canonical results for query and ACL drift.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Pass the shadow-parity and mutation-safety gate.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="2">
+        <summary><span class="phase-num">02</span><span class="phase-title"><strong>Authorization prerequisite</strong><small>Establish workspace, tag, ownership, scope, and OAuth rules before enforcing filters.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Add workspace:manage and tag:manage permissions without implying memory:write.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Add user and token workspace access, management grants, and legacy compatibility.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Centralize canonical ACLs, ownership, scope ACL, and __unassigned__ policy.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Enforce access at MemoryStore boundaries and preserve legacy flag-off behavior.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Persist and revalidate OAuth grants; preserve delegated identity and owner parity.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Expose effective identity and capabilities through /api/me.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Pass authorization matrix and full-suite gate.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase current" data-phase="3" open>
+        <summary><span class="phase-num">03</span><span class="phase-title"><strong>Query / write semantics &amp; indexes</strong><small>Current focus · resolve workspace context consistently across reads and writes.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Resolve legacy project aliases to canonical workspaces; reject conflicting workspace and project inputs.</span><small>Verified in MemoryStore and REST tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Hide archived workspaces by default in unscoped results; allow explicit inclusion and reject writes / moves into archived workspaces.</span><small>Store behavior and tests are in place; management workflow remains in Phase 4.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Support tag_match=any|all, with any as the compatibility default.</span><small>Available in store, REST, and MCP search/list.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Validate tags against the registry; allow unknown-tag creation only for tag managers.</span><small>Verified by canonical store tests for unknown, managed-create, and archived tags.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Apply workspace defaults only to omitted fields and return structured warnings when a default is blocked.</span><small>Verified for allowed defaults, blocked defaults, and explicit disallowed values.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Create and verify compound organization indexes; scan canonical-field coverage.</span><small>Index and migration coverage paths exist; keep verification evidence current.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Pass zero-drift shadow parity for every surface query and close the phase gate.</span><small>Migration verification asserts zero workspace/tag, active/archived, and ACL mismatches; full test suite passes.</small></label>
+        </div><div class="phase-links"><a href="1796416130083-phased-task-list.md">Open full phased checklist</a><a href="workspace-organization-todos.md">Open execution TODOs</a></div></div>
+      </details>
+
+      <details class="phase complete" data-phase="4" open>
+        <summary><span class="phase-num">04</span><span class="phase-title"><strong>Management services &amp; HTTP</strong><small>Manage workspaces, tags, saved views, and resumable organization operations.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Implement workspace CRUD, archive, and unarchive endpoints.</span><small>Verified by workspace management API tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Implement resumable workspace removal by archive, reassign, or unassign.</span><small>Verified with dry-run, batched reassign, idempotent replay, and injected failure retry.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Implement tag registry CRUD and archive, merge, and detach operations.</span><small>Verified by registry CRUD and multi-batch merge/reference reconciliation tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Implement private and workspace-shared saved-view APIs.</span><small>Verified by create/list/detail/delete and workspace-view reassignment tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Add access-filtered organization bootstrap and diagnostics / recovery.</span><small>Verified by bootstrap plus admin-only diagnostics/recovery access tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Add idempotency, leases, audit events, and partial-failure tests; pass gate.</span><small>Operation indexes, versioned leases, audit assertions, and full pytest gate pass.</small></label>
+        </div></div>
+      </details>
+
+      <details class="phase complete" data-phase="5" open>
+        <summary><span class="phase-num">05</span><span class="phase-title"><strong>CLI &amp; MCP parity</strong><small>Make organization workflows usable from command line and agent tools.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox" checked><span>Add workspace, registry-aware tag, and saved-view CLI/MCP management.</span><small>Verified by CLI CRUD, operation retry, tool registration, and remote permission tests.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Extend CLI/MCP memory commands with workspace and tag matching where semantically applicable.</span><small>Workspace on store/update/search/list/bulk; tag_match=any|all on search/list. Existing project inputs remain compatible.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Add workspace/tag permissions, normalization, and __unassigned__ guidance to tool descriptions.</span><small>Verified via MCP tools/list descriptions and API guide content.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Document OAuth management scopes as opt-in and keep defaults unchanged.</span><small>Verified for discovery, default registration scopes, and explicit permission-gated grants.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Pass CLI/MCP contract and scope-denial gate; preserve migration/repair CLI contracts.</span><small>Focused contract tests and full server pytest pass.</small></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="6">
+        <summary><span class="phase-num">06</span><span class="phase-title"><strong>Production state safety</strong><small>Keep workspace, filters, views, and selection state predictable in the URL.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox"><span>Serialize and parse workspace, tags, tag match, status, mode, sort, and view in one place.</span></label>
+          <label class="task"><input type="checkbox"><span>Clear selection when workspace, filters, saved view, or page changes.</span></label>
+          <label class="task"><input type="checkbox"><span>Fix nested interactive controls and verify URL round-trip behavior.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="7">
+        <summary><span class="phase-num">07</span><span class="phase-title"><strong>Sample prototype &amp; approval</strong><small>Design and review organization workflows before touching production UI.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox"><span>Build the workspace library, filters, saved views, bulk actions, and removal choices in sample assets only.</span></label>
+          <label class="task"><input type="checkbox"><span>Cover mobile, themes, permission states, empty/loading/error, archived, and long-name states.</span></label>
+          <label class="task"><input type="checkbox"><span>Review the sample at desktop and mobile widths; obtain explicit approval.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="8">
+        <summary><span class="phase-num">08</span><span class="phase-title"><strong>Production UI port</strong><small>Blocked until Phase 7 approval · keep production UI unchanged before approval.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox"><span>Port the responsive Memories-local workspace rail and compact selectors.</span></label>
+          <label class="task"><input type="checkbox"><span>Add permission-aware people/token controls and bulk organization actions.</span></label>
+          <label class="task"><input type="checkbox"><span>Pass keyboard, theme, responsive viewport, and source-contract checks.</span></label>
+        </div></div>
+      </details>
+
+      <details class="phase" data-phase="9">
+        <summary><span class="phase-num">09</span><span class="phase-title"><strong>Migration &amp; rollout</strong><small>Enable production flags only after backup, reviewed migration, and clean parity.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
+        <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
+          <label class="task"><input type="checkbox"><span>Back up data; run repair dry-run; deploy with organization flags off.</span></label>
+          <label class="task"><input type="checkbox"><span>Enable dual-write; review migration mapping and approve the plan hash.</span></label>
+          <label class="task"><input type="checkbox"><span>Apply migration and monitor checkpoints, errors, and canonical coverage.</span></label>
+          <label class="task"><input type="checkbox"><span>Enable canonical reads and organization auth/API/UI flags only after parity is clean.</span></label>
+          <label class="task"><input type="checkbox"><span>Verify counts, ACL parity, repair state, and document rollback evidence.</span></label>
+        </div></div>
+      </details>
+    </section>
+    <div class="empty" id="empty-state">No matching phases or tasks. Try a different search.</div>
+
+    <footer class="footer">
+      <span>Baseline follows the workspace-organization phased checklist. Click a checkbox to track local progress.</span>
+      <span><a href="1796416130083-phased-task-list.md">Source checklist</a> · Progress is stored only in this browser.</span>
+    </footer>
+  </main>
+  <script>
+    (() => {
+      const STORAGE_KEY = "memory.workspace-organization-tracker.v1";
+      const phases = [...document.querySelectorAll(".phase")];
+      const checkboxes = [...document.querySelectorAll(".task input[type=checkbox]")];
+      const search = document.getElementById("phase-search");
+      const incompleteButton = document.getElementById("incomplete-toggle");
+      const savedNote = document.getElementById("saved-note");
+      let incompleteOnly = false;
+      let userProgress = null;
+
+      function loadProgress() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          userProgress = raw ? JSON.parse(raw) : null;
+          if (userProgress && Array.isArray(userProgress)) {
+            checkboxes.forEach((box, index) => {
+              if (typeof userProgress[index] === "boolean") box.checked = userProgress[index];
+            });
+            savedNote.textContent = "Your saved progress is loaded from this browser.";
+          }
+        } catch (_) {
+          savedNote.textContent = "Local storage is unavailable; progress lasts for this page only.";
+        }
+      }
+
+      function saveProgress() {
+        const data = checkboxes.map(box => box.checked);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+          savedNote.textContent = "Saved in this browser · just now.";
+        } catch (_) {
+          savedNote.textContent = "Could not save locally; progress lasts for this page only.";
+        }
+      }
+
+      function update() {
+        let total = 0;
+        let done = 0;
+        let completedPhases = 0;
+        let currentPhase = null;
+        let upcoming = 0;
+        const query = search.value.trim().toLowerCase();
+        let visiblePhases = 0;
+
+        phases.forEach((phase, phaseIndex) => {
+          const tasks = [...phase.querySelectorAll(".task")];
+          const boxes = tasks.map(task => task.querySelector("input"));
+          const phaseDone = boxes.filter(box => box.checked).length;
+          const phaseTotal = boxes.length;
+          const allDone = phaseTotal > 0 && phaseDone === phaseTotal;
+          const partiallyDone = phaseDone > 0 && !allDone;
+          total += phaseTotal;
+          done += phaseDone;
+          phase.classList.toggle("complete", allDone);
+          phase.classList.toggle("current", partiallyDone);
+          const badge = phase.querySelector(".badge");
+          const count = phase.querySelector(".phase-count");
+          const bar = phase.querySelector(".phase-progress span");
+          const pct = phaseTotal ? Math.round(phaseDone / phaseTotal * 100) : 0;
+          count.textContent = `${phaseDone}/${phaseTotal} tasks`;
+          bar.style.width = `${pct}%`;
+          if (allDone) {
+            badge.textContent = "Complete";
+            badge.className = "badge complete";
+            completedPhases++;
+          } else if (partiallyDone) {
+            badge.textContent = "In progress";
+            badge.className = "badge current";
+            if (currentPhase === null) currentPhase = Number(phase.dataset.phase);
+          } else if (Number(phase.dataset.phase) === 8 && !phases[7].querySelectorAll(".task input:checked").length) {
+            badge.textContent = "Blocked";
+            badge.className = "badge blocked";
+          } else {
+            badge.textContent = "Not started";
+            badge.className = "badge";
+            upcoming++;
+          }
+
+          const phaseText = phase.innerText.toLowerCase();
+          const matchesSearch = !query || phaseText.includes(query);
+          const matchesProgress = !incompleteOnly || !allDone;
+          phase.hidden = !(matchesSearch && matchesProgress);
+          if (!phase.hidden) visiblePhases++;
+
+          tasks.forEach(task => task.classList.toggle("done", task.querySelector("input").checked));
+        });
+
+        const pct = total ? Math.round(done / total * 100) : 0;
+        document.getElementById("overall-value").textContent = `${pct}%`;
+        document.getElementById("overall-fill").style.width = `${pct}%`;
+        document.querySelector("[role=progressbar]").setAttribute("aria-valuenow", String(pct));
+        document.getElementById("overall-detail").textContent = `${done} of ${total} checklist items complete`;
+        document.getElementById("completed-value").textContent = `${completedPhases}`;
+        document.getElementById("current-value").textContent = currentPhase === null ? "—" : `Phase ${String(currentPhase).padStart(2, "0")}`;
+        document.getElementById("upcoming-value").textContent = `${upcoming}`;
+        document.getElementById("empty-state").classList.toggle("visible", visiblePhases === 0);
+      }
+
+      checkboxes.forEach(box => box.addEventListener("change", () => { saveProgress(); update(); }));
+      search.addEventListener("input", update);
+      incompleteButton.addEventListener("click", () => {
+        incompleteOnly = !incompleteOnly;
+        incompleteButton.setAttribute("aria-pressed", String(incompleteOnly));
+        incompleteButton.textContent = incompleteOnly ? "Show all phases" : "Show incomplete only";
+        update();
+      });
+      document.getElementById("reset-button").addEventListener("click", () => {
+        if (!window.confirm("Reset all checkboxes to the original plan baseline?")) return;
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        window.location.reload();
+      });
+      document.getElementById("export-button").addEventListener("click", () => {
+        const report = {
+          project: "Workspace Organization",
+          exported_at: new Date().toISOString(),
+          phases: phases.map(phase => ({
+            phase: Number(phase.dataset.phase),
+            title: phase.querySelector(".phase-title strong").textContent,
+            tasks: [...phase.querySelectorAll(".task")].map(task => ({
+              title: task.querySelector("span").textContent.trim(),
+              complete: task.querySelector("input").checked
+            }))
+          }))
+        };
+        const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "workspace-organization-progress.json";
+        link.click();
+        URL.revokeObjectURL(url);
+      });
+      loadProgress();
+      update();
+    })();
+  </script>
+</body>
+</html>

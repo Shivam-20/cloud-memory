@@ -113,6 +113,8 @@ def test_discovery_metadata_and_challenge(client) -> None:
     assert resource["resource"] == RESOURCE
     assert resource["authorization_servers"] == [BASE]
     assert "memory:write" in resource["scopes_supported"]
+    assert "workspace:manage" in resource["scopes_supported"]
+    assert "tag:manage" in resource["scopes_supported"]
 
     server = client.get("/.well-known/oauth-authorization-server").json()
     assert server["issuer"] == BASE
@@ -145,6 +147,13 @@ def test_registration_validates_redirects(client) -> None:
     assert loopback.status_code == 201
     assert loopback.json()["token_endpoint_auth_method"] == "none"
     assert loopback.json()["client_id"].startswith("mcpc_")
+    assert loopback.json()["scope"] == "memory:read memory:write memory:delete"
+    manager_client = client.post(
+        "/oauth/register",
+        json={"client_name": "org-manager", "redirect_uris": [REDIRECT], "scope": "memory:read tag:manage"},
+    )
+    assert manager_client.status_code == 201
+    assert manager_client.json()["scope"] == "memory:read tag:manage"
 
     same_origin = client.post(
         "/oauth/register",
@@ -600,6 +609,35 @@ def test_password_oauth_uses_live_user_access_and_matches_mcp_owner(client) -> N
     assert live_identity.allowed_workspaces == ["beta"]
     assert live_identity.scopes == ["memory:read"]
     assert live_identity.permissions == ["tag:manage"]
+
+
+def test_password_oauth_management_scope_is_explicit_and_permission_gated(client) -> None:
+    from memory_mcp.web.users import UserStore
+
+    UserStore().create(username="tag-viewer", password="viewer-pw", role="viewer", permissions=["tag:manage"])
+    client_id = _register(client, scope="memory:read tag:manage")
+    verifier = secrets.token_urlsafe(48)
+    code = _code(client, client_id, verifier, scope="memory:read tag:manage", username="tag-viewer", password="viewer-pw")
+    tokens = _token(client, client_id, code, verifier)
+    identity, err = _resolve_identity(tokens["access_token"])
+    assert err is None and identity is not None
+    assert identity.scopes == ["memory:read", "tag:manage"]
+
+    UserStore().create(username="plain-viewer", password="plain-pw", role="viewer")
+    denied_client = _register(client, scope="memory:read tag:manage")
+    denied_verifier = secrets.token_urlsafe(48)
+    denied_params = _authorize_params(denied_client, denied_verifier, scope="memory:read tag:manage")
+    denied = client.post(
+        "/oauth/authorize",
+        data={**denied_params, "username": "plain-viewer", "password": "plain-pw"},
+        follow_redirects=False,
+    )
+    assert denied.status_code == 302
+    denied_code = urllib.parse.parse_qs(urllib.parse.urlsplit(denied.headers["location"]).query)["code"][0]
+    denied_tokens = _token(client, denied_client, denied_code, denied_verifier)
+    denied_identity, denied_error = _resolve_identity(denied_tokens["access_token"])
+    assert denied_error is None and denied_identity is not None
+    assert denied_identity.scopes == ["memory:read"]
 
 
 def test_for_user_token_oauth_does_not_inherit_user_role(client) -> None:

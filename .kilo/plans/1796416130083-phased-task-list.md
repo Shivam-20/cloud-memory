@@ -62,12 +62,12 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 ## Phase 3 — Query / Write Semantics & Indexes
 
-- [ ] Workspace alias resolution (legacy `project` input → canonical slug); reject conflicting workspace+project
-- [ ] Archived workspaces excluded from All/Search/Dashboard by default (explicit include flag); writes/moves into archived rejected
-- [ ] Tag registry validation; unknown tag auto-create only with `tag:manage`; `tag_match=any` default, `all` supported
-- [ ] Workspace defaults applied only when caller omits field; blocked defaults omitted with structured warnings; explicit disallowed → 403
-- [ ] Compound indexes: `(workspace_slug, lifecycle, updated_at)`, multikey `tag_slugs`, `organization_schema_version` coverage scan; explicit create/verify
-- [ ] (Gate) shadow parity zero for every surface query
+- [x] Workspace alias resolution (legacy `project` input → canonical slug); reject conflicting workspace+project. Verified by `test_workspace_alias_filters_conflicts_and_unassigned` and `test_workspace_alias_http_queries_writes_and_conflicts`.
+- [x] Archived workspaces excluded from All/Search/Dashboard by default (explicit include flag); writes/moves into archived rejected. Verified by `test_archived_workspaces_are_hidden_by_default_and_not_writable` and full store/web API suite.
+- [x] Tag registry validation; unknown tag auto-create only with `tag:manage`; `tag_match=any` default, `all` supported. Verified by `test_canonical_tag_writes_require_registry_or_tag_manage` and `test_tag_match_any_and_all`.
+- [x] Workspace defaults applied only when caller omits field; blocked defaults omitted with structured warnings; explicit disallowed → 403. Verified by `test_workspace_defaults_apply_only_when_omitted_and_report_blocked_values`.
+- [x] Compound indexes: `(workspace_slug, lifecycle, updated_at)`, multikey `tag_slugs`, `organization_schema_version` coverage scan; explicit create/verify. Verified by `test_explicit_indexes_create_and_verify_idempotently` and migration coverage checks.
+- [x] (Gate) shadow parity zero for every surface query. Verified by migration verification tests asserting zero workspace/tag query, active/archived status, and ACL mismatches; full pytest passes.
 
 **Rollback:** `MEMORY_ORG_CANONICAL_READ=0` forces legacy reads.
 
@@ -75,31 +75,31 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 ## Phase 4 — Management Services & HTTP
 
-- [ ] `GET/POST /api/workspaces`, `GET/PATCH /api/workspaces/{slug}`, `archive|unarchive`
-- [ ] `POST /api/workspaces/{slug}/remove` with `action=archive|reassign|unassign`, dry-run summary, idempotency key, resumable result
-- [ ] `/api/tags` create/detail/update + `remove` actions `archive|merge|detach`; legacy rename/delete accept `tag:manage OR memory:write` + deprecation/audit warning
-- [ ] `GET/POST /api/views`, `GET/PATCH/DELETE /api/views/{id}` (private + workspace-shared)
-- [ ] Access-filtered organization bootstrap endpoint (workspaces+counts, pinned tags, views, migration state, permissions)
-- [ ] `organization_operations` resumable removal + tag merge/detach (leased versioned mutation; source grants removed, target never auto-granted)
-- [ ] Admin-only diagnostics/recovery endpoints (hash-verified; unknown bodies quarantined)
-- [ ] Audit events for CRUD/migration/removal/grants (no bodies/secrets)
-- [ ] (Gate) API contract + partial-failure tests
+- [x] `GET/POST /api/workspaces`, `GET/PATCH /api/workspaces/{slug}`, `archive|unarchive`. Verified by `test_organization_management_crud_bootstrap_and_permissions`.
+- [x] `POST /api/workspaces/{slug}/remove` with `action=archive|reassign|unassign`, dry-run summary, idempotency key, resumable result. Verified by `test_workspace_removal_dry_run_is_idempotent_and_resumes_batches` and `test_workspace_removal_retries_partial_failure`.
+- [x] `/api/tags` create/detail/update + `remove` actions `archive|merge|detach`; legacy rename/delete accept `tag:manage OR memory:write` + deprecation/audit warning. Verified by tag CRUD, merge reference reconciliation, and `test_required_scope_map`.
+- [x] `GET/POST /api/views`, `GET/PATCH/DELETE /api/views/{id}` (private + workspace-shared). Verified by organization CRUD/bootstrap tests.
+- [x] Access-filtered organization bootstrap endpoint (workspaces+counts, pinned tags, views, migration state, permissions). Verified by organization CRUD/bootstrap test; diagnostics remain admin-only.
+- [x] `organization_operations` resumable removal + tag merge/detach (leased versioned mutation; source grants removed, target never auto-granted). Verified by batched workspace removal and batched tag merge tests.
+- [x] Admin-only diagnostics/recovery endpoints (hash-verified; unknown bodies quarantined). Verified by admin/token denial tests and existing hash-based mutation recovery tests.
+- [x] Audit events for CRUD/migration/removal/grants (no bodies/secrets). Verified by route audit assertions and CLI migration audit emission.
+- [x] (Gate) API contract + partial-failure tests
 
-**Rollback:** `MEMORY_ORG_API=0` hides endpoints.
+**Rollout / rollback:** new management routes are disabled unless `MEMORY_ORG_API=1`; set it to `0` to hide them. Run operations requiring memory rewrites only after `MEMORY_ORG_DUAL_WRITE=1` and the explicit organization indexes are installed.
 
 ---
 
 ## Phase 5 — CLI & MCP Parity
 
-- [ ] CLI: `memory workspaces`, `workspace-create|show|edit|archive|unarchive|remove`
-- [ ] CLI: `tag-create|tag-edit|tag-merge|tag-archive` (old tag commands remain aliases)
-- [ ] CLI: `memory views`, `view-create|view-delete`; workspace/tag-match options on search/list/store/bulk
-- [ ] CLI: `memory migrate-organization --dry-run|--apply --plan-hash|--resume|--verify`; `memory repair` pending-mutation resolve
-- [ ] MCP: workspace/tag/view management tools; extend `memory_search|list|store` with `workspace`/`tag_match` (project compat)
-- [ ] Tool descriptions: permissions, normalization, `__unassigned__`; OAuth scope mapping/consent (opt-in only)
-- [ ] (Gate) CLI/MCP contract + scope-denial tests
+- [x] CLI: `memory workspaces`, `workspace-create|show|edit|archive|unarchive|remove`. Verified through CliRunner and bounded removal/resume service tests.
+- [x] CLI: `tag-create|tag-edit|tag-merge|tag-archive` (old rename/delete commands route through registry-aware resumable operations when enabled). Verified in CLI contract tests and tag retry tests.
+- [x] CLI: `memory views`, `view-create|view-update|view-delete`; workspace on store/update/search/list/bulk and `tag_match=any|all` on search/list. `tag_match` is query-only and intentionally does not apply to writes or explicit-ID bulk edits. Verified by CLI argument pass-through and end-to-end command tests.
+- [x] CLI: `memory migrate-organization --dry-run|--apply --plan-hash|--resume|--verify`; `memory repair` pending-mutation resolve. Existing reviewed-hash, resume/verify, and explicit recovery behavior retained and contract-tested.
+- [x] MCP: workspace/tag/view management tools; existing `memory_search|list|store` preserve workspace/project compatibility and list/search expose tag matching. Verified via tools/list, remote tool calls, and scope-denial tests.
+- [x] Tool descriptions/docs: permissions, normalization, `__unassigned__`; OAuth scopes are supported opt-in, constrained by explicit user/source-token grants, and absent from defaults. Verified by OAuth and API-guide tests.
+- [x] (Gate) CLI/MCP contract + scope-denial tests; full server pytest passes.
 
-**Rollback:** commands/tools hidden; migration no-ops without plan hash.
+**Rollback:** set `MEMORY_ORG_API=0`; CLI calls and MCP organization operations fail closed. Migration apply refuses to write without an approved plan hash.
 
 ---
 

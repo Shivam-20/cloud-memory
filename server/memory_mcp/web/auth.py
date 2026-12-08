@@ -308,10 +308,21 @@ def required_scope(method: str, path: str) -> Optional[str]:
         return UNKNOWN_ROUTE_SCOPE
     if path == "/api/graph" and m == "GET":
         return "memory:read"
-    if path == "/api/tags" and m == "GET":
+    if path == "/api/tags" and m in {"GET", "POST"}:
+        return "memory:read" if m == "GET" else "tag:manage"
+    if path.startswith("/api/tags/"):
+        if m == "GET":
+            return "memory:read"
+        if m == "PATCH":
+            return "tag:manage"
+        if m == "POST":
+            return "memory:write"
+    if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
         return "memory:read"
-    if path.startswith("/api/tags/") and m == "POST":
-        return "memory:write"
+    if path == "/api/views" or path.startswith("/api/views/"):
+        return "memory:read"
+    if path == "/api/organization":
+        return "memory:read"
     # Public client docs (Bearer). Still optionally public when MEMORY_PUBLIC_DOCS=1.
     if path in {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"} or path.startswith("/api/skill-prompt"):
         return "memory:read"
@@ -332,6 +343,8 @@ def required_scope_policy(method: str, path: str) -> Tuple[str, ...]:
         # Compatibility routes: tag managers can maintain tags, while existing
         # memory writers retain their historical access during this release.
         return ("memory:write", "tag:manage")
+    if (method or "GET").upper() == "POST" and (path == "/api/tags" or path == "/api/tags/remove"):
+        return ("tag:manage",)
     scope = required_scope(method, path)
     return (scope,) if scope else ()
 
@@ -346,26 +359,52 @@ MCP_WRITE_TOOLS = frozenset(
     }
 )
 MCP_DELETE_TOOLS = frozenset({"memory_delete"})
+MCP_ORGANIZATION_TOOL_SCOPES = {
+    "memory_workspace_create": "workspace:manage",
+    "memory_workspace_update": "workspace:manage",
+    "memory_workspace_archive": "workspace:manage",
+    "memory_workspace_remove": "workspace:manage",
+    "memory_tag_create": "tag:manage",
+    "memory_tag_update": "tag:manage",
+    "memory_tag_remove": "tag:manage",
+}
 
-# Strictest scope wins when a JSON-RPC batch mixes several tool calls.
+# Strictest memory-operation scope wins for the legacy singular helper.
 _SCOPE_RANK = {"memory:write": 1, "memory:delete": 2}
 
 
-def _single_mcp_tool_scope(frame: Any) -> Optional[str]:
-    """Extra scope for one JSON-RPC object, or None if it only reads."""
-    if not isinstance(frame, dict):
-        return None
-    if frame.get("method") != "tools/call":
-        return None
+def _single_mcp_tool_scopes(frame: Any) -> set[str]:
+    """Extra capabilities for one JSON-RPC tools/call object."""
+    if not isinstance(frame, dict) or frame.get("method") != "tools/call":
+        return set()
     params = frame.get("params") or {}
     if not isinstance(params, dict):
-        return None
+        return set()
     name = str(params.get("name") or "").strip()
+    required = set()
     if name in MCP_DELETE_TOOLS:
-        return "memory:delete"
+        required.add("memory:delete")
     if name in MCP_WRITE_TOOLS:
-        return "memory:write"
-    return None
+        required.add("memory:write")
+    organization_scope = MCP_ORGANIZATION_TOOL_SCOPES.get(name)
+    if organization_scope:
+        required.add(organization_scope)
+    return required
+
+
+def mcp_tool_scopes(body: bytes) -> set[str]:
+    """Return every additional capability required by a JSON-RPC body/batch."""
+    if not body:
+        return set()
+    try:
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001 — non-JSON frames fall through to transport
+        return set()
+    frames = data if isinstance(data, list) else [data]
+    needed: set[str] = set()
+    for frame in frames:
+        needed.update(_single_mcp_tool_scopes(frame))
+    return needed
 
 
 def mcp_tool_scope(body: bytes) -> Optional[str]:
@@ -386,13 +425,8 @@ def mcp_tool_scope(body: bytes) -> Optional[str]:
         data = json.loads(body)
     except Exception:  # noqa: BLE001 — non-JSON MCP frames fall through to transport
         return None
-    frames = data if isinstance(data, list) else [data]
-    needed: Optional[str] = None
-    for frame in frames:
-        scope = _single_mcp_tool_scope(frame)
-        if scope and _SCOPE_RANK.get(scope, 0) > _SCOPE_RANK.get(needed, 0):
-            needed = scope
-    return needed
+    required = mcp_tool_scopes(body)
+    return max(required & {"memory:write", "memory:delete"}, key=lambda scope: _SCOPE_RANK[scope], default=None)
 
 
 def _oauth_resource(request: Any) -> str:
@@ -477,7 +511,8 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
             access_fields = _user_access_fields(oauth_token.subject, role)
             if access_fields is None:
                 return None, "unauthorized"
-            scopes = [s for s in ROLE_SCOPES.get(role, []) if s in oauth_token.scopes]
+            permitted_scopes = list(ROLE_SCOPES.get(role, [])) + list(access_fields.get("permissions") or [])
+            scopes = [s for s in permitted_scopes if s in oauth_token.scopes]
             return (
                 AuthIdentity(
                     kind="oauth",

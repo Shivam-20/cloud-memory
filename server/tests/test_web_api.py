@@ -334,6 +334,18 @@ def test_api_guide_includes_patch_update(client) -> None:
     assert any("PATCH" in a for a in write_scope["allows"])
 
 
+def test_api_guide_documents_opt_in_organization_permissions(client) -> None:
+    guide = client.get("/api/guide").json()["guide"]
+    scopes = {entry["scope"]: entry for entry in guide["auth"]["scopes"]}
+    for scope in ("workspace:manage", "tag:manage"):
+        assert scopes[scope]["opt_in"] is True
+        assert "memory:read" in scopes[scope]["requires"]
+        assert "memory:write" in scopes[scope]["does_not_imply"]
+    prompt = client.get("/api/skill-prompt").json()["prompt"]
+    assert "MEMORY_ORG_API=1" in prompt
+    assert "__unassigned__" in prompt
+
+
 def test_api_guide_documents_only_live_routes(client) -> None:
     import re
 
@@ -1015,6 +1027,172 @@ def authed_web_with_store(store, tmp_path, monkeypatch):
     a_store = AuditStore(s._cfg, mongo_client=mongomock.MongoClient())
     monkeypatch.setattr(app_mod, "_audit", lambda: a_store)
     return TestClient(app_mod.app), s
+
+
+def test_organization_management_crud_bootstrap_and_permissions(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+
+    tag = client.post("/api/tags", json={"label": "Planning"})
+    assert tag.status_code == 200 and tag.json()["tag"]["slug"] == "planning"
+    workspace = client.post("/api/workspaces", json={
+        "slug": "Project Alpha", "name": "Project Alpha", "default_tags": ["planning"],
+    })
+    assert workspace.status_code == 200
+    assert client.get("/api/workspaces/project-alpha").json()["workspace"]["default_tags"] == ["planning"]
+    assert client.post("/api/workspaces/project-alpha/archive").json()["workspace"]["status"] == "archived"
+    assert client.post("/api/workspaces/project-alpha/unarchive").json()["workspace"]["status"] == "active"
+
+    saved = client.post("/api/views", json={
+        "name": "Planning view", "visibility": "workspace", "workspace": "project-alpha",
+        "filters": {"tags": ["planning"], "tag_match": "all"},
+    })
+    assert saved.status_code == 200
+    assert client.get("/api/views").json()["views"][0]["id"] == saved.json()["view"]["id"]
+    assert client.get(f"/api/views/{saved.json()['view']['id']}").json()["view"]["id"] == saved.json()["view"]["id"]
+    assert client.get("/api/organization").json()["workspaces"][0]["slug"] == "project-alpha"
+    assert client.get("/api/admin/organization/diagnostics").json()["ok"] is True
+    assert client.post("/api/admin/mutations/recover", json={}).json()["ok"] is True
+    audit_actions = [row["action"] for row in app_mod._audit().list(limit=100)["rows"]]
+    assert "organization.workspace_create" in audit_actions
+    assert "organization.mutation_recovery" in audit_actions
+    assert client.delete(f"/api/views/{saved.json()['view']['id']}").json()["deleted"] is True
+
+    _rec, token = TokenStore().create(name="reader", scopes=["memory:read"], memory_access="all")
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.post("/api/workspaces", headers=headers, json={"slug": "nope", "name": "Nope"}).status_code == 403
+    assert client.post("/api/tags", headers=headers, json={"label": "Nope"}).status_code == 403
+    assert client.get("/api/admin/organization/diagnostics", headers=headers).status_code == 403
+    assert client.post("/api/admin/mutations/recover", headers=headers, json={}).status_code == 403
+    bad_view = client.post("/api/views", headers=headers, json={"name": "Bad", "filters": {"tags": ["missing"]}})
+    assert bad_view.status_code == 400
+    _manager, manager_token = TokenStore().create(
+        name="workspace-manager", scopes=["memory:read", "workspace:manage"],
+        memory_access="all", workspace_access="all",
+    )
+    manager_headers = {"Authorization": f"Bearer {manager_token}"}
+    assert client.post("/api/workspaces", headers=manager_headers, json={"slug": "manager-space", "name": "Managed"}).status_code == 200
+    _tag_manager, tag_token = TokenStore().create(
+        name="tag-manager", scopes=["memory:read", "tag:manage"], memory_access="all",
+    )
+    assert client.post("/api/tags", headers={"Authorization": f"Bearer {tag_token}"}, json={"label": "Managed Tag"}).status_code == 200
+
+
+def test_workspace_removal_retries_partial_failure(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    store._db.workspaces.insert_many([
+        {"slug": "source", "name": "Source", "status": "active"},
+        {"slug": "target", "name": "Target", "status": "active"},
+    ])
+    memory = store.store(content="retry me", workspace="source")
+    original_update = store.update
+    attempts = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("transient mutation failure")
+        return original_update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "update", fail_once)
+    payload = {"action": "reassign", "target": "target", "idempotency_key": "move-retry", "batch_size": 1}
+    first = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert first["has_more"] is True and first["errors"][0]["id"] == memory["id"]
+    second = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert second["state"] == "complete" and second["errors"] == []
+    assert store.get(memory["id"])["workspace_slug"] == "target"
+
+
+def test_tag_registry_merge_reconciles_memory_and_saved_view_references(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    source = client.post("/api/tags", json={"label": "Source Tag"}).json()["tag"]
+    target = client.post("/api/tags", json={"label": "Target Tag"}).json()["tag"]
+    memory = store.store(content="tagged one", tags=[source["slug"]])
+    second_memory = store.store(content="tagged two", tags=[source["slug"]])
+    view = client.post("/api/views", json={"name": "Tagged", "filters": {"tags": [source["slug"]]}}).json()["view"]
+
+    original_update = store.update
+    attempts = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("transient tag mutation failure")
+        return original_update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "update", fail_once)
+    payload = {"action": "merge", "source": source["slug"], "target": target["slug"],
+               "idempotency_key": "merge-source-tag", "batch_size": 1}
+    first = client.post("/api/tags/remove", json=payload)
+    assert first.status_code == 200 and first.json()["has_more"] is True
+    second = client.post("/api/tags/remove", json=payload)
+    assert second.status_code == 200 and second.json()["has_more"] is True
+    merged = client.post("/api/tags/remove", json=payload)
+    assert merged.status_code == 200 and merged.json()["state"] == "complete"
+    assert store.get(memory["id"])["tags"] == [target["slug"]]
+    assert store.get(second_memory["id"])["tags"] == [target["slug"]]
+    assert client.get(f"/api/views").json()["views"][0]["filters"]["tags"] == [target["slug"]]
+    assert store._db.tag_definitions.find_one({"slug": source["slug"]})["status"] == "archived"
+    assert store._db.saved_views.find_one({"id": view["id"]})["filters"]["tags"] == [target["slug"]]
+
+
+def test_workspace_removal_dry_run_is_idempotent_and_resumes_batches(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    store._db.workspaces.insert_many([
+        {"slug": "source", "name": "Source", "status": "active"},
+        {"slug": "target", "name": "Target", "status": "active"},
+    ])
+    first = store.store(content="one", workspace="source")
+    second = store.store(content="two", workspace="source")
+    shared_view = client.post("/api/views", json={
+        "name": "Source view", "visibility": "workspace", "workspace": "source",
+        "filters": {"workspace": "source"},
+    }).json()["view"]
+    dry = client.post("/api/workspaces/source/remove", json={
+        "action": "reassign", "target": "target", "dry_run": True, "idempotency_key": "move-1",
+    })
+    assert dry.json()["summary"]["memories"] == 2
+    assert store._db.workspaces.find_one({"slug": "source"})["status"] == "active"
+
+    payload = {"action": "reassign", "target": "target", "idempotency_key": "move-1", "batch_size": 1}
+    page1 = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert page1["state"] == "running" and page1["has_more"] is True
+    page2 = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert page2["state"] == "complete" and page2["has_more"] is False
+    assert store.get(first["id"])["workspace_slug"] == "target"
+    assert store.get(second["id"])["workspace_slug"] == "target"
+    assert store._db.workspaces.find_one({"slug": "source"})["status"] == "archived"
+    moved_view = store._db.saved_views.find_one({"id": shared_view["id"]})
+    assert moved_view["workspace_slug"] == "target"
+    assert moved_view["filters"]["workspace"] == "target"
+    replay = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert replay["state"] == "complete"
 
 
 def test_own_token_only_sees_own_memories(authed_web_with_store) -> None:

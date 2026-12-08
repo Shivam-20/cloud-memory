@@ -343,11 +343,12 @@ async def auth_middleware(request: Request, call_next):
                 return {"type": "http.request", "body": body, "more_body": False}
 
             request = Request(request.scope, _replay_receive)
-            needed = auth.mcp_tool_scope(body)
-            if needed and not identity.has_scope(needed):
+            needed_scopes = auth.mcp_tool_scopes(body)
+            missing_scopes = sorted(scope for scope in needed_scopes if not identity.has_scope(scope))
+            if missing_scopes:
                 return JSONResponse(
                     status_code=403,
-                    content=_err(f"Forbidden: missing scope {needed}"),
+                    content=_err(f"Forbidden: missing scope {', '.join(missing_scopes)}"),
                 )
         request.state.auth = identity
         request.scope.setdefault("state", {})["memory_identity"] = identity
@@ -467,6 +468,62 @@ class TagRenameBody(BaseModel):
 
 class TagDeleteBody(BaseModel):
     tag: str = ""
+
+
+class WorkspaceCreateBody(BaseModel):
+    slug: str
+    name: str
+    description: str = ""
+    color: Optional[str] = None
+    icon: Optional[str] = None
+    pinned_tags: List[str] = []
+    default_tags: List[str] = []
+    default_scope: Optional[str] = None
+
+
+class WorkspacePatchBody(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
+    icon: Optional[str] = None
+    pinned_tags: Optional[List[str]] = None
+    default_tags: Optional[List[str]] = None
+    default_scope: Optional[str] = None
+
+
+class OrganizationTagBody(BaseModel):
+    slug: Optional[str] = None
+    label: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
+
+
+class OrganizationTagRemoveBody(BaseModel):
+    action: str
+    source: str
+    target: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    dry_run: bool = False
+    batch_size: int = 100
+
+
+class SavedViewBody(BaseModel):
+    name: Optional[str] = None
+    visibility: Optional[str] = "private"
+    workspace: Optional[str] = None
+    filters: Dict[str, Any] = {}
+
+
+class WorkspaceRemoveBody(BaseModel):
+    action: str
+    target: Optional[str] = None
+    dry_run: bool = False
+    idempotency_key: str
+    batch_size: int = 100
+
+
+class MutationRecoveryBody(BaseModel):
+    memory_id: Optional[str] = None
 
 
 class RestoreBody(BaseModel):
@@ -1720,12 +1777,14 @@ def _write_limit_error(
     scope: Optional[str],
     tags: Optional[List[str]],
     workspace_slug: Optional[str] = None,
+    db: Any = None,
 ) -> Optional[JSONResponse]:
     """403 when a store or update would land outside the token allowlists."""
     try:
-        values = {"project": project, "scope": scope, "tags": list(tags or [])}
+        normalized_tags = organization.resolve_tag_slugs(db, list(tags or [])) if db is not None else list(tags or [])
+        values = {"project": project, "scope": scope, "tags": normalized_tags}
         if organization.auth_enabled() and workspace_slug is not None:
-            values.update(organization.canonical_fields(workspace_slug, list(tags or [])))
+            values.update(organization.canonical_fields(workspace_slug, normalized_tags))
         MemoryAccessContext(identity).assert_write(values)
     except AccessDenied as exc:
         return _forbidden(str(exc))
@@ -2139,6 +2198,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
             scope=eff_scope,
             tags=tags,
             workspace_slug=resolved_workspace,
+            db=store._db,
         )
         if denied is not None:
             return denied
@@ -2246,7 +2306,7 @@ def update_memory(
         next_tags = tags if tags is not None else list(existing.get("tags") or [])
         denied = _write_limit_error(
             identity, project=next_project, scope=next_scope, tags=next_tags,
-            workspace_slug=resolved_workspace,
+            workspace_slug=resolved_workspace, db=store._db,
         )
         if denied is not None:
             return denied
@@ -2666,6 +2726,453 @@ def memory_graph(
     return _ok(graph=g)
 
 
+# ── Workspace / tag / saved-view management ───────────────────────────────
+def _org_api_on() -> bool:
+    return (os.environ.get("MEMORY_ORG_API", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _org_permission(request: Request, permission: str) -> Optional[JSONResponse]:
+    identity = getattr(request.state, "auth", None)
+    if identity is None:
+        return _forbidden("Management permission required") if auth.is_enabled() else None
+    if not identity.has_scope(permission):
+        return _forbidden(f"Forbidden: missing scope {permission}")
+    return None
+
+
+def _org_unavailable() -> JSONResponse:
+    return JSONResponse(status_code=404, content=_err("Organization API is disabled"))
+
+
+def _org_principal(identity: Any) -> str:
+    if identity is None:
+        return "local:admin"
+    kind = getattr(identity, "kind", "")
+    name = str(getattr(identity, "name", "") or "")
+    token_id = getattr(identity, "token_id", None)
+    if kind == "token":
+        return f"token:{token_id or name}"
+    if kind == "oauth":
+        return f"oauth:{name}"
+    if kind == "user":
+        return f"user:{name}"
+    return f"user:{name or 'admin'}"
+
+
+def _org_can_workspace(identity: Any, slug: str) -> bool:
+    if identity is None or getattr(identity, "kind", "") == "admin":
+        return True
+    return getattr(identity, "workspace_access", "all") == "all" or slug in (getattr(identity, "allowed_workspaces", None) or [])
+
+
+def _org_validate_filter(filters: Dict[str, Any]) -> Optional[str]:
+    allowed = {"query", "workspace", "tags", "tag_match", "type", "scope", "agent", "since", "status", "mode", "sort", "view_mode"}
+    if set(filters) - allowed:
+        return "unsupported saved-view filter"
+    if filters.get("tag_match", "any") not in ("any", "all"):
+        return "tag_match must be any or all"
+    if filters.get("status", "active") not in ("active", "archived", "all"):
+        return "status must be active, archived, or all"
+    if filters.get("mode", "hybrid") not in ("hybrid", "semantic", "keyword"):
+        return "invalid search mode"
+    if filters.get("type") and not is_valid_type(filters["type"]):
+        return "invalid memory type"
+    if filters.get("scope") and not is_valid_scope(filters["scope"]):
+        return "invalid memory scope"
+    if filters.get("sort", "updated") not in ("updated", "created", "relevance", "title"):
+        return "invalid sort mode"
+    if len(str(filters.get("query") or "")) > 500:
+        return "query is too long"
+    if not isinstance(filters.get("tags", []), list) or len(filters.get("tags", [])) > 50:
+        return "tags must be a list of at most 50 items"
+    if any(not isinstance(tag, str) or len(tag) > 120 for tag in filters.get("tags", [])):
+        return "each tag must be a string of at most 120 characters"
+    return None
+
+
+def _org_normalize_view_filters(db: Any, identity: Any, filters: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    validation = _org_validate_filter(filters)
+    if validation:
+        return None, validation
+    normalized = dict(filters)
+    if normalized.get("workspace"):
+        try:
+            workspace = organization.resolve_workspace(db, str(normalized["workspace"]), allow_unassigned=True)
+            if workspace != "__unassigned__" and not db.workspaces.find_one({"slug": workspace}):
+                return None, "saved-view filters must reference a registered workspace"
+        except organization.OrganizationValidationError as exc:
+            return None, str(exc)
+        if workspace == "__unassigned__":
+            if identity is not None and getattr(identity, "workspace_access", "all") == "selected" and "__unassigned__" not in (getattr(identity, "allowed_workspaces", None) or []):
+                return None, "saved-view workspace is outside the caller's access"
+        elif not _org_can_workspace(identity, str(workspace)):
+            return None, "saved-view workspace is outside the caller's access"
+        normalized["workspace"] = workspace
+    raw_tags = normalized.get("tags") or []
+    if raw_tags:
+        try:
+            canonical_tags = organization.resolve_tag_slugs(db, raw_tags)
+        except organization.OrganizationValidationError as exc:
+            return None, str(exc)
+        definitions = [db.tag_definitions.find_one({"slug": tag}) for tag in canonical_tags]
+        if any(definition is None for definition in definitions):
+            return None, "saved-view filters must reference registered tags"
+        allowed_tags = MemoryAccessContext(identity).tag_allowlist() if identity is not None else []
+        if allowed_tags and not set(canonical_tags).issubset(set(allowed_tags)):
+            return None, "saved-view tags are outside the caller's access"
+        normalized["tags"] = canonical_tags
+    return normalized, None
+
+
+def _org_validate_appearance(color: Optional[str], icon: Optional[str]) -> Optional[str]:
+    if color is not None and not re.fullmatch(r"(?:#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?|[a-z][a-z0-9-]{0,23})", color):
+        return "color must be a named token or hex color"
+    if icon is not None and not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", icon):
+        return "icon must be a known identifier"
+    return None
+
+
+@app.get("/api/workspaces", tags=["organization"])
+def list_workspaces(request: Request, include_archived: bool = False) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    try:
+        identity = getattr(request.state, "auth", None)
+        db = _store()._db
+        query = {} if include_archived else {"$or": [{"status": {"$nin": ["archived", "removing"]}}, {"status": {"$exists": False}}]}
+        rows = []
+        for record in db.workspaces.find(query).sort("name", 1):
+            if not _org_can_workspace(identity, str(record.get("slug") or "")):
+                continue
+            rows.append({k: v for k, v in record.items() if k != "_id"})
+        return _ok(workspaces=rows)
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.post("/api/workspaces", tags=["organization"])
+def create_workspace(body: WorkspaceCreateBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "workspace:manage")
+    if denied:
+        return denied
+    identity = getattr(request.state, "auth", None)
+    if identity is not None and getattr(identity, "kind", "") != "admin" and getattr(identity, "workspace_access", "all") != "all":
+        return _forbidden("only admins or unrestricted workspace managers may create workspaces")
+    try:
+        db = _store()._db
+        slug = organization.normalize_slug(body.slug)
+        if body.slug.strip() == "__unassigned__":
+            return _bad_request("__unassigned__ is reserved")
+        if organization.workspace_definition(db, slug) is not None or db.workspaces.find_one({"aliases": slug}):
+            return JSONResponse(status_code=409, content=_err("workspace slug conflicts with an existing workspace or alias"))
+        name = body.name.strip()
+        appearance_error = _org_validate_appearance(body.color, body.icon)
+        if appearance_error:
+            return _bad_request(appearance_error)
+        if not name or len(name) > 120 or len(body.description) > 1000:
+            return _bad_request("name is required (max 120 chars); description max is 1000")
+        if body.default_scope is not None and not is_valid_scope(body.default_scope):
+            return _bad_request("invalid default_scope")
+        tags = organization.resolve_tag_slugs(db, body.default_tags)
+        pins = organization.resolve_tag_slugs(db, body.pinned_tags)
+        definitions = [db.tag_definitions.find_one({"slug": tag}) for tag in tags + pins]
+        if any(not definition or (definition.get("status") or definition.get("state")) == "archived" or definition.get("archived_at") for definition in definitions):
+            return _bad_request("workspace tags must be active entries in the tag registry")
+        now = datetime.now(timezone.utc)
+        record = {"slug": slug, "name": name, "description": body.description.strip(), "color": body.color,
+                  "icon": body.icon, "pinned_tags": pins, "default_tags": tags, "default_scope": body.default_scope,
+                  "status": "active", "created_at": now, "updated_at": now,
+                  "created_by": _org_principal(getattr(request.state, "auth", None)),
+                  "updated_by": _org_principal(getattr(request.state, "auth", None))}
+        db.workspaces.insert_one(record)
+        _record_audit(request, action="organization.workspace_create", resource_type="workspace", resource_id=slug)
+        record.pop("_id", None)
+        return _ok(workspace=record)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        if "duplicate key" in str(exc).lower():
+            return JSONResponse(status_code=409, content=_err("workspace already exists"))
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/workspaces/{slug}", tags=["organization"])
+def get_workspace(slug: str, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    try:
+        db = _store()._db
+        key = organization.resolve_workspace(db, slug)
+        record = db.workspaces.find_one({"slug": key})
+        identity = getattr(request.state, "auth", None)
+        if not record or not _org_can_workspace(identity, str(key)):
+            return JSONResponse(status_code=404, content=_err("workspace not found"))
+        record.pop("_id", None)
+        return _ok(workspace=record)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.patch("/api/workspaces/{slug}", tags=["organization"])
+def patch_workspace(slug: str, body: WorkspacePatchBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "workspace:manage")
+    if denied:
+        return denied
+    try:
+        db = _store()._db
+        key = organization.resolve_workspace(db, slug)
+        identity = getattr(request.state, "auth", None)
+        if not _org_can_workspace(identity, str(key)):
+            return _forbidden("workspace is outside the caller's access")
+        updates = body.dict(exclude_unset=True)
+        appearance_error = _org_validate_appearance(updates.get("color"), updates.get("icon"))
+        if appearance_error:
+            return _bad_request(appearance_error)
+        if "name" in updates:
+            updates["name"] = str(updates["name"] or "").strip()
+            if not updates["name"] or len(updates["name"]) > 120:
+                return _bad_request("name is required (max 120 chars)")
+        if "description" in updates and len(updates["description"] or "") > 1000:
+            return _bad_request("description max is 1000 characters")
+        for field in ("default_tags", "pinned_tags"):
+            if field in updates:
+                values = organization.resolve_tag_slugs(db, updates[field])
+                definitions = [db.tag_definitions.find_one({"slug": tag}) for tag in values]
+                if any(not definition or (definition.get("status") or definition.get("state")) == "archived" or definition.get("archived_at") for definition in definitions):
+                    return _bad_request(f"{field} must reference active registered tags")
+                updates[field] = values
+        if updates.get("default_scope") is not None and not is_valid_scope(updates["default_scope"]):
+            return _bad_request("invalid default_scope")
+        updates.update(updated_at=datetime.now(timezone.utc), updated_by=_org_principal(identity))
+        db.workspaces.update_one({"slug": key}, {"$set": updates})
+        _record_audit(request, action="organization.workspace_update", resource_type="workspace", resource_id=str(key), details={"fields": sorted(updates.keys())})
+        return get_workspace(str(key), request)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.post("/api/workspaces/{slug}/archive", tags=["organization"])
+@app.post("/api/workspaces/{slug}/unarchive", tags=["organization"])
+def workspace_status(slug: str, request: Request) -> Any:
+    action = request.url.path.rsplit("/", 1)[-1]
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "workspace:manage")
+    if denied:
+        return denied
+    try:
+        db = _store()._db
+        key = organization.resolve_workspace(db, slug)
+        identity = getattr(request.state, "auth", None)
+        if not _org_can_workspace(identity, str(key)):
+            return _forbidden("workspace is outside the caller's access")
+        current = db.workspaces.find_one({"slug": key}) or {}
+        if current.get("status") == "removing":
+            return JSONResponse(status_code=409, content=_err("workspace removal is in progress"))
+        now = datetime.now(timezone.utc)
+        set_fields = {"status": "archived" if action == "archive" else "active", "updated_at": now,
+                      "updated_by": _org_principal(identity)}
+        if action == "archive":
+            set_fields["archived_at"] = now
+        else:
+            set_fields["archived_at"] = None
+        result = db.workspaces.update_one({"slug": key}, {"$set": set_fields})
+        if not result.matched_count:
+            return JSONResponse(status_code=404, content=_err("workspace not found"))
+        _record_audit(request, action=f"organization.workspace_{action}", resource_type="workspace", resource_id=str(key))
+        return get_workspace(str(key), request)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.post("/api/workspaces/{slug}/remove", tags=["organization"])
+def remove_workspace(slug: str, body: WorkspaceRemoveBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "workspace:manage")
+    if denied:
+        return denied
+    action = body.action.strip().lower()
+    if action not in {"archive", "reassign", "unassign"}:
+        return _bad_request("action must be archive, reassign, or unassign")
+    if not body.idempotency_key.strip() or len(body.idempotency_key) > 128:
+        return _bad_request("idempotency_key is required (max 128 characters)")
+    batch_size = max(1, min(int(body.batch_size), 250))
+    try:
+        store = _store()
+        db = store._db
+        source = organization.resolve_workspace(db, slug)
+        identity = getattr(request.state, "auth", None)
+        if not source or not _org_can_workspace(identity, source):
+            return JSONResponse(status_code=404, content=_err("workspace not found"))
+        source_rec = db.workspaces.find_one({"slug": source})
+        if not source_rec:
+            return JSONResponse(status_code=404, content=_err("workspace not found"))
+        target = None
+        if action in {"reassign", "unassign"} and not organization.dual_write_enabled():
+            return JSONResponse(status_code=503, content=_err("organization dual-write must be enabled before workspace reassignment"))
+        if action == "reassign":
+            if not body.target:
+                return _bad_request("target workspace is required for reassign")
+            target = organization.resolve_workspace(db, body.target)
+            target_rec = db.workspaces.find_one({"slug": target}) if target else None
+            if not target_rec or target == source or (target_rec.get("status") or "active") in {"archived", "removing"}:
+                return _bad_request("target workspace must be a different active workspace")
+            if not _org_can_workspace(identity, str(target)):
+                return _forbidden("target workspace is outside the caller's access")
+        filter_, _, _ = store._workspace_filter(source, None, include_archived_workspaces=True)
+        total = db[store._cfg.memory_collection].count_documents(filter_)
+        aliases = list(source_rec.get("aliases") or [])
+        grant_counts = {}
+        for collection_name in ("users", "api_tokens", "oauth_codes", "oauth_tokens"):
+            try:
+                grant_counts[collection_name] = db[collection_name].count_documents({"$or": [{"allowed_workspaces": {"$in": [source, *list(source_rec.get("aliases") or [])]}}, {"allowed_projects": {"$in": [source, *list(source_rec.get("aliases") or [])]}}]})
+            except Exception:
+                grant_counts[collection_name] = 0
+        shared_views = list(db.saved_views.find({"visibility": "workspace", "workspace_slug": source}, {"id": 1, "name": 1}))
+        view_conflicts = []
+        if action == "reassign" and target:
+            for view in shared_views:
+                if db.saved_views.find_one({"visibility": "workspace", "workspace_slug": target, "name": view.get("name"), "archived_at": None}):
+                    view_conflicts.append({"id": view.get("id"), "name": view.get("name")})
+        summary = {"source": source, "action": action, "target": target, "memories": total,
+                   "shared_views": len(shared_views), "view_conflicts": view_conflicts,
+                   "workspace_defaults": {"default_tags": list(source_rec.get("default_tags") or []),
+                                          "pinned_tags": list(source_rec.get("pinned_tags") or []),
+                                          "default_scope": source_rec.get("default_scope"),
+                                          "default_view_id": source_rec.get("default_view_id")},
+                   "grants_to_remove": grant_counts}
+        if body.dry_run:
+            return _ok(dry_run=True, summary=summary)
+        if view_conflicts:
+            return JSONResponse(status_code=409, content=_err("target workspace has conflicting shared-view names", conflicts=view_conflicts))
+        index_info = db.organization_operations.index_information()
+        if not any(info.get("unique") and info.get("key") == [("idempotency_key", 1)] for info in index_info.values()):
+            return JSONResponse(status_code=503, content=_err("organization operation indexes are not installed"))
+        key = body.idempotency_key.strip()
+        op = db.organization_operations.find_one({"idempotency_key": key})
+        now = datetime.now(timezone.utc)
+        if not op and source_rec.get("status") in {"archived", "removing"}:
+            return JSONResponse(status_code=409, content=_err("workspace is archived or another removal is active"))
+        if op and (op.get("source") != source or op.get("action") != action or op.get("target") != target):
+            return JSONResponse(status_code=409, content=_err("idempotency key was already used for a different operation"))
+        if op and op.get("state") == "complete":
+            op.pop("_id", None)
+            return _ok(operation=op)
+        if not op:
+            docs = db[store._cfg.memory_collection].find(filter_, {"_id": 1}).sort("_id", -1).limit(1)
+            high_doc = next(iter(docs), None)
+            op = {"id": uuid.uuid4().hex, "idempotency_key": key, "kind": "workspace_remove",
+                  "source": source, "aliases": aliases, "action": action, "target": target,
+                  "state": "running", "cursor": "", "high_water": str(high_doc["_id"]) if high_doc else "",
+                  "processed": 0, "version": 1, "errors": [], "created_at": now, "updated_at": now,
+                  "lease_until": now, "lease_token": None}
+            db.organization_operations.insert_one(op)
+        db.workspaces.update_one({"slug": source, "status": {"$nin": ["archived", "removing"]}},
+                                 {"$set": {"status": "removing", "updated_at": now}})
+        lease_token = uuid.uuid4().hex
+        acquired = db.organization_operations.find_one_and_update(
+            {"_id": op["_id"], "state": "running", "$or": [{"lease_until": {"$lte": now}}, {"lease_until": None}]},
+            {"$set": {"lease_token": lease_token, "lease_until": now + timedelta(seconds=60), "updated_at": now}, "$inc": {"version": 1}},
+            return_document=True,
+        )
+        if acquired is None:
+            return JSONResponse(status_code=409, content=_err("operation is already being processed", operation_id=op.get("id")))
+        cursor = str(acquired.get("cursor") or "")
+        high_water = str(acquired.get("high_water") or "")
+        query = {"$and": [filter_, {"_id": {"$gt": cursor, "$lte": high_water}}]} if high_water else {"_id": {"$in": []}}
+        rows = list(db[store._cfg.memory_collection].find(query, {"_id": 1}).sort("_id", 1).limit(batch_size))
+        operation_access = MemoryAccessContext(identity, scope_alternatives={
+            "memory:write": ("memory:write", "workspace:manage"),
+            "memory:delete": ("memory:delete", "workspace:manage"),
+        }) if identity is not None else None
+        for item in rows:
+            memory_id = str(item["_id"])
+            try:
+                if action == "archive":
+                    store.archive(memory_id, access=operation_access)
+                elif action == "reassign":
+                    store.update(memory_id, workspace=target, access=operation_access)
+                else:
+                    store.update(memory_id, unassign_workspace=True, access=operation_access)
+            except Exception as exc:
+                op_filter = {"_id": acquired["_id"], "lease_token": lease_token}
+                db.organization_operations.update_one(op_filter, {"$pull": {"errors": {"id": memory_id}}})
+                db.organization_operations.update_one(
+                    op_filter,
+                    {"$push": {"errors": {"$each": [{"id": memory_id, "error": str(exc)[:240]}], "$slice": -100}},
+                     "$set": {"updated_at": datetime.now(timezone.utc)}, "$inc": {"version": 1}},
+                )
+                break  # keep the cursor before this item so a retry can resume here.
+            else:
+                op_filter = {"_id": acquired["_id"], "lease_token": lease_token}
+                db.organization_operations.update_one(op_filter, {"$pull": {"errors": {"id": memory_id}}})
+                db.organization_operations.update_one(
+                    op_filter,
+                    {"$set": {"cursor": memory_id, "updated_at": datetime.now(timezone.utc)}, "$inc": {"processed": 1, "version": 1}},
+                )
+        latest = db.organization_operations.find_one({"_id": acquired["_id"], "lease_token": lease_token}) or {}
+        more_query = {"$and": [filter_, {"_id": {"$gt": latest.get("cursor", ""), "$lte": high_water}}]} if high_water else {"_id": {"$in": []}}
+        more = db[store._cfg.memory_collection].find_one(more_query, {"_id": 1}) is not None
+        if not more:
+            now = datetime.now(timezone.utc)
+            db.workspaces.update_one({"slug": source}, {"$set": {"status": "archived", "archived_at": now, "updated_at": now}})
+            if action in {"reassign", "unassign"}:
+                for collection_name in ("users", "api_tokens", "oauth_codes", "oauth_tokens"):
+                    db[collection_name].update_many(
+                        {"$or": [{"allowed_workspaces": {"$in": [source, *aliases]}}, {"allowed_projects": {"$in": [source, *aliases]}}]},
+                        {"$pull": {"allowed_workspaces": {"$in": [source, *aliases]}, "allowed_projects": {"$in": [source, *aliases]}},
+                         "$set": {"updated_at": now}},
+                    )
+                if action == "unassign":
+                    db.saved_views.update_many({"visibility": "workspace", "workspace_slug": source}, {"$set": {"archived_at": now, "updated_at": now}})
+                elif action == "reassign" and target:
+                    for view in shared_views:
+                        current_view = db.saved_views.find_one({"id": view.get("id")}) or {}
+                        filters = dict(current_view.get("filters") or {})
+                        if filters.get("workspace") == source:
+                            filters["workspace"] = target
+                        db.saved_views.update_one({"id": view.get("id")}, {"$set": {"workspace_slug": target, "filters": filters, "updated_at": now}})
+                db.workspaces.update_one({"slug": source}, {"$unset": {"default_view_id": ""}})
+                db.saved_views.update_many({"visibility": "private", "filters.workspace": source}, {"$set": {"stale": True, "updated_at": now}})
+            db.organization_operations.update_one(
+                {"_id": acquired["_id"], "lease_token": lease_token},
+                {"$set": {"state": "complete", "completed_at": now, "lease_token": None, "lease_until": now, "updated_at": now}, "$inc": {"version": 1}},
+            )
+            _record_audit(request, action="organization.workspace_remove", resource_type="workspace", resource_id=source,
+                          details={"operation_id": acquired.get("id"), "action": action, "target": target,
+                                   "processed": latest.get("processed", 0), "errors": len(latest.get("errors") or [])})
+        else:
+            db.organization_operations.update_one(
+                {"_id": acquired["_id"], "lease_token": lease_token},
+                {"$set": {"lease_token": None, "lease_until": now, "updated_at": datetime.now(timezone.utc)}, "$inc": {"version": 1}},
+            )
+        result = db.organization_operations.find_one({"_id": acquired["_id"]}) or {}
+        result.pop("_id", None)
+        result.pop("lease_token", None)
+        result.pop("lease_until", None)
+        result["has_more"] = more
+        return _ok(operation=result)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
 # ── Tags ──────────────────────────────────────────────────────────────────
 @app.get("/api/tags", tags=["memories"], summary="List tags with counts")
 def list_tags(request: Request) -> Dict[str, Any]:
@@ -2681,7 +3188,19 @@ def list_tags(request: Request) -> Dict[str, Any]:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
-    return _ok(tags=tags)
+    definitions = []
+    if _org_api_on():
+        try:
+            db = _store()._db
+            allowed_tags = MemoryAccessContext(identity).tag_allowlist() if identity is not None else []
+            for record in db.tag_definitions.find({"status": {"$ne": "archived"}}).sort("label", 1):
+                if allowed_tags and record.get("slug") not in allowed_tags:
+                    continue
+                item = {k: v for k, v in record.items() if k != "_id"}
+                definitions.append(item)
+        except Exception:
+            log.debug("organization tag definitions unavailable", exc_info=True)
+    return _ok(tags=tags, definitions=definitions)
 
 
 @app.post("/api/tags/rename", tags=["memories"], summary="Rename/merge a tag")
@@ -2710,7 +3229,7 @@ def rename_tag(body: TagRenameBody, request: Request) -> Dict[str, Any]:
         details={"from": (body.from_tag or "").strip(), "to": (body.to_tag or "").strip(), "count": count},
     )
     _fire_webhook("memory.tag_renamed", {"from": body.from_tag, "to": body.to_tag, "count": count})
-    return _ok(count=count)
+    return _ok(count=count, deprecated=True, warning="Use POST /api/tags/remove with action=merge.")
 
 
 @app.post("/api/tags/delete", tags=["memories"], summary="Delete a tag everywhere")
@@ -2738,7 +3257,528 @@ def delete_tag(body: TagDeleteBody, request: Request) -> Dict[str, Any]:
         details={"tag": (body.tag or "").strip(), "count": count},
     )
     _fire_webhook("memory.tag_deleted", {"tag": body.tag, "count": count})
-    return _ok(count=count)
+    return _ok(count=count, deprecated=True, warning="Use POST /api/tags/remove with action=detach.")
+
+
+@app.post("/api/tags", tags=["organization"], summary="Create a registered tag")
+def create_organization_tag(body: OrganizationTagBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "tag:manage")
+    if denied:
+        return denied
+    try:
+        db = _store()._db
+        raw = body.slug or body.label or ""
+        slug = organization.normalize_slug(raw)
+        if db.tag_definitions.find_one({"$or": [{"slug": slug}, {"aliases": slug}]}):
+            return JSONResponse(status_code=409, content=_err("tag slug conflicts with an existing tag or alias"))
+        label = (body.label or raw).strip()
+        appearance_error = _org_validate_appearance(body.color, None)
+        if appearance_error:
+            return _bad_request(appearance_error)
+        if not label or len(label) > 120 or len(body.description or "") > 1000:
+            return _bad_request("label is required (max 120 chars); description max is 1000")
+        now = datetime.now(timezone.utc)
+        rec = {"slug": slug, "label": label, "description": (body.description or "").strip(),
+               "color": body.color, "aliases": [], "status": "active", "created_at": now,
+               "updated_at": now, "created_by": _org_principal(getattr(request.state, "auth", None))}
+        db.tag_definitions.insert_one(rec)
+        rec.pop("_id", None)
+        _record_audit(request, action="organization.tag_create", resource_type="tag", resource_id=slug)
+        return _ok(tag=rec)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        if "duplicate key" in str(exc).lower():
+            return JSONResponse(status_code=409, content=_err("tag already exists"))
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/tags/{slug}", tags=["organization"])
+def get_organization_tag(slug: str, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    try:
+        identity = getattr(request.state, "auth", None)
+        db = _store()._db
+        rec = organization.tag_definition(db, slug)
+        key = str(rec.get("slug")) if rec else organization.normalize_slug(slug)
+        if not rec:
+            return JSONResponse(status_code=404, content=_err("tag not found"))
+        if identity is not None:
+            allowed_tags = MemoryAccessContext(identity).tag_allowlist()
+            if allowed_tags and key not in allowed_tags:
+                return JSONResponse(status_code=404, content=_err("tag not found"))
+        rec.pop("_id", None)
+        return _ok(tag=rec)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.patch("/api/tags/{slug}", tags=["organization"])
+def patch_organization_tag(slug: str, body: OrganizationTagBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "tag:manage")
+    if denied:
+        return denied
+    updates = body.dict(exclude_unset=True)
+    updates.pop("slug", None)  # slug is immutable.
+    appearance_error = _org_validate_appearance(updates.get("color"), None)
+    if appearance_error:
+        return _bad_request(appearance_error)
+    if "label" in updates:
+        updates["label"] = (updates["label"] or "").strip()
+        if not updates["label"] or len(updates["label"]) > 120:
+            return _bad_request("label is required (max 120 chars)")
+    if "description" in updates and len(updates["description"] or "") > 1000:
+        return _bad_request("description max is 1000 characters")
+    try:
+        db = _store()._db
+        definition = organization.tag_definition(db, slug)
+        key = str(definition.get("slug")) if definition else organization.normalize_slug(slug)
+        updates["updated_at"] = datetime.now(timezone.utc)
+        result = db.tag_definitions.update_one({"slug": key}, {"$set": updates})
+        if not result.matched_count:
+            return JSONResponse(status_code=404, content=_err("tag not found"))
+        _record_audit(request, action="organization.tag_update", resource_type="tag", resource_id=key, details={"fields": sorted(updates)})
+        return get_organization_tag(key, request)
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+def _view_visible(record: Dict[str, Any], identity: Any, principal: str) -> bool:
+    if record.get("visibility", "private") == "private":
+        return record.get("owner_principal") == principal
+    return _org_can_workspace(identity, str(record.get("workspace_slug") or ""))
+
+
+def _tag_remove_references(db: Any, source: str, source_names: List[str], target: Optional[str]) -> None:
+    now = datetime.now(timezone.utc)
+    for record in db.workspaces.find({"$or": [{"default_tags": {"$in": source_names}}, {"pinned_tags": {"$in": source_names}}]}):
+        changes = {}
+        for field in ("default_tags", "pinned_tags"):
+            values = record.get(field) or []
+            if any(value in source_names for value in values):
+                updated = [target if target and value in source_names else value for value in values]
+                if target is None:
+                    updated = [value for value in updated if value not in source_names]
+                changes[field] = list(dict.fromkeys(updated))
+        if changes:
+            db.workspaces.update_one({"_id": record["_id"]}, {"$set": changes})
+    for record in db.saved_views.find({"filters.tags": {"$in": source_names}}):
+        filters = dict(record.get("filters") or {})
+        values = filters.get("tags") or []
+        updated = [target if target and value in source_names else value for value in values]
+        if target is None:
+            updated = [value for value in updated if value not in source_names]
+        filters["tags"] = list(dict.fromkeys(updated))
+        db.saved_views.update_one({"_id": record["_id"]}, {"$set": {"filters": filters, "updated_at": now}})
+    for collection_name in ("api_tokens", "oauth_codes", "oauth_tokens", "users"):
+        for record in db[collection_name].find({"$or": [{"allowed_tag_slugs": {"$in": source_names}}, {"allowed_tags": {"$in": source_names}}]}):
+            changes = {}
+            for field in ("allowed_tag_slugs", "allowed_tags"):
+                values = record.get(field) or []
+                if any(value in source_names for value in values):
+                    updated = [target if target and value in source_names else value for value in values]
+                    if target is None:
+                        updated = [value for value in updated if value not in source_names]
+                    changes[field] = list(dict.fromkeys(updated))
+            if changes:
+                db[collection_name].update_one({"_id": record["_id"]}, {"$set": changes})
+    definition_update: Dict[str, Any] = {"status": "archived", "archived_at": now, "updated_at": now}
+    if target:
+        definition_update["aliases"] = list(dict.fromkeys([*source_names, target]))
+    db.tag_definitions.update_one({"slug": source}, {"$set": definition_update})
+
+
+def _run_tag_removal_batch(
+    *, db: Any, store: MemoryStore, request: Request, body: OrganizationTagRemoveBody,
+    source: str, source_names: List[str], target: Optional[str], context: Optional[MemoryAccessContext],
+) -> Any:
+    action = body.action.strip().lower()
+    memory_filter = {"$or": [{"tag_slugs": source}, {"tags": {"$in": source_names}}]}
+    # Validate all affected records before making the first mutation.
+    for doc in db[store._cfg.memory_collection].find(memory_filter):
+        if context is not None:
+            try:
+                context.assert_access(doc, scope="memory:write")
+            except AccessDenied:
+                return _forbidden("all affected memories must be accessible for tag removal")
+    count = db[store._cfg.memory_collection].count_documents(memory_filter)
+    if body.dry_run:
+        return _ok(dry_run=True, summary={"source": source, "target": target, "action": action, "memories": count})
+    if action == "archive":
+        now = datetime.now(timezone.utc)
+        db.tag_definitions.update_one({"slug": source}, {"$set": {"status": "archived", "archived_at": now, "updated_at": now}})
+        return _ok(action=action, source=source, target=None, count=count, state="complete", has_more=False)
+
+    index_info = db.organization_operations.index_information()
+    if not any(info.get("unique") and info.get("key") == [("idempotency_key", 1)] for info in index_info.values()):
+        return JSONResponse(status_code=503, content=_err("organization operation indexes are not installed"))
+    key = (body.idempotency_key or f"tag:{action}:{source}:{target or ''}").strip()
+    if not key or len(key) > 128:
+        return _bad_request("idempotency_key must be 1-128 characters")
+    now = datetime.now(timezone.utc)
+    op = db.organization_operations.find_one({"idempotency_key": key})
+    if op and (op.get("kind") != "tag_remove" or op.get("source") != source or op.get("action") != action or op.get("target") != target):
+        return JSONResponse(status_code=409, content=_err("idempotency key was already used for a different operation"))
+    if op and op.get("state") == "complete":
+        op.pop("_id", None)
+        op.pop("lease_token", None)
+        op.pop("lease_until", None)
+        return _ok(action=action, source=source, target=target, count=op.get("processed", 0), operation=op, state="complete", has_more=False)
+    if not op:
+        high_doc = next(iter(db[store._cfg.memory_collection].find(memory_filter, {"_id": 1}).sort("_id", -1).limit(1)), None)
+        op = {"id": uuid.uuid4().hex, "idempotency_key": key, "kind": "tag_remove", "source": source,
+              "action": action, "target": target, "source_names": source_names, "state": "running",
+              "cursor": "", "high_water": str(high_doc["_id"]) if high_doc else "", "processed": 0,
+              "version": 1, "errors": [], "lease_token": None, "lease_until": now, "created_at": now, "updated_at": now}
+        db.organization_operations.insert_one(op)
+    token = uuid.uuid4().hex
+    acquired = db.organization_operations.find_one_and_update(
+        {"_id": op["_id"], "state": "running", "$or": [{"lease_until": {"$lte": now}}, {"lease_until": None}]},
+        {"$set": {"lease_token": token, "lease_until": now + timedelta(seconds=60), "updated_at": now}, "$inc": {"version": 1}},
+        return_document=True,
+    )
+    if acquired is None:
+        return JSONResponse(status_code=409, content=_err("tag operation is already being processed", operation_id=op.get("id")))
+    high = str(acquired.get("high_water") or "")
+    cursor = str(acquired.get("cursor") or "")
+    query = {"$and": [memory_filter, {"_id": {"$gt": cursor, "$lte": high}}]} if high else {"_id": {"$in": []}}
+    batch = list(db[store._cfg.memory_collection].find(query, {"_id": 1, "tags": 1}).sort("_id", 1).limit(max(1, min(body.batch_size, 250))))
+    for doc in batch:
+        memory_id = str(doc["_id"])
+        values = list(doc.get("tags") or [])
+        if action == "merge":
+            values = [target if value in source_names else value for value in values]
+        else:
+            values = [value for value in values if value not in source_names]
+        values = list(dict.fromkeys(values))
+        try:
+            store.update(memory_id, tags=values, access=context)
+        except Exception as exc:
+            op_filter = {"_id": acquired["_id"], "lease_token": token}
+            db.organization_operations.update_one(op_filter, {"$pull": {"errors": {"id": memory_id}}})
+            db.organization_operations.update_one(op_filter, {"$push": {"errors": {"$each": [{"id": memory_id, "error": str(exc)[:240]}], "$slice": -100}}, "$inc": {"version": 1}, "$set": {"updated_at": datetime.now(timezone.utc)}})
+            break
+        op_filter = {"_id": acquired["_id"], "lease_token": token}
+        db.organization_operations.update_one(op_filter, {"$pull": {"errors": {"id": memory_id}}})
+        db.organization_operations.update_one(op_filter, {"$set": {"cursor": memory_id, "updated_at": datetime.now(timezone.utc)}, "$inc": {"processed": 1, "version": 1}})
+    latest = db.organization_operations.find_one({"_id": acquired["_id"], "lease_token": token}) or {}
+    next_query = {"$and": [memory_filter, {"_id": {"$gt": latest.get("cursor", ""), "$lte": high}}]} if high else {"_id": {"$in": []}}
+    more = db[store._cfg.memory_collection].find_one(next_query, {"_id": 1}) is not None
+    now = datetime.now(timezone.utc)
+    if not more:
+        _tag_remove_references(db, source, source_names, target if action == "merge" else None)
+        db.organization_operations.update_one({"_id": acquired["_id"], "lease_token": token}, {"$set": {"state": "complete", "completed_at": now, "lease_token": None, "lease_until": now, "updated_at": now}, "$inc": {"version": 1}})
+    else:
+        db.organization_operations.update_one({"_id": acquired["_id"], "lease_token": token}, {"$set": {"lease_token": None, "lease_until": now, "updated_at": now}, "$inc": {"version": 1}})
+    result = db.organization_operations.find_one({"_id": acquired["_id"]}) or {}
+    result.pop("_id", None)
+    result.pop("lease_token", None)
+    result.pop("lease_until", None)
+    result["has_more"] = more
+    return _ok(action=action, source=source, target=target, count=result.get("processed", 0), operation=result,
+               state=result.get("state"), has_more=more)
+
+
+@app.post("/api/tags/remove", tags=["organization"])
+def remove_organization_tag(body: OrganizationTagRemoveBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    denied = _org_permission(request, "tag:manage")
+    if denied:
+        return denied
+    action = body.action.strip().lower()
+    if action not in {"archive", "merge", "detach"}:
+        return _bad_request("action must be archive, merge, or detach")
+    try:
+        store = _store()
+        db = store._db
+        source_rec = organization.tag_definition(db, body.source)
+        if not source_rec:
+            return JSONResponse(status_code=404, content=_err("tag not found"))
+        source = str(source_rec["slug"])
+        target_rec = organization.tag_definition(db, body.target) if body.target else None
+        target = str(target_rec["slug"]) if target_rec else (organization.normalize_slug(body.target) if body.target else None)
+        if action == "merge" and (not target or target == source):
+            return _bad_request("merge requires a different target tag")
+        if action != "merge" and body.target:
+            return _bad_request("target is only valid for merge")
+        if action in {"merge", "detach"} and not organization.dual_write_enabled():
+            return JSONResponse(status_code=503, content=_err("organization dual-write must be enabled before tag merge or detach"))
+        if action == "merge":
+            organization.validate_tag_registry(db, [target], _access_context(request, allow_tag_manage=True))
+        source_names = list(dict.fromkeys([source, source_rec.get("label", ""), source_rec.get("name", ""), *(source_rec.get("aliases") or [])]))
+        context = _access_context(request, allow_tag_manage=True)
+        result = _run_tag_removal_batch(
+            db=db, store=store, request=request, body=body, source=source,
+            source_names=source_names, target=target, context=context,
+        )
+        if isinstance(result, dict) and result.get("ok") and result.get("state") == "complete":
+            _record_audit(request, action=f"organization.tag_{action}", resource_type="tag", resource_id=source,
+                          details={"target": target, "count": result.get("count", 0), "operation_id": (result.get("operation") or {}).get("id")})
+        return result
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except AccessDenied as exc:
+        return _forbidden(str(exc))
+    except (StoreError, NotFound) as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/views", tags=["organization"])
+def list_saved_views(request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    principal = _org_principal(identity)
+    try:
+        db = _store()._db
+        records = [dict(v) for v in db.saved_views.find({"archived_at": None}).sort("updated_at", -1)]
+        # Legacy rows without archived_at are active too.
+        records += [dict(v) for v in db.saved_views.find({"archived_at": {"$exists": False}}).sort("updated_at", -1)]
+        visible = []
+        seen = set()
+        for rec in records:
+            if rec.get("_id") in seen or not _view_visible(rec, identity, principal):
+                continue
+            if rec.get("visibility") == "workspace":
+                workspace_rec = db.workspaces.find_one({"slug": rec.get("workspace_slug")})
+                if workspace_rec and (workspace_rec.get("status") or workspace_rec.get("state")) in {"archived", "removing"}:
+                    continue
+            seen.add(rec.get("_id"))
+            rec.pop("_id", None)
+            visible.append(rec)
+        return _ok(views=visible)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.post("/api/views", tags=["organization"])
+def create_saved_view(body: SavedViewBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    principal = _org_principal(identity)
+    name = (body.name or "").strip()
+    visibility = (body.visibility or "private").strip().lower()
+    if not name or len(name) > 120 or visibility not in ("private", "workspace"):
+        return _bad_request("name is required (max 120 chars); visibility must be private or workspace")
+    identity = getattr(request.state, "auth", None)
+    try:
+        db = _store()._db
+        normalized_filters, validation = _org_normalize_view_filters(db, identity, body.filters)
+        if validation or normalized_filters is None:
+            return _bad_request(validation or "invalid saved-view filters")
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    workspace_slug = None
+    if visibility == "workspace":
+        denied = _org_permission(request, "workspace:manage")
+        if denied:
+            return denied
+        if not body.workspace:
+            return _bad_request("workspace is required for shared views")
+    try:
+        if body.workspace:
+            workspace_slug = organization.resolve_workspace(db, body.workspace)
+            if not workspace_slug or not _org_can_workspace(identity, workspace_slug):
+                return _forbidden("workspace is outside the caller's access")
+            workspace_record = db.workspaces.find_one({"slug": workspace_slug})
+            if visibility == "workspace" and workspace_record and (workspace_record.get("status") or "active") != "active":
+                return _bad_request("shared views require an active workspace")
+        if visibility == "workspace" and normalized_filters.get("workspace") not in (None, workspace_slug):
+            return _bad_request("shared view filters must stay within the view's workspace")
+        now = datetime.now(timezone.utc)
+        rec = {"id": uuid.uuid4().hex, "name": name, "owner_principal": principal,
+               "visibility": visibility, "workspace_slug": workspace_slug,
+               "filters": normalized_filters, "created_at": now, "updated_at": now, "archived_at": None}
+        if db.saved_views.find_one({"name": name, "owner_principal": principal, "visibility": visibility, "workspace_slug": workspace_slug, "archived_at": None}):
+            return JSONResponse(status_code=409, content=_err("view name already exists in this context"))
+        db.saved_views.insert_one(rec)
+        _record_audit(request, action="organization.view_create", resource_type="saved_view", resource_id=rec["id"], details={"visibility": visibility, "workspace": workspace_slug})
+        return _ok(view={k: v for k, v in rec.items() if k != "_id"})
+    except organization.OrganizationValidationError as exc:
+        return _bad_request(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/views/{view_id}", tags=["organization"])
+def get_saved_view(view_id: str, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    try:
+        db = _store()._db
+        rec = db.saved_views.find_one({"id": view_id})
+        if not rec or not _view_visible(rec, identity, _org_principal(identity)):
+            return JSONResponse(status_code=404, content=_err("view not found"))
+        if rec.get("visibility") == "workspace":
+            workspace_rec = db.workspaces.find_one({"slug": rec.get("workspace_slug")})
+            if workspace_rec and (workspace_rec.get("status") or workspace_rec.get("state")) in {"archived", "removing"}:
+                return JSONResponse(status_code=404, content=_err("view not found"))
+        rec.pop("_id", None)
+        return _ok(view=rec)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.patch("/api/views/{view_id}", tags=["organization"])
+def patch_saved_view(view_id: str, body: SavedViewBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    principal = _org_principal(identity)
+    try:
+        db = _store()._db
+        rec = db.saved_views.find_one({"id": view_id})
+        if not rec or not _view_visible(rec, identity, principal):
+            return JSONResponse(status_code=404, content=_err("view not found"))
+        if rec.get("visibility") == "workspace":
+            denied = _org_permission(request, "workspace:manage")
+            if denied:
+                return denied
+        updates = body.dict(exclude_unset=True)
+        if "filters" in updates:
+            normalized_filters, validation = _org_normalize_view_filters(db, identity, updates["filters"] or {})
+            if validation or normalized_filters is None:
+                return _bad_request(validation or "invalid saved-view filters")
+            if rec.get("visibility") == "workspace" and normalized_filters.get("workspace") not in (None, rec.get("workspace_slug")):
+                return _bad_request("shared view filters must stay within the view's workspace")
+            updates["filters"] = normalized_filters
+        if "visibility" in updates and updates["visibility"] != rec.get("visibility"):
+            return _bad_request("view visibility cannot be changed; create a new view")
+        if "workspace" in updates and updates["workspace"] != rec.get("workspace_slug"):
+            return _bad_request("view context is immutable; create a new view to move it")
+        updates.pop("workspace", None)
+        if "name" in updates:
+            updates["name"] = (updates["name"] or "").strip()
+            if not updates["name"] or len(updates["name"]) > 120:
+                return _bad_request("name is required (max 120 chars)")
+        updates["updated_at"] = datetime.now(timezone.utc)
+        db.saved_views.update_one({"id": view_id}, {"$set": updates})
+        _record_audit(request, action="organization.view_update", resource_type="saved_view", resource_id=view_id)
+        return _ok(view={k: v for k, v in {**rec, **updates}.items() if k != "_id"})
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.delete("/api/views/{view_id}", tags=["organization"])
+def delete_saved_view(view_id: str, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    principal = _org_principal(identity)
+    try:
+        db = _store()._db
+        rec = db.saved_views.find_one({"id": view_id})
+        if not rec or not _view_visible(rec, identity, principal):
+            return JSONResponse(status_code=404, content=_err("view not found"))
+        if rec.get("visibility") == "workspace":
+            denied = _org_permission(request, "workspace:manage")
+            if denied:
+                return denied
+        db.saved_views.delete_one({"id": view_id})
+        _record_audit(request, action="organization.view_delete", resource_type="saved_view", resource_id=view_id)
+        return _ok(deleted=True)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/organization", tags=["organization"])
+def organization_bootstrap(request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    principal = _org_principal(identity)
+    try:
+        store = _store()
+        db = store._db
+        workspaces = []
+        for rec in db.workspaces.find({"status": {"$ne": "archived"}}).sort("name", 1):
+            slug = str(rec.get("slug") or "")
+            if not _org_can_workspace(identity, slug):
+                continue
+            item = {k: v for k, v in rec.items() if k != "_id"}
+            item["count"] = store.count(workspace=slug, access=_access_context(request))
+            workspaces.append(item)
+        tags = [dict(r) for r in db.tag_definitions.find({"status": {"$ne": "archived"}}).sort("label", 1)]
+        allowed_tags = set(getattr(identity, "allowed_tag_slugs", None) or []) if identity is not None else set()
+        if allowed_tags:
+            tags = [tag for tag in tags if tag.get("slug") in allowed_tags]
+        for tag in tags:
+            tag.pop("_id", None)
+        views = list_saved_views(request)
+        views_data = views.get("views", []) if isinstance(views, dict) else []
+        migration_state = None
+        if identity is None or getattr(identity, "kind", "") == "admin":
+            state = db.schema_migrations.find_one({}, {"_id": 0, "plan_hash": 1, "state": 1, "phase": 1, "updated_at": 1}, sort=[("updated_at", -1)])
+            if state:
+                migration_state = state
+        return _ok(workspaces=workspaces, tags=tags, views=views_data,
+                   permissions=(getattr(identity, "permissions", None) or getattr(identity, "scopes", None) or []),
+                   workspace_access=getattr(identity, "workspace_access", "all") if identity else "all",
+                   migration_state=migration_state)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.get("/api/admin/organization/diagnostics", tags=["organization"])
+def organization_diagnostics(request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    if identity is not None and getattr(identity, "kind", "") != "admin":
+        return _forbidden("admin session required")
+    if identity is None and auth.is_enabled():
+        return _forbidden("admin session required")
+    try:
+        store = _store()
+        db = store._db
+        report = store.repair_report()
+        return _ok(
+            workspaces=db.workspaces.count_documents({}),
+            tags=db.tag_definitions.count_documents({}),
+            saved_views=db.saved_views.count_documents({}),
+            active_operations=list(db.organization_operations.find({"state": {"$in": ["running", "failed"]}}, {"_id": 0, "id": 1, "kind": 1, "state": 1, "processed": 1, "errors": 1}).limit(100)),
+            repair=report,
+        )
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
+
+
+@app.post("/api/admin/mutations/recover", tags=["organization"])
+def recover_organization_mutations(body: MutationRecoveryBody, request: Request) -> Any:
+    if not _org_api_on():
+        return _org_unavailable()
+    identity = getattr(request.state, "auth", None)
+    if identity is not None and getattr(identity, "kind", "") != "admin":
+        return _forbidden("admin session required")
+    if identity is None and auth.is_enabled():
+        return _forbidden("admin session required")
+    try:
+        result = _store().recover_mutations(body.memory_id)
+        _record_audit(request, action="organization.mutation_recovery", resource_type="memory",
+                      resource_id=body.memory_id, details={"recovered": len(result["recovered"]),
+                                                           "cleared": len(result["cleared"]),
+                                                           "errors": len(result["errors"])})
+        return _ok(**result)
+    except ConfigError as exc:
+        return _err(f"Not configured: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"{_type(exc).__name__}: {exc}")
 
 
 @app.post("/api/memories/bulk-edit", tags=["memories"], summary="Bulk edit memories")

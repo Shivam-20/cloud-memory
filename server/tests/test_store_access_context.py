@@ -6,6 +6,12 @@ from memory_mcp.access import AccessDenied, MemoryAccessContext
 from memory_mcp.web.api_tokens import AuthIdentity
 
 
+def _seed_tags(store, *tags: str) -> None:
+    for tag in tags:
+        slug = tag.casefold().replace(" ", "-")
+        store._db.tag_definitions.insert_one({"slug": slug, "name": tag, "status": "active"})
+
+
 def _context() -> MemoryAccessContext:
     return MemoryAccessContext(
         AuthIdentity(
@@ -26,6 +32,7 @@ def test_store_read_and_write_entrypoints_enforce_canonical_access(store, monkey
     s, _ = store
     monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
     monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    _seed_tags(s, "blue")
     allowed = s.store(
         content="alpha body", project="alpha", tags=["blue"], owner="tok_limited"
     )
@@ -69,6 +76,7 @@ def test_store_bulk_tags_history_and_purge_are_context_scoped(store, monkeypatch
     s, _ = store
     monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
     monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    _seed_tags(s, "blue")
     alpha = s.store(
         content="alpha original", project="alpha", tags=["blue"], owner="tok_limited"
     )
@@ -105,6 +113,7 @@ def test_tag_mutations_are_scoped_and_cannot_assign_blocked_tags(store, monkeypa
     s, _ = store
     monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
     monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    _seed_tags(s, "blue", "green")
     alpha = s.store(content="alpha", project="alpha", tags=["blue"])
     beta = s.store(content="beta", project="beta", tags=["blue"])
     access = _context()

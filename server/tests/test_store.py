@@ -129,6 +129,18 @@ def test_archived_workspaces_are_hidden_by_default_and_not_writable(store):
         s.update(memory["id"], workspace="old-team")
 
 
+def test_update_can_unassign_workspace_via_safe_versioned_path(store, monkeypatch):
+    s, fake_r2 = store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    created = s.store(content="assigned", workspace="alpha")
+    updated = s.update(created["id"], unassign_workspace=True)
+    assert updated["workspace_slug"] is None
+    assert updated["project"] is None
+    assert updated["organization_schema_version"] == 1
+    markdown = fake_r2.get_md(f"memories/{created['id']}.md")
+    assert "project: null" in markdown
+
+
 def test_tag_match_any_and_all(store):
     s, _ = store
     both = s.store(content="both tags", tags=["one", "two"])

@@ -9,7 +9,7 @@ Phase gates and rollback flags: [phased task list](1796416130083-phased-task-lis
 - [x] Phase 1 — additive organization fields, gated dual-write, indexes, migration CLI, resumable backfill, and parity verification.
 - [x] Workspace UI sample prototype reviewed; production UI remains untouched.
 
-## Next: Phase 2 — Authorization Prerequisite
+## Phase 2 — Authorization Prerequisite
 
 - [x] Define and validate `workspace:manage` and `tag:manage`; require `memory:read`, and do not imply `memory:write`.
   - Verified: `tests/test_api_tokens.py::test_management_scopes_require_read_without_implying_write`; existing `memory:read` tokens retain their scope list.
@@ -28,31 +28,30 @@ Phase gates and rollback flags: [phased task list](1796416130083-phased-task-lis
 - [x] Complete the authorization matrix and pass the Phase 2 gate before proceeding.
   - Verified: coverage includes admin, viewer/editor with and without explicit grants, own/all tokens, selected/all workspaces, OAuth, `__unassigned__`, and feature-flag-off legacy paths; full pytest passes with 11 environment/display-dependent skips.
 
-## Remaining phases (execute in order and honor each gate)
+## Completed: Phase 3 — Query / Write Semantics & Indexes
 
-### Phase 3 — Query and Write Semantics
+- [x] Workspace aliases/conflict rejection and archived-workspace filtering/write protection.
+- [x] Tag registry validation, manager-only unknown-tag creation, and `tag_match=any|all`.
+- [x] Omitted-field workspace defaults with structured warnings for blocked defaults.
+- [x] Explicit index verification, canonical coverage, zero-drift parity, and full pytest gate.
 
-- [ ] Add workspace alias resolution and conflicting `workspace`/legacy `project` rejection.
-- [ ] Enforce archived-workspace defaults and reject writes/moves into archived workspaces.
-- [ ] Validate tags against the registry; support `tag_match=any|all` with `any` as the compatibility default.
-- [ ] Apply workspace defaults only to omitted fields and return structured warnings for blocked defaults.
-- [ ] Add/verify compound indexes and a canonical coverage scan.
-- [ ] Gate: shadow parity for every surface query is zero; full test suite passes.
+## Completed: Phase 4 — Management Services & HTTP
 
-### Phase 4 — Management Services and HTTP
+- [x] Workspace CRUD/archive/unarchive, dry-run removal, bounded resumable archive/reassign/unassign operations, grant cleanup, and shared-view reconciliation.
+- [x] Tag registry CRUD and bounded resumable archive/merge/detach; legacy routes return deprecation guidance and remain permission-compatible.
+- [x] Private/shared saved-view CRUD, filter validation, access filtering, and organization bootstrap.
+- [x] Leased/versioned idempotent operations, audited changes/migration runs, and admin-only diagnostics/hash-verified mutation recovery.
+- [x] API scope mapping, contract/permission tests, retries after injected partial failure, and full pytest gate.
 
-- [ ] Implement workspace CRUD/archive and resumable archive/reassign/unassign removal.
-- [ ] Implement tag registry CRUD and archive/merge/detach with legacy-route compatibility and warnings.
-- [ ] Implement private/workspace-shared saved-view CRUD and access-filtered organization bootstrap.
-- [ ] Add leased/idempotent operations, audit events, and admin-only hash-verified diagnostics/recovery.
-- [ ] Gate: API contracts, authorization, retries, and partial-failure tests pass.
+## Completed: Phase 5 — CLI & MCP Parity
 
-### Phase 5 — CLI and MCP Parity
+- [x] Added CLI workspace, registry-aware tag, saved-view, and bounded bulk-edit commands; old tag rename/delete commands use registry-aware resumable operations when enabled.
+- [x] Added `--workspace` to store/update/search/list/bulk and `--tag-match any|all` to search/list. `tag_match` is query-only; project remains compatible.
+- [x] Added MCP workspace/tag/view management tools; remote calls enforce management scopes independently from memory write scopes. Existing MCP store/search/list support workspace/project and tag matching.
+- [x] Preserved reviewed-hash organization migration and explicit mutation-recovery CLI paths; documented normalization, `__unassigned__`, permissions, and opt-in OAuth scopes/consent.
+- [x] Focused CLI/MCP/OAuth/API-guide tests and full pytest gate pass.
 
-- [ ] Add workspace, registry-aware tag, and saved-view management commands/tools.
-- [ ] Extend search/list/store/bulk with workspace and tag-match inputs while retaining project compatibility.
-- [ ] Document permissions, normalization, and `__unassigned__`; map OAuth scopes as opt-in only.
-- [ ] Gate: CLI/MCP contract and scope-denial tests pass.
+## Next: Phase 6 — Production State Safety
 
 ### Phase 6 — Production State Safety
 

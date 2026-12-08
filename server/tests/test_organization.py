@@ -119,6 +119,80 @@ def test_legacy_project_reads_remain_authoritative_during_shadow_mode(store, mon
     assert memory_store.list(project="canonical-name") == []
 
 
+def test_canonical_tag_writes_require_registry_or_tag_manage(store, monkeypatch) -> None:
+    from memory_mcp.access import AccessDenied, MemoryAccessContext
+    from memory_mcp.organization import OrganizationValidationError
+    from memory_mcp.web.api_tokens import AuthIdentity
+
+    memory_store, _ = store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    reader = MemoryAccessContext(AuthIdentity(
+        kind="token", name="writer", scopes=["memory:read", "memory:write"],
+        token_id="writer", memory_access="all", workspace_access="all",
+    ))
+    with pytest.raises(OrganizationValidationError, match="unknown tag"):
+        memory_store.store(content="body", tags=["New Tag"], access=reader)
+
+    manager = MemoryAccessContext(AuthIdentity(
+        kind="token", name="manager", scopes=["memory:read", "memory:write", "tag:manage"],
+        token_id="manager", memory_access="all", workspace_access="all",
+    ))
+    saved = memory_store.store(content="body", tags=["New Tag"], access=manager)
+    assert saved["tag_slugs"] == ["new-tag"]
+    assert memory_store._db.tag_definitions.find_one({"slug": "new-tag"})["status"] == "active"
+
+    memory_store._db.tag_definitions.update_one(
+        {"slug": "new-tag"}, {"$set": {"status": "archived"}}
+    )
+    with pytest.raises(OrganizationValidationError, match="archived"):
+        memory_store.store(content="another body", tags=["New Tag"], access=manager)
+
+
+def test_registry_tag_alias_writes_canonical_slug(store, monkeypatch) -> None:
+    memory_store, _fake_r2 = store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    memory_store._db.tag_definitions.insert_one({
+        "slug": "canonical-tag", "label": "Current label", "aliases": ["Legacy Label"], "status": "active",
+    })
+    created = memory_store.store(content="alias", tags=["Legacy Label"])
+    doc = memory_store._coll.find_one({"_id": created["id"]})
+    assert doc["tags"] == ["canonical-tag"]
+    assert doc["tag_slugs"] == ["canonical-tag"]
+    updated = memory_store.update(created["id"], tags=["Legacy Label"])
+    assert updated["tags"] == ["canonical-tag"]
+
+
+def test_workspace_defaults_apply_only_when_omitted_and_report_blocked_values(store, monkeypatch) -> None:
+    from memory_mcp.access import AccessDenied, MemoryAccessContext
+    from memory_mcp.web.api_tokens import AuthIdentity
+
+    memory_store, _ = store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    memory_store._db.workspaces.insert_one({
+        "slug": "alpha", "status": "active", "default_scope": "project",
+        "default_tags": ["blue"],
+    })
+    memory_store._db.tag_definitions.insert_many([
+        {"slug": "blue", "name": "Blue", "status": "active"},
+        {"slug": "red", "name": "Red", "status": "active"},
+    ])
+    restricted = MemoryAccessContext(AuthIdentity(
+        kind="token", name="writer", scopes=["memory:read", "memory:write"],
+        token_id="writer", memory_access="all", workspace_access="selected",
+        allowed_workspaces=["alpha"], allowed_tags=["red"], allowed_tag_slugs=["red"],
+        allowed_memory_scopes=["global"],
+    ))
+    created = memory_store.store(content="defaults", workspace="alpha", access=restricted)
+    assert created["scope"] == "global"
+    assert created["tags"] == []
+    assert created["warnings"][0]["code"] == "default_not_allowed"
+    with pytest.raises(AccessDenied):
+        memory_store.store(content="explicit", workspace="alpha", tags=["blue"], access=restricted)
+
+
 def test_memory_index_doc_has_additive_canonical_fields(cfg) -> None:
     from datetime import datetime, timezone
 

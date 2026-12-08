@@ -405,11 +405,44 @@ class MemoryStore:
 
         if not schema.is_valid_type(type):
             raise StoreError(f"invalid type: {type!r}")
-        scope = scope or self.default_scope
-        if not schema.is_valid_scope(scope):
-            raise StoreError(f"invalid scope: {scope!r}")
         resolved_workspace = self.resolve_workspace_input(workspace, project)
         organization.assert_workspace_writable(self._db, resolved_workspace)
+        warnings: List[Dict[str, str]] = []
+        workspace_def = (
+            self._db["workspaces"].find_one({"slug": resolved_workspace})
+            if resolved_workspace else None
+        )
+        if scope is None:
+            default_scope = (workspace_def or {}).get("default_scope")
+            scope = default_scope if schema.is_valid_scope(default_scope) else self.default_scope
+            if default_scope and scope != default_scope:
+                warnings.append({"field": "scope", "code": "invalid_default", "message": "Workspace default scope was ignored."})
+            elif default_scope and access is not None:
+                try:
+                    access.assert_write({
+                        "project": resolved_workspace, "workspace_slug": resolved_workspace,
+                        "scope": scope, "tags": [], **organization.canonical_fields(resolved_workspace, []),
+                    })
+                except AccessDenied:
+                    scope = self.default_scope
+                    warnings.append({"field": "scope", "code": "default_not_allowed", "message": "Workspace default scope was omitted because it is not allowed for this principal."})
+        if tags is None:
+            tags = list((workspace_def or {}).get("default_tags") or [])
+            if access is not None and tags:
+                allowed_defaults: List[str] = []
+                for default_tag in tags:
+                    try:
+                        access.assert_write({
+                            "project": resolved_workspace, "workspace_slug": resolved_workspace,
+                            "scope": scope, "tags": [default_tag],
+                            **organization.canonical_fields(resolved_workspace, [default_tag]),
+                        })
+                        allowed_defaults.append(default_tag)
+                    except AccessDenied:
+                        warnings.append({"field": "tags", "code": "default_not_allowed", "message": f"Workspace default tag '{default_tag}' was omitted because it is not allowed for this principal."})
+                tags = allowed_defaults
+        if not schema.is_valid_scope(scope):
+            raise StoreError(f"invalid scope: {scope!r}")
         write_project = (
             resolved_workspace
             if workspace is not None or organization.dual_write_enabled()
@@ -430,23 +463,25 @@ class MemoryStore:
             access.require("memory:write")
             if organization.auth_enabled() and not dual_write:
                 raise AccessDenied("canonical organization dual-write must be enabled before writes")
-            auth_fields = organization.canonical_fields(write_project, list(tags or []))
+        if organization.auth_enabled() and dual_write:
+            tags = organization.validate_tag_registry(self._db, list(tags or []), access)
+        org_fields = (
+            organization.canonical_fields(write_project, list(tags or []))
+            if dual_write
+            else {}
+        )
+        if access is not None:
             access.assert_write({
                 "project": write_project,
                 "scope": scope,
                 "tags": list(tags or []),
-                **auth_fields,
+                **org_fields,
             })
             if (
                 getattr(access.identity, "kind", None) != "admin"
                 and getattr(access.identity, "memory_access", "own") == "own"
             ):
                 owner = access.write_owner()
-        org_fields = (
-            organization.canonical_fields(write_project, list(tags or []))
-            if dual_write
-            else {}
-        )
         stored_project = org_fields.get("workspace_slug") if dual_write else write_project
         stored_tags = org_fields.get("tag_slugs", list(tags or []))
         meta = {
@@ -541,7 +576,10 @@ class MemoryStore:
                     "store: retaining orphan R2 object %s for `memory repair`", key
                 )
             raise StoreError(f"Failed to index memory {mid}") from None
-        return schema.public_view(doc)
+        result = schema.public_view(doc)
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     # ── Search ───────────────────────────────────────────────────────
     def _preview(self, doc: Dict[str, Any], *, with_score: bool = False) -> Dict[str, Any]:
@@ -973,6 +1011,7 @@ class MemoryStore:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         workspace: Optional[str] = None,
+        unassign_workspace: bool = False,
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
@@ -1018,7 +1057,10 @@ class MemoryStore:
             raise StoreError(f"invalid scope: {scope!r}")
 
         dual_write = organization.dual_write_enabled()
-        if workspace is not None or project is not None:
+        if unassign_workspace:
+            requested_workspace = None
+            requested_project = None
+        elif workspace is not None or project is not None:
             requested_workspace = self.resolve_workspace_input(workspace, project)
             organization.assert_workspace_writable(self._db, requested_workspace)
             requested_project = (
@@ -1030,6 +1072,10 @@ class MemoryStore:
                 requested_workspace = self.resolve_workspace_input(None, doc.get("project"))
             requested_project = doc.get("project")
         requested_tags = list(tags) if tags is not None else list(doc.get("tags") or [])
+        if access is not None and organization.auth_enabled() and dual_write and tags is not None:
+            access.require("memory:write")
+        if organization.auth_enabled() and dual_write and tags is not None:
+            requested_tags = organization.validate_tag_registry(self._db, requested_tags, access)
         requested_org_fields = (
             organization.canonical_fields(requested_workspace, requested_tags)
             if dual_write
@@ -1038,14 +1084,14 @@ class MemoryStore:
         if access is not None:
             access.require("memory:write")
             if organization.auth_enabled():
-                if not dual_write and (project is not None or workspace is not None or tags is not None):
+                if not dual_write and (project is not None or workspace is not None or tags is not None or unassign_workspace):
                     raise AccessDenied("canonical organization dual-write must be enabled before organization edits")
                 auth_fields = organization.canonical_fields(requested_workspace, requested_tags)
-                if project is None and workspace is None and "workspace_slug" in doc:
+                if not unassign_workspace and project is None and workspace is None and "workspace_slug" in doc:
                     auth_fields["workspace_slug"] = doc.get("workspace_slug")
                 if tags is None and "tag_slugs" in doc:
                     auth_fields["tag_slugs"] = list(doc.get("tag_slugs") or [])
-                if not dual_write and project is None and workspace is None and tags is None:
+                if not dual_write and project is None and workspace is None and tags is None and not unassign_workspace:
                     auth_fields["organization_schema_version"] = doc.get("organization_schema_version", 0)
                 access.assert_write({
                     "project": (requested_workspace if organization.auth_enabled() else requested_project),
@@ -1055,9 +1101,11 @@ class MemoryStore:
                 })
         # Existing raw project/tag spellings survive content-only edits. An
         # explicit organization edit writes canonical slugs in frontmatter too.
-        if workspace is not None and not dual_write:
+        if unassign_workspace:
+            project = None
+        elif workspace is not None and not dual_write:
             project = requested_workspace
-        if dual_write and (project is not None or workspace is not None):
+        if dual_write and (project is not None or workspace is not None or unassign_workspace):
             project = requested_org_fields["workspace_slug"]
         if dual_write and tags is not None:
             tags = requested_org_fields["tag_slugs"]
@@ -1067,7 +1115,7 @@ class MemoryStore:
             "type": type if type is not None else doc.get("type", schema.DEFAULT_TYPE),
             "tags": list(tags) if tags is not None else doc.get("tags", []),
             "scope": scope if scope is not None else doc.get("scope", schema.DEFAULT_SCOPE),
-            "project": project if project is not None else doc.get("project"),
+            "project": None if unassign_workspace else (project if project is not None else doc.get("project")),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
             "owner": doc.get("owner"),
@@ -1108,7 +1156,7 @@ class MemoryStore:
             "updated_at": now,
         }
         update_set.update(org_fields)
-        if project is not None or workspace is not None:
+        if project is not None or workspace is not None or unassign_workspace:
             update_set["project"] = project
         if agent is not None:
             update_set["agent"] = agent

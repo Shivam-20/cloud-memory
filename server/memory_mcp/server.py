@@ -27,6 +27,7 @@ from .access import (
 )
 from .config import Config, ConfigError
 from . import organization
+from .organization_service import OrganizationService
 from .store import MemoryStore, NotFound
 
 log = logging.getLogger(__name__)
@@ -124,7 +125,8 @@ def create_server() -> MCPServer:
             type: One of note, fact, decision, task, preference, reference, code, conversation.
             tags: Optional list of tags.
             scope: global | project | agent | user (default: global).
-            project: Project identifier (auto-detected from cwd if omitted by the client).
+            workspace: Canonical workspace slug or retained project alias. On authenticated remote calls, workspace access and memory:write are both enforced.
+            project: Legacy workspace identifier; clients may not provide conflicting project and workspace values. Omit both to leave the memory unassigned (local CLI may infer its cwd workspace).
             agent: Which tool/agent is writing (e.g. "claude").
             source: Origin URL or file path.
             metadata: Freeform key/value extras.
@@ -139,7 +141,9 @@ def create_server() -> MCPServer:
         }
         resolved_workspace = store.resolve_workspace_input(workspace, project)
         if organization.auth_enabled():
-            values.update(organization.canonical_fields(resolved_workspace, list(tags or [])))
+            normalized_tags = organization.resolve_tag_slugs(store._db, list(tags or []))
+            values["tags"] = normalized_tags
+            values.update(organization.canonical_fields(resolved_workspace, normalized_tags))
         assert_write_allowed(identity, values)
         return _json(
             store.store(
@@ -176,8 +180,10 @@ def create_server() -> MCPServer:
 
         Args:
             query: Search text. Empty query returns recent items.
-            tags: Only match memories with any of these tags.
-            scope / project / type: Optional filters.
+            tags: Tag filters; matching semantics are controlled by tag_match.
+            tag_match: "any" (OR, compatibility default) or "all" (AND).
+            workspace: Canonical workspace slug, retained project alias, or "__unassigned__" filter.
+            scope / project / type: Optional filters; project is the legacy workspace filter.
             limit: Max results (1–200, default 20).
             mode: keyword (full-text), semantic (meaning / embeddings),
                 or hybrid (default: both, RRF). Semantic/hybrid fall back to
@@ -247,7 +253,7 @@ def create_server() -> MCPServer:
     ) -> str:
         """Update an existing memory. Rewrites the R2 .md and updates the index.
 
-        Only provided fields are changed; omitted fields keep their current value.
+        Only provided fields are changed; omitted fields keep their current value. Workspace changes require access to the target workspace and memory:write; project remains the compatibility field.
         """
         store, doc, identity = _visible_memory(memory_id)
         resolved_workspace = store.resolve_workspace_input(
@@ -262,6 +268,7 @@ def create_server() -> MCPServer:
             "tags": list(tags if tags is not None else (doc.get("tags") or [])),
         }
         if organization.auth_enabled():
+            values["tags"] = organization.resolve_tag_slugs(store._db, values["tags"])
             values.update(organization.canonical_fields(resolved_workspace, values["tags"]))
         assert_write_allowed(identity, values)
         return _json(
@@ -317,7 +324,10 @@ def create_server() -> MCPServer:
         """List memories by filter (no full-text). Newest first.
 
         Args:
-            tags / scope / project / type: Optional filters.
+            tags: Optional tag filter list.
+            tag_match: "any" (OR, compatibility default) or "all" (AND).
+            workspace: Canonical workspace slug, retained project alias, or "__unassigned__" filter.
+            scope / project / type: Optional filters; project is the legacy workspace filter.
             status: "active" (default) | "archived" | "all".
             limit: Max results (1–500, default 50).
         """
@@ -350,6 +360,139 @@ def create_server() -> MCPServer:
                 access=_access_context(),
             )
         )
+
+    # ── Organization management ───────────────────────────────────────
+    def _organization_service() -> OrganizationService:
+        identity = _require_identity()
+
+        def audit_callback(**kwargs: Any) -> None:
+            try:
+                from .web.audit import AuditEvent, AuditStore
+                actor_kind = "system" if identity is None else ("token" if getattr(identity, "kind", "") == "token" else "admin")
+                actor_name = "local" if identity is None else str(getattr(identity, "name", "") or "unknown")
+                AuditStore(Config.load(allow_partial=True)).record(
+                    AuditEvent(actor_kind=actor_kind, actor_name=actor_name,
+                               token_id=getattr(identity, "token_id", None), **kwargs)
+                )
+            except Exception:  # noqa: BLE001 — audit is best effort
+                log.debug("organization MCP audit skipped", exc_info=True)
+
+        return OrganizationService(_store_obj(), identity=identity, audit=audit_callback)
+
+    @mcp.tool()
+    def memory_workspace_list(include_archived: bool = False) -> str:
+        """List accessible workspaces (organization tools require MEMORY_ORG_API=1). Restricted tokens see only allowed workspaces."""
+        return _json(_organization_service().list_workspaces(include_archived=include_archived))
+
+    @mcp.tool()
+    def memory_workspace_show(workspace: str) -> str:
+        """Show a workspace by normalized slug or legacy project alias; requires MEMORY_ORG_API=1."""
+        service = _organization_service()
+        return _json(service.get_workspace(workspace))
+
+    @mcp.tool()
+    def memory_workspace_create(
+        slug: str, name: str, description: str = "", color: Optional[str] = None,
+        icon: Optional[str] = None, pinned_tags: Optional[List[str]] = None,
+        default_tags: Optional[List[str]] = None, default_scope: Optional[str] = None,
+    ) -> str:
+        """Create a workspace; requires MEMORY_ORG_API=1, workspace:manage, and unrestricted/admin workspace access.
+
+        Slugs normalize to lowercase kebab form. Reserved `__unassigned__` is only a filter sentinel,
+        never a real workspace. This permission does not grant memory:write or target-workspace access.
+        """
+        return _json(_organization_service().create_workspace(
+            slug, name, description=description, color=color, icon=icon,
+            pinned_tags=pinned_tags, default_tags=default_tags, default_scope=default_scope,
+        ))
+
+    @mcp.tool()
+    def memory_workspace_update(workspace: str, updates: Dict[str, Any]) -> str:
+        """Update workspace metadata/defaults; requires MEMORY_ORG_API=1, workspace:manage, and workspace access."""
+        return _json(_organization_service().update_workspace(workspace, updates))
+
+    @mcp.tool()
+    def memory_workspace_archive(workspace: str, archived: bool = True) -> str:
+        """Archive/unarchive a workspace definition (does not archive memories); requires MEMORY_ORG_API=1 and workspace:manage."""
+        return _json(_organization_service().set_workspace_archived(workspace, archived))
+
+    @mcp.tool()
+    def memory_workspace_remove(
+        workspace: str, action: str, idempotency_key: str, target: Optional[str] = None,
+        dry_run: bool = False, batch_size: int = 100,
+    ) -> str:
+        """Dry-run or continue bounded archive/reassign/unassign; requires MEMORY_ORG_API=1 and workspace:manage.
+
+        Reassign/unassign requires MEMORY_ORG_DUAL_WRITE=1. Repeat with the same idempotency key
+        while has_more=true. Source grants are removed; target access is never granted implicitly.
+        """
+        return _json(_organization_service().remove_workspace(
+            workspace, action=action, target=target, dry_run=dry_run,
+            idempotency_key=idempotency_key, batch_size=batch_size,
+        ))
+
+    @mcp.tool()
+    def memory_tag_list() -> str:
+        """List registered tags visible to this principal and access-filtered counts; requires MEMORY_ORG_API=1."""
+        identity = _require_identity()
+        service = _organization_service()
+        counts = _store_obj().list_tags(
+            owner=memory_owner(identity), constraint=memory_constraint(identity), access=_access_context()
+        )
+        return _json({"definitions": service.list_tags(), "counts": counts})
+
+    @mcp.tool()
+    def memory_tag_create(label: str, slug: Optional[str] = None, description: str = "", color: Optional[str] = None) -> str:
+        """Create a registry tag; requires MEMORY_ORG_API=1 and tag:manage. The slug is normalized and immutable."""
+        return _json(_organization_service().create_tag(label, slug=slug, description=description, color=color))
+
+    @mcp.tool()
+    def memory_tag_update(tag: str, updates: Dict[str, Any]) -> str:
+        """Update a tag label/description/color; requires MEMORY_ORG_API=1, tag:manage, and tag access."""
+        return _json(_organization_service().update_tag(tag, updates))
+
+    @mcp.tool()
+    def memory_tag_remove(
+        tag: str, action: str, target: Optional[str] = None, dry_run: bool = False,
+        idempotency_key: Optional[str] = None, batch_size: int = 100,
+    ) -> str:
+        """Archive, merge, or detach a registry tag; requires MEMORY_ORG_API=1 and tag:manage.
+
+        Merge/detach require MEMORY_ORG_DUAL_WRITE=1. Repeat with the same idempotency key
+        while has_more=true. Existing references are preserved on archive.
+        """
+        return _json(_organization_service().remove_tag(
+            tag, action=action, target_value=target, dry_run=dry_run,
+            idempotency_key=idempotency_key, batch_size=batch_size,
+        ))
+
+    @mcp.tool()
+    def memory_views() -> str:
+        """List private views owned by this principal and accessible shared views; requires MEMORY_ORG_API=1."""
+        return _json(_organization_service().list_views())
+
+    @mcp.tool()
+    def memory_view_create(
+        name: str, visibility: str = "private", workspace: Optional[str] = None,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Create a private view or a shared view (requires MEMORY_ORG_API=1; shared visibility also requires workspace:manage).
+
+        Filter tags/workspaces are normalized and access-checked; shared filters cannot escape their workspace.
+        """
+        return _json(_organization_service().create_view(
+            name, visibility=visibility, workspace=workspace, filters=filters
+        ))
+
+    @mcp.tool()
+    def memory_view_update(view_id: str, name: Optional[str] = None, filters: Optional[Dict[str, Any]] = None) -> str:
+        """Update an owned private view; requires MEMORY_ORG_API=1, and shared views additionally require workspace:manage."""
+        return _json(_organization_service().update_view(view_id, name=name, filters=filters))
+
+    @mcp.tool()
+    def memory_view_delete(view_id: str) -> str:
+        """Delete an owned private view; requires MEMORY_ORG_API=1, and shared views additionally require workspace:manage."""
+        return _json(_organization_service().delete_view(view_id))
 
     # ── Tool Change Capability & Notifications ───────────────────────
     # Advertise tools.listChanged per MCP specification and provide

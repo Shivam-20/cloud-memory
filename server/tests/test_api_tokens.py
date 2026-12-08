@@ -131,6 +131,14 @@ def test_required_scope_map() -> None:
     assert auth_mod.required_scope("GET", "/api/mcp") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/mcp/") == "memory:read"
     assert auth_mod.required_scope("POST", "/api/mcp/session") == "memory:read"
+    assert auth_mod.required_scope("GET", "/api/workspaces") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/workspaces/alpha/remove") == "memory:read"
+    assert auth_mod.required_scope("POST", "/api/tags") == "tag:manage"
+    assert auth_mod.required_scope_policy("POST", "/api/tags/remove") == ("tag:manage",)
+    assert auth_mod.required_scope("GET", "/api/views/123") == "memory:read"
+    assert auth_mod.required_scope("PATCH", "/api/views/123") == "memory:read"
+    assert auth_mod.required_scope("GET", "/api/organization") == "memory:read"
+    assert auth_mod.required_scope("GET", "/api/admin/organization/diagnostics") == "__admin_cookie__"
 
 
 def test_mcp_tool_scope_escalation() -> None:
@@ -193,6 +201,13 @@ def test_mcp_tool_scope_batch_uses_strictest_scope() -> None:
     )
     assert auth_mod.mcp_tool_scope(json.dumps(batch).encode()) == "memory:delete"
     assert auth_mod.mcp_tool_scope(b"[]") is None
+
+
+def test_mcp_organization_tool_scopes_preserve_independent_capabilities() -> None:
+    one = {"method": "tools/call", "params": {"name": "memory_workspace_create"}}
+    two = {"method": "tools/call", "params": {"name": "memory_tag_create"}}
+    assert auth_mod.mcp_tool_scopes(json.dumps(one).encode()) == {"workspace:manage"}
+    assert auth_mod.mcp_tool_scopes(json.dumps([one, two]).encode()) == {"workspace:manage", "tag:manage"}
 
 
 def test_mcp_allowed_hosts_is_configurable(monkeypatch) -> None:
