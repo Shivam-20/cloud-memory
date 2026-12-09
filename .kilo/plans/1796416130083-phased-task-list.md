@@ -105,10 +105,10 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 ## Phase 6 — Production State Safety
 
-- [ ] One serializer/parser for all Memories URL state: `workspace, tags, tag_match, status, mode, sort, view`
-- [ ] Selection clears on workspace / filter / saved-view / page change
-- [ ] Fix invalid nested `<button><input checkbox>` while touching list
-- [ ] (Gate) `#/memories/:id?...` round-trip + selection-clear tests
+- [x] One serializer/parser for all Memories URL state: `workspace, tags, tag_match, status, mode, sort, view`
+- [x] Selection clears on workspace / filter / saved-view / page change
+- [x] Fix invalid nested `<button><input checkbox>` while touching list
+- [x] (Gate) `#/memories/:id?...` round-trip + selection-clear tests
 
 **Rollback:** feature-flagged router.
 
@@ -116,8 +116,8 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 ## Phase 7 — Sample Prototype & Approval (parallel)
 
-- [ ] Modify only `sample-design.html` + `sample-design.css`: Memories-local library sidebar, workspace switching, tag any/all, private/shared views, compact selectors on Dashboard/Graph/Store, bulk bar, removal choices
-- [ ] Mobile sheet; light/dark; empty/loading/error; long names; many items; archived; restricted-user views
+- [x] Modify only `sample-design.html` + `sample-design.css`: Memories-local library sidebar, workspace switching, tag any/all, private/shared views, compact selectors on Dashboard/Graph/Store, bulk bar, removal choices
+- [x] Mobile sheet; light/dark; empty/loading/error; long names; many items; archived; restricted-user views
 - [ ] (Gate) explicit approval on `/sample` before any production UI change
 
 ---

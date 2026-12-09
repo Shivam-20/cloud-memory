@@ -4430,6 +4430,7 @@ _ASSET_FILES = (
     "redesign.css",
     "reading-room.css",
     "app.js",
+    "memory-route-state.js",
     "sw.js",
     "manifest.webmanifest",
 )

@@ -198,7 +198,7 @@
         </div></div>
       </details>
 
-      <details class="phase current" data-phase="3" open>
+      <details class="phase complete" data-phase="3" open>
         <summary><span class="phase-num">03</span><span class="phase-title"><strong>Query / write semantics &amp; indexes</strong><small>Current focus · resolve workspace context consistently across reads and writes.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
         <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
           <label class="task"><input type="checkbox" checked><span>Resolve legacy project aliases to canonical workspaces; reject conflicting workspace and project inputs.</span><small>Verified in MemoryStore and REST tests.</small></label>
@@ -234,21 +234,21 @@
         </div></div>
       </details>
 
-      <details class="phase" data-phase="6">
+      <details class="phase complete" data-phase="6" open>
         <summary><span class="phase-num">06</span><span class="phase-title"><strong>Production state safety</strong><small>Keep workspace, filters, views, and selection state predictable in the URL.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
         <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
-          <label class="task"><input type="checkbox"><span>Serialize and parse workspace, tags, tag match, status, mode, sort, and view in one place.</span></label>
-          <label class="task"><input type="checkbox"><span>Clear selection when workspace, filters, saved view, or page changes.</span></label>
-          <label class="task"><input type="checkbox"><span>Fix nested interactive controls and verify URL round-trip behavior.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Serialize and parse workspace, tags, tag match, status, mode, sort, and view in one place.</span><small>memory-route-state.js; Node round-trip tests 9/9.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Clear selection when workspace, filters, saved view, or page changes.</span><small>Verified in Chromium incl. back/forward; refresh/detail keep selection.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Fix nested interactive controls and verify URL round-trip behavior.</span><small>Rows are list items with sibling controls; browser checks 36/36.</small></label>
         </div></div>
       </details>
 
-      <details class="phase" data-phase="7">
+      <details class="phase current" data-phase="7" open>
         <summary><span class="phase-num">07</span><span class="phase-title"><strong>Sample prototype &amp; approval</strong><small>Design and review organization workflows before touching production UI.</small></span><span class="phase-meta"><span class="phase-count"></span><span class="badge"></span></span></summary>
         <div class="phase-body"><div class="phase-progress"><span></span></div><div class="tasks">
-          <label class="task"><input type="checkbox"><span>Build the workspace library, filters, saved views, bulk actions, and removal choices in sample assets only.</span></label>
-          <label class="task"><input type="checkbox"><span>Cover mobile, themes, permission states, empty/loading/error, archived, and long-name states.</span></label>
-          <label class="task"><input type="checkbox"><span>Review the sample at desktop and mobile widths; obtain explicit approval.</span></label>
+          <label class="task"><input type="checkbox" checked><span>Build the workspace library, filters, saved views, bulk actions, and removal choices in sample assets only.</span><small>Fake create/edit/store/view and safe removal dialogs are interactive.</small></label>
+          <label class="task"><input type="checkbox" checked><span>Cover mobile, themes, permission states, empty/loading/error, archived, and long-name states.</span><small>Verified 360/768/1440, light/dark, restricted, and all state presets.</small></label>
+          <label class="task"><input type="checkbox"><span>Review the sample at desktop and mobile widths; obtain explicit approval.</span><small>Preview: http://127.0.0.1:8765/sample-design.html · production remains untouched.</small></label>
         </div></div>
       </details>
 

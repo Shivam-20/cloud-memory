@@ -17,6 +17,7 @@
       <button type="button" class="btn btn--ghost btn--xs" id="demo-skeleton">Toggle skeletons</button>
       <button type="button" class="btn btn--ghost btn--xs" id="demo-cmd">Command palette (⌘K)</button>
       <button type="button" class="btn btn--ghost btn--xs" id="demo-tour">Tour step 1</button>
+      <label class="demo-ctl"><span class="demo-ctl-label">state</span><select id="org-demo-state" aria-label="Preview organization state"><option value="standard">Standard</option><option value="loading">Loading</option><option value="empty">Empty</option><option value="error">Error</option><option value="archived">Archived</option><option value="many">Many + long names</option><option value="restricted">Restricted user</option></select></label>
       <span class="demo-ctl" role="group" aria-label="Nav redesign demo">
         <span class="demo-ctl-label">nav</span>
         <span class="demo-ctl-note">rubber stamps</span>
@@ -379,7 +380,7 @@
             </div>
             <div class="org-bulk-bar" role="region" aria-label="Bulk organization actions">
               <strong>2 memories selected</strong>
-              <button type="button">Move to…</button><button type="button">Add tags…</button><button type="button">Archive</button><button type="button" class="org-bulk-more">More actions</button>
+              <button type="button" data-org-action="bulk-move">Move to…</button><button type="button" data-org-action="bulk-tags">Add tags…</button><button type="button" data-org-action="bulk-archive">Archive</button><button type="button" class="org-bulk-more" data-org-action="bulk-more">More actions</button>
               <span class="org-bulk-note">Selection clears when workspace or filters change</span>
             </div>
 
@@ -393,14 +394,14 @@
                   <button type="button" class="org-nav-item is-active" data-workspace="All workspaces" aria-current="page"><span aria-hidden="true">▦</span> All memories <span class="org-nav-count">1,925</span></button>
                   <button type="button" class="org-nav-item" data-workspace="Unassigned"><span aria-hidden="true">○</span> Unassigned <span class="org-nav-count">182</span></button>
                 </nav>
-                <div class="org-section-head"><span>WORKSPACES</span><button type="button" class="org-icon-action" aria-label="Create workspace">＋</button></div>
+                <div class="org-section-head"><span>WORKSPACES</span><button type="button" class="org-icon-action" aria-label="Create workspace" data-org-action="workspace-create">＋</button></div>
                 <nav class="org-nav" aria-label="Workspaces">
                   <button type="button" class="org-nav-item is-current" data-workspace="Product"><span class="org-color-dot org-color-dot--blue"></span> Product <span class="org-nav-count">684</span></button>
                   <button type="button" class="org-nav-item" data-workspace="Research"><span class="org-color-dot org-color-dot--green"></span> Research <span class="org-nav-count">318</span></button>
                   <button type="button" class="org-nav-item" data-workspace="Personal"><span class="org-color-dot org-color-dot--amber"></span> Personal <span class="org-nav-count">147</span></button>
                   <button type="button" class="org-nav-item" data-workspace="Platform"><span class="org-color-dot org-color-dot--violet"></span> Platform <span class="org-nav-count">92</span></button>
                 </nav>
-                <div class="org-section-head"><span>SAVED VIEWS</span><button type="button" class="org-icon-action" aria-label="Save current view">＋</button></div>
+                <div class="org-section-head"><span>SAVED VIEWS</span><button type="button" class="org-icon-action" aria-label="Save current view" data-org-action="view-create">＋</button></div>
                 <nav class="org-nav" aria-label="Saved views">
                   <button type="button" class="org-nav-item"><span aria-hidden="true">◷</span> Recently changed</button>
                   <button type="button" class="org-nav-item"><span aria-hidden="true">⌑</span> Decisions to review <span class="org-nav-count">12</span></button>
@@ -408,7 +409,7 @@
                 </nav>
                 <div class="org-section-head"><span>PINNED TAGS</span><button type="button" class="org-icon-action" aria-label="Manage pinned tags">＋</button></div>
                 <div class="org-pinned-tags"><button type="button" class="org-tag">auth</button><button type="button" class="org-tag">roadmap</button><button type="button" class="org-tag">backend</button></div>
-                <button type="button" class="org-manage">Manage workspaces <span aria-hidden="true">→</span></button>
+                <button type="button" class="org-manage" data-org-action="workspace-manage">Manage workspaces <span aria-hidden="true">→</span></button>
               </aside>
               <div class="memv-list-pane">
                 <div class="org-context-bar">
@@ -418,6 +419,7 @@
                   <span class="org-context-count">684 memories</span>
                 </div>
                 <div class="memv-list" id="memv-list" role="listbox" aria-label="Memory list">
+                <div class="org-state-banner" id="org-state-banner" role="status" hidden></div>
                   <button type="button" class="memv-row memv-row--decision memv-row--on" role="option" aria-selected="true" data-id="jwt">
                     <span class="memv-dot" aria-hidden="true"></span>
                     <span class="memv-row-main">
@@ -1390,6 +1392,16 @@ Recall at session start → store during work → end-of-task checklist
   </div>
 
   <!-- Command palette -->
+  <dialog class="org-dialog" id="org-dialog" aria-labelledby="org-dialog-title">
+    <form method="dialog" class="org-dialog-card" id="org-dialog-form">
+      <button type="button" class="org-dialog-close" aria-label="Close dialog">×</button>
+      <p class="org-eyebrow">WORKSPACE ORGANIZATION · PREVIEW</p>
+      <h2 id="org-dialog-title">Workspace</h2>
+      <div id="org-dialog-content"></div>
+      <div class="org-dialog-actions"><button type="button" class="btn btn--ghost" data-dialog-cancel>Cancel</button><button type="submit" class="btn btn--accent" id="org-dialog-submit">Continue</button></div>
+      <p class="org-dialog-note">Demo only — no changes are sent to the server.</p>
+    </form>
+  </dialog>
   <div class="cmd-palette-backdrop hidden" id="cmd-backdrop" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="cmd-palette">
       <input type="text" class="cmd-palette-input" id="cmd-input" placeholder="Type a command or search…" autocomplete="off" />
@@ -1434,19 +1446,142 @@ Recall at session start → store during work → end-of-task checklist
     "use strict";
 
     // Workspace prototype interactions (fake data only).
+    const orgDialog = document.querySelector("#org-dialog");
+    const orgDialogTitle = document.querySelector("#org-dialog-title");
+    const orgDialogContent = document.querySelector("#org-dialog-content");
+    const orgDialogSubmit = document.querySelector("#org-dialog-submit");
+    let activeOrgAction = "";
+    const orgDialogCopy = {
+      "workspace-create": ["Create workspace", "Name", "Create workspace"],
+      "workspace-manage": ["Manage workspaces", "Search workspaces", "Review choices"],
+      "workspace-edit": ["Edit workspace", "Workspace name", "Save workspace"],
+      "workspace-remove": ["Remove workspace", "Removal choices", "Review dry run"],
+      "store-create": ["Store a memory", "Title", "Save memory"],
+      "view-create": ["Save this view", "View name", "Save view"],
+      "bulk-move": ["Move 2 memories", "Destination workspace", "Review move"],
+      "bulk-tags": ["Add tags to 2 memories", "Tags to add", "Review tags"],
+      "bulk-archive": ["Archive 2 memories?", "Optional note", "Review archive"],
+      "bulk-more": ["More bulk actions", "Choose an action", "Continue"],
+    };
+    function openOrgDialog(action) {
+      if (!orgDialog || !orgDialogCopy[action]) return;
+      activeOrgAction = action;
+      const [title, label, submit] = orgDialogCopy[action];
+      orgDialogTitle.textContent = title;
+      orgDialogSubmit.textContent = submit;
+      if (action === "bulk-more") {
+        orgDialogContent.innerHTML = `<fieldset class="org-dialog-field"><legend>Removal choice</legend><label><input type="radio" name="remove-choice" value="move" checked> Move memories to another workspace</label><label><input type="radio" name="remove-choice" value="unassign"> Unassign memories</label><label><input type="radio" name="remove-choice" value="archive"> Archive the workspace definition (keep memories)</label><label><input type="radio" name="remove-choice" value="delete-tag"> Archive a tag definition (keep existing memory labels)</label></fieldset><p class="org-dialog-warning">Nothing is deleted by this preview. Production removal will show affected items and require a separate confirmation.</p>`;
+      } else if (action === "workspace-manage") {
+        orgDialogContent.innerHTML = `<label class="org-dialog-field">${label}<input class="input" type="search" placeholder="Product, Research…"></label><div class="org-manage-list"><div><strong>Product</strong><span>684 memories · active</span><button type="button" data-org-action="workspace-edit">Edit</button></div><div><strong>Research</strong><span>318 memories · active</span><button type="button" data-org-action="workspace-remove">Remove…</button></div><div><strong>Archive research notes</strong><span>Shared view · 12 results</span></div></div>`;
+      } else if (action === "store-create") {
+        orgDialogContent.innerHTML = `<label class="org-dialog-field">Memory title<input class="input" placeholder="A useful decision or fact"></label><label class="org-dialog-field">Workspace<select class="select" id="org-store-workspace"><option>Product</option><option>All workspaces</option><option>Research</option><option>Personal</option><option>Unassigned</option></select></label><label class="org-dialog-field">Tags<input class="input" placeholder="auth, roadmap"></label><p class="org-dialog-warning">Workspace defaults and your access determine available choices.</p>`;
+        queueMicrotask(() => {
+          const store = document.querySelector("#org-store-workspace");
+          const current = document.querySelector("#org-current-workspace");
+          if (store && current) store.value = current.value;
+          store?.addEventListener("change", () => syncOrgWorkspace(store));
+        });
+      } else if (action === "workspace-edit") {
+        orgDialogTitle.textContent = "Edit workspace · Product";
+        orgDialogContent.innerHTML = `<label class="org-dialog-field">Workspace name<input class="input" value="Product"></label><label class="org-dialog-field">Description<textarea rows="3">Product decisions and delivery notes</textarea></label><label class="org-dialog-field">Default scope<select class="select"><option>project</option><option>global</option></select></label>`;
+        orgDialogSubmit.textContent = "Save workspace";
+      } else if (action === "workspace-remove") {
+        orgDialogTitle.textContent = "Remove Research workspace";
+        orgDialogContent.innerHTML = `<p>318 memories and 2 shared views use this workspace. Choose what happens before continuing.</p><fieldset class="org-dialog-field"><legend>Memories</legend><label><input type="radio" name="remove-choice" value="move" checked> Move to another workspace</label><label><input type="radio" name="remove-choice" value="unassign"> Move to Unassigned</label><label><input type="radio" name="remove-choice" value="archive"> Archive memories and workspace</label></fieldset><label class="org-dialog-field">Shared views<select class="select"><option>Archive dependent shared views</option><option>Cancel removal</option></select></label><p class="org-dialog-warning">Review the dry-run summary before any production removal.</p>`;
+        orgDialogSubmit.textContent = "Review dry run";
+      } else {
+        const field = action === "bulk-move"
+          ? `<select class="select" aria-label="Destination workspace"><option>Research</option><option>Personal</option><option>Unassigned</option></select>`
+          : action === "view-create"
+            ? `<input class="input" placeholder="e.g. Decisions to review"><fieldset class="org-dialog-field"><legend>Visibility</legend><label><input type="radio" name="visibility" value="private" checked> Private to me</label><label><input type="radio" name="visibility" value="workspace"> Shared with workspace</label></fieldset>`
+            : `<input class="input" placeholder="${label === "Tags to add" ? "roadmap, auth" : label}">`;
+        orgDialogContent.innerHTML = `<label class="org-dialog-field">${action === "view-create" ? "View name" : label}${field}</label>`;
+      }
+      orgDialog.showModal();
+      orgDialog.querySelector("input, select, textarea")?.focus();
+    }
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-org-action]");
+      if (!button || button.disabled) return;
+      event.stopPropagation();
+      openOrgDialog(button.dataset.orgAction);
+    });
+    document.querySelector(".org-dialog-close")?.addEventListener("click", () => orgDialog.close());
+    document.querySelector("[data-dialog-cancel]")?.addEventListener("click", () => orgDialog.close());
+    orgDialog?.addEventListener("click", (event) => { if (event.target === orgDialog) orgDialog.close(); });
+    document.querySelector("#org-dialog-form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const label = activeOrgAction === "workspace-create" ? "Workspace created in preview" :
+        activeOrgAction === "view-create" ? "Saved view created in preview" :
+        activeOrgAction === "bulk-move" ? "Dry run: 2 memories would move" :
+        activeOrgAction === "bulk-tags" ? "Dry run: 2 memories would receive tags" :
+        activeOrgAction === "bulk-archive" ? "Review archive: 2 memories selected" : "Dry run ready — no data changed";
+      const status = document.querySelector("#org-state-banner");
+      status.textContent = label;
+      status.hidden = false;
+      status.dataset.kind = "success";
+      orgDialog.close();
+    });
+    document.querySelector("#org-demo-state")?.addEventListener("change", (event) => {
+      const state = event.target.value;
+      const banner = document.querySelector("#org-state-banner");
+      const list = document.querySelector("#memv-list");
+      banner.hidden = state === "standard" || state === "many" || state === "restricted";
+      banner.dataset.kind = state === "error" ? "error" : "info";
+      banner.textContent = ({loading:"Loading memories for Product…",empty:"No memories in this workspace yet.",error:"Could not load this workspace. Retry or choose another.",archived:"Archived workspace · read-only · 38 memories"})[state] || "";
+      document.body.classList.toggle("org-state-empty", state === "empty");
+      document.body.classList.toggle("org-state-error", state === "error");
+      document.body.classList.toggle("org-state-archived", state === "archived");
+      document.body.classList.toggle("org-state-many", state === "many");
+      document.body.classList.toggle("org-state-restricted", state === "restricted");
+      document.querySelectorAll(".org-manage, [data-org-action='workspace-create'], [data-org-action='view-create']").forEach((b) => {
+        b.disabled = state === "restricted";
+        b.setAttribute("aria-disabled", String(b.disabled));
+        b.title = b.disabled ? "You can view this workspace but cannot manage it" : "";
+      });
+      document.querySelectorAll(".memv-row[data-id]").forEach((row) => {
+        row.hidden = state === "empty" || state === "error" || state === "loading";
+      });
+      if (state === "many") {
+        const nav = document.querySelector(".org-library nav[aria-label='Workspaces']");
+        if (nav && !nav.querySelector("[data-extra-workspaces]")) {
+          const more = document.createElement("div"); more.dataset.extraWorkspaces = "true";
+          more.innerHTML = Array.from({length:12}, (_,i) => `<button type="button" class="org-nav-item" data-workspace="Workspace with a deliberately long name ${i+1}"><span class="org-color-dot"></span> Workspace with a deliberately long name ${i+1}<span class="org-nav-count">${i+4}</span></button>`).join("");
+          nav.append(more);
+        }
+      } else document.querySelector("[data-extra-workspaces]")?.remove();
+    });
+    function syncOrgWorkspace(source) {
+      document.querySelectorAll("#org-dashboard-workspace, #org-current-workspace, #org-graph-workspace, #org-store-workspace").forEach((select) => {
+        if (select !== source && [...select.options].some((option) => option.value === source.value || option.text === source.value)) select.value = source.value;
+      });
+    }
+    document.querySelector("#memv-store-btn")?.addEventListener("click", () => openOrgDialog("store-create"));
+    document.querySelectorAll("[data-go='store']").forEach((button) => button.addEventListener("click", () => openOrgDialog("store-create")));
     document.querySelector(".org-mobile-open")?.addEventListener("click", () => {
       document.body.classList.add("org-library-open");
+      document.querySelector(".org-library")?.setAttribute("role", "dialog");
+      document.querySelector(".org-library")?.setAttribute("aria-modal", "true");
       document.querySelector(".org-mobile-open")?.setAttribute("aria-expanded", "true");
       document.querySelector(".org-mobile-close")?.focus();
     });
     const closeOrgLibrary = () => {
       document.body.classList.remove("org-library-open");
+      document.querySelector(".org-library")?.removeAttribute("aria-modal");
+      document.querySelector(".org-library")?.removeAttribute("role");
       document.querySelector(".org-mobile-open")?.setAttribute("aria-expanded", "false");
       document.querySelector(".org-mobile-open")?.focus();
     };
     document.querySelector(".org-mobile-close")?.addEventListener("click", closeOrgLibrary);
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && document.body.classList.contains("org-library-open")) closeOrgLibrary();
+      if (!document.body.classList.contains("org-library-open")) return;
+      if (event.key === "Escape") { closeOrgLibrary(); return; }
+      if (event.key === "Tab") {
+        const controls = [...document.querySelectorAll(".org-library button:not(:disabled), .org-library select:not(:disabled)")];
+        const first = controls[0], last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
     });
     document.addEventListener("click", (event) => {
       if (document.body.classList.contains("org-library-open") && !event.target.closest(".org-library, .org-mobile-open")) closeOrgLibrary();
@@ -1465,6 +1600,11 @@ Recall at session start → store during work → end-of-task checklist
       }
       document.body.classList.remove("org-library-open");
     }));
+    document.querySelectorAll(".org-tag-filter > .org-tag").forEach((tag) => tag.addEventListener("click", () => {
+      const selected = tag.classList.toggle("is-selected");
+      tag.textContent = `${tag.textContent.replace(/[×+]$/, "").trim()} ${selected ? "×" : "+"}`;
+      tag.setAttribute("aria-pressed", String(selected));
+    }));
     document.querySelectorAll(".org-tag-match button").forEach((button) => button.addEventListener("click", () => {
       button.parentElement.querySelectorAll("button").forEach((other) => {
         const selected = other === button;
@@ -1473,13 +1613,7 @@ Recall at session start → store during work → end-of-task checklist
       });
     }));
     ["org-dashboard-workspace", "org-current-workspace", "org-graph-workspace"].forEach((id) => {
-      document.getElementById(id)?.addEventListener("change", (event) => {
-        document.querySelectorAll("#org-dashboard-workspace, #org-current-workspace, #org-graph-workspace").forEach((select) => {
-          if ([...select.options].some((option) => option.value === event.target.value || option.text === event.target.value)) {
-            select.value = event.target.value;
-          }
-        });
-      });
+      document.getElementById(id)?.addEventListener("change", (event) => syncOrgWorkspace(event.target));
     });
 
     const MEMORIES = {
@@ -2075,6 +2209,12 @@ Task: Draft one standalone X post…`,
       btn.addEventListener("click", () => {
         $$(".demo-ctl-btn[data-nav-role]").forEach((o) => o.classList.toggle("is-on", o === btn));
         setNavRole(btn.dataset.navRole);
+        const restricted = btn.dataset.navRole === "viewer";
+        $$(".org-manage, [data-org-action='workspace-create'], [data-org-action='view-create']").forEach((control) => {
+          control.disabled = restricted;
+          control.setAttribute("aria-disabled", String(restricted));
+          control.title = restricted ? "You can view this workspace but cannot manage it" : "";
+        });
       })
     );
 

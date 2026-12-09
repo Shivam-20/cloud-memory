@@ -45,13 +45,18 @@ const MAX_PREVIEW_HTML = 50000;
 const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "skill", "help"];
 let isRouting = false;
 
+const RouteState = window.MemoryRouteState;
+// Route-only Memories state with no production control yet (Phase 8 adds
+// them). Kept so bookmarked workspace/tag/sort/view state is applied to the
+// API where supported and survives every hash rewrite.
+let memRouteOnly = { workspace: "", tags: [], tag_match: "any", sort: "", view: "", extras: [] };
+// Context key of the last-requested result set; bulk selection is dropped
+// whenever it changes (workspace, filters, saved view, page, …).
+let memSelectionContext = null;
+
 function parseHash() {
-  let h = window.location.hash.replace(/^#/, "");
-  if (h.startsWith("/")) h = h.slice(1);
-  const [path, query] = h.split("?");
-  const parts = path.split("/").filter(Boolean);
-  const params = Object.fromEntries(new URLSearchParams(query || ""));
-  return { tab: parts[0] || "dashboard", id: parts[1] || null, params };
+  // `search` keeps repeated keys (tags=a&tags=b); never flatten it for Memories.
+  return RouteState.splitHash(window.location.hash);
 }
 
 function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
@@ -65,20 +70,64 @@ function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
   else history.pushState(null, "", url);
 }
 
-function applyMemParams(params) {
-  const q = $("#mem-query"), t = $("#mem-type"), s = $("#mem-scope"),
-    d = $("#mem-days"), a = $("#mem-agent"), p = $("#mem-page-size");
-  if (q && params.q != null) q.value = params.q;
-  if (t && params.type) t.value = params.type;
-  if (s && params.scope) s.value = params.scope;
-  if (d && params.days) d.value = params.days;
-  if (a && params.agent) a.value = params.agent;
-  if (p && params.page_size) p.value = params.page_size;
+function setSelectValue(el, value, fallback) {
+  if (!el) return;
+  const want = String(value == null ? "" : value);
+  const has = Array.from(el.options || []).some((o) => o.value === want);
+  el.value = has ? want : fallback;
+}
+
+/** Current Memories route state from controls + route-only fields. */
+function readMemState() {
+  return RouteState.normalize({
+    ...memRouteOnly,
+    layout: memoriesView,
+    q: (($("#mem-query") || {}).value || "").trim(),
+    type: ($("#mem-type") || {}).value || "all",
+    scope: ($("#mem-scope") || {}).value || "all",
+    days: ($("#mem-days") || {}).value || "",
+    agent: (($("#mem-agent") || {}).value || "").trim(),
+    status: ($("#mem-status-filter") || {}).value || "active",
+    mode: ($("#mem-mode") || {}).value || "hybrid",
+    page: memPage,
+    page_size: ($("#mem-page-size") || {}).value || 20,
+  });
+}
+
+/** Apply a (parsed) route state to every Memories control. Absent = default. */
+function applyMemState(state) {
+  const s = RouteState.normalize(state);
+  memRouteOnly = {
+    workspace: s.workspace, tags: s.tags.slice(), tag_match: s.tag_match,
+    sort: s.sort, view: s.view, extras: s.extras.slice(),
+  };
+  const q = $("#mem-query");
+  if (q) q.value = s.q;
+  setSelectValue($("#mem-type"), s.type, "all");
+  setSelectValue($("#mem-scope"), s.scope, "all");
+  setSelectValue($("#mem-days"), s.days, "");
+  const a = $("#mem-agent");
+  if (a) a.value = s.agent;
+  setSelectValue($("#mem-status-filter"), s.status, "active");
+  setSelectValue($("#mem-mode"), s.mode, "hybrid");
+  setSelectValue($("#mem-page-size"), String(s.page_size), "20");
+  memPage = s.page;
+  syncMemStatusSeg();
+  if (s.layout !== memoriesView) setMemoriesView(s.layout);
+}
+
+/** Write the current Memories state (+ open memory id) to the hash. */
+function syncMemRoute({ replace = false } = {}) {
+  if (currentTab !== "memories" || isRouting) return;
+  const url = RouteState.toHash(readMemState(), selectedMemoryId);
+  if (window.location.hash === url) return;
+  if (replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
 }
 
 function routeFromHash() {
   if (!AUTH.authenticated) return; // stay on the landing; boot() routes after login
-  const { tab, id, params } = parseHash();
+  const { tab, id, search: params } = parseHash();
   if (!VALID_TABS.includes(tab)) {
     activateTab("dashboard");
     return;
@@ -88,11 +137,20 @@ function routeFromHash() {
     activateTab("dashboard");
     return;
   }
-  if (tab === "memories") applyMemParams(params);
+  if (tab === "memories") {
+    // Hash is the source of truth: reset every control to the URL state so
+    // back/forward cannot leave stale filters behind.
+    applyMemState(RouteState.parse(params));
+    selectedMemoryId = id || null;
+  }
   isRouting = true;
   activateTab(tab);
   isRouting = false;
-  if (tab === "memories" && id) selectMemory(id);
+  if (tab === "memories") {
+    // Canonicalise (drop invalid values, normalise legacy keys) in place.
+    syncMemRoute({ replace: true });
+    if (id) selectMemory(id);
+  }
 }
 
 // ── Left sidebar menu + customization ───────────────────────────────────
@@ -946,7 +1004,8 @@ function activateTab(name) {
   if (moreMenu) moreMenu.hidden = true;
   updateMenuActive(name);
   // Keep the URL in sync (don't re-route when we're already handling a hash).
-  if (!isRouting) setRoute(name, null, {}, { replace: false });
+  // Memories writes its own full-state hash from loadMemories().
+  if (!isRouting && name !== "memories") setRoute(name, null, {}, { replace: false });
 }
 
 // ── Skill prompt tab ─────────────────────────────────────────────────────
@@ -3104,6 +3163,9 @@ function updateEndpointHint() {
   const accountId = getFieldValue("r2_account_id");
   const endpoint = getFieldValue("r2_endpoint");
   const hint = $("#endpoint-hint");
+  // The hint element is optional; without this guard boot() threw for admin
+  // sessions before routeFromHash(), breaking bookmarked deep links.
+  if (!hint) return;
   if (endpoint.trim()) {
     hint.textContent = `Resolved endpoint: ${endpoint.trim().replace(/\/+$/, "")}`;
   } else if (accountId.trim()) {
@@ -3648,13 +3710,14 @@ function renderDashboardStats(stats, err) {
 
 function memoryCardEl(r, { selected = false, bulk = true } = {}) {
   const useMemv = !!$("#mem-body")?.classList.contains("memv-pane");
-  const wrap = document.createElement(useMemv ? "button" : "div");
-  if (useMemv) wrap.type = "button";
-  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card") + (r.type || "note") +
+  // A non-interactive list item: the checkbox, the open button and the menu
+  // are sibling controls (never nested inside another button/option).
+  const wrap = document.createElement("div");
+  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card mem-card--") + (r.type || "note") +
     (selected ? (useMemv ? " memv-row--on" : " is-selected") : "");
   wrap.dataset.id = r.id || "";
-  wrap.setAttribute("role", "option");
-  wrap.setAttribute("aria-selected", selected ? "true" : "false");
+  wrap.setAttribute("role", "listitem");
+  const current = selected ? ` aria-current="true"` : "";
   const type = r.type || "note";
   const title = r.title || r.snippet || "(untitled)";
   const snippet = r.snippet && r.title ? r.snippet : "";
@@ -3667,12 +3730,14 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
     const sub = [type, tagStr, r.scope].filter(Boolean).join(" · ");
     wrap.innerHTML = `
       ${bulk ? `<input type="checkbox" class="mem-card-check memv-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
-      <span class="memv-dot" aria-hidden="true"></span>
-      <span class="memv-row-main">
-        <span class="memv-row-title">${highlightEscaped(title, q)}</span>
-        <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
-      </span>
-      <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      <button type="button" class="memv-row-open mem-row-open"${current}>
+        <span class="memv-dot" aria-hidden="true"></span>
+        <span class="memv-row-main">
+          <span class="memv-row-title">${highlightEscaped(title, q)}</span>
+          <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
+        </span>
+        <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      </button>
       <div class="mem-card-menu" role="menu" hidden>
         <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
         <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
@@ -3693,7 +3758,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
         <button type="button" class="mem-card-menu-btn" aria-haspopup="menu" aria-label="Memory actions" title="Actions">⋯</button>
       </span>
     </div>
-    <div class="mem-card-title">${highlightEscaped(title, q)}</div>
+    <button type="button" class="mem-card-title mem-row-open"${current}>${highlightEscaped(title, q)}</button>
     ${snippet ? `<div class="mem-card-snippet">${highlightEscaped(snippet, q)}</div>` : ""}
     <div class="mem-card-meta">
       ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
@@ -3895,8 +3960,9 @@ function renderDashboardActivity(rows) {
 
 // ── Memories tab ─────────────────────────────────────────────────────────
 function populateMemoryFilters() {
-  const fill = (sel, values, defaultVal) => {
+  const fill = (sel, values, defaultVal, keep = false) => {
     if (!sel) return;
+    const prev = sel.value;
     sel.innerHTML = "";
     const all = document.createElement("option");
     all.value = "all";
@@ -3909,9 +3975,11 @@ function populateMemoryFilters() {
       sel.appendChild(o);
     });
     sel.value = defaultVal || "all";
+    // Keep a route-applied filter if the schema still offers it.
+    if (keep && prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   };
-  fill($("#mem-type"), SCHEMA.types, "all");
-  fill($("#mem-scope"), SCHEMA.scopes, "all");
+  fill($("#mem-type"), SCHEMA.types, "all", true);
+  fill($("#mem-scope"), SCHEMA.scopes, "all", true);
   fill($("#store-type"), SCHEMA.types, "note");
   fill($("#store-scope"), SCHEMA.scopes, SCHEMA.defaults.default_scope || "global");
 }
@@ -3933,6 +4001,12 @@ function updateFilterChips() {
   if (query.trim()) chips.push({ key: "q", label: `q: ${query.trim()}` });
   if (type && type !== "all") chips.push({ key: "type", label: `type: ${type}` });
   if (scope && scope !== "all") chips.push({ key: "scope", label: `scope: ${scope}` });
+  // Route-only filters (from a bookmarked URL) stay visible and clearable.
+  if (memRouteOnly.workspace) chips.push({ key: "workspace", label: `workspace: ${memRouteOnly.workspace}` });
+  if (memRouteOnly.tags.length) {
+    const joiner = memRouteOnly.tag_match === "all" ? " + " : " | ";
+    chips.push({ key: "tags", label: `tags: ${memRouteOnly.tags.join(joiner)}` });
+  }
   host.innerHTML = "";
   chips.forEach((c) => {
     const el = document.createElement("span");
@@ -3942,6 +4016,8 @@ function updateFilterChips() {
       if (c.key === "q") $("#mem-query").value = "";
       if (c.key === "type") $("#mem-type").value = "all";
       if (c.key === "scope") $("#mem-scope").value = "all";
+      if (c.key === "workspace") memRouteOnly.workspace = "";
+      if (c.key === "tags") { memRouteOnly.tags = []; memRouteOnly.tag_match = "any"; }
       memPage = 1;
       loadMemories();
     });
@@ -3977,21 +4053,24 @@ function goMemPage(page) {
     // still reload if empty cache
   }
   memPage = p;
-  loadMemories({ keepSelection: false });
+  loadMemories();
 }
 
 async function loadMemories(opts = {}) {
   if (currentTab !== "memories") return;
-  const query = $("#mem-query").value.trim();
-  const type = $("#mem-type").value;
-  const scope = $("#mem-scope").value;
-  const days = ($("#mem-days") || {}).value || "";
-  const agent = (($("#mem-agent") || {}).value || "").trim();
-  const statusFilter = (($("#mem-status-filter") || {}).value || "active");
-  const mode = (($("#mem-mode") || {}).value) || "hybrid";
-  const sizeEl = $("#mem-page-size");
-  memPageSize = parseInt((sizeEl && sizeEl.value) || "20", 10) || 20;
   if (memPage < 1) memPage = 1;
+  const state = readMemState();
+  memPageSize = state.page_size;
+  // Bulk selection is only valid for one result context. Any change of
+  // workspace / filters / saved view / page (incl. back/forward) drops it;
+  // a plain refresh or opening a memory keeps it.
+  const ctx = RouteState.contextKey(state);
+  if (memSelectionContext !== null && ctx !== memSelectionContext && selectedMemIds.size) {
+    selectedMemIds.clear();
+    updateBulkDeleteBtn();
+  }
+  memSelectionContext = ctx;
+  syncMemRoute({ replace: !!opts.replace });
 
   $("#mem-progress").classList.remove("hidden");
   $("#mem-refresh").disabled = true;
@@ -4003,18 +4082,10 @@ async function loadMemories(opts = {}) {
     list.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
   }
 
-  const params = new URLSearchParams();
-  if (query) params.set("q", query);
-  if (type && type !== "all") params.set("type", type);
-  if (scope && scope !== "all") params.set("scope", scope);
-  if (days) params.set("days", days);
-  if (agent) params.set("agent", agent);
-  if (statusFilter) params.set("status", statusFilter);
-  params.set("mode", mode);
-  params.set("limit", String(memPageSize));
-  params.set("page", String(memPage));
-
+  const params = RouteState.toApiParams(state);
   const { ok, data, error } = await api(`/api/memories?${params}`);
+  // A newer request (different context) superseded this one; drop it.
+  if (RouteState.contextKey(readMemState()) !== ctx) return;
   $("#mem-progress").classList.add("hidden");
   $("#mem-refresh").disabled = false;
 
@@ -4037,10 +4108,11 @@ async function loadMemories(opts = {}) {
   if (memPage > memTotalPages && memTotalPages >= 1) {
     memPage = memTotalPages;
     if (memTotal > 0) {
-      loadMemories(opts);
+      loadMemories({ ...opts, replace: true });
       return;
     }
   }
+  if (memPage !== state.page) syncMemRoute({ replace: true });
 
   renderMemoryRows(memoryRowsCache);
   updatePager();
@@ -4060,9 +4132,6 @@ async function loadMemories(opts = {}) {
     "info"
   );
   if (memoriesView === "graph") loadGraphPane();
-  if (!opts.keepSelection) {
-    // clear selection only when page changes intentionally — caller controls
-  }
 }
 
 function renderMemoryRows(rows) {
@@ -4073,7 +4142,8 @@ function renderMemoryRows(rows) {
     const q = (($("#mem-query") || {}).value || "").trim();
     const type = (($("#mem-type") || {}).value || "all");
     const scope = (($("#mem-scope") || {}).value || "all");
-    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all");
+    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all") ||
+      !!memRouteOnly.workspace || memRouteOnly.tags.length > 0;
     list.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories found</div>
       <div class="empty-state-desc">${hasFilters ? "No results match your current filters." : "Store your first memory to get started."}</div>
       <div class="empty-cta-row">
@@ -4086,6 +4156,7 @@ function renderMemoryRows(rows) {
         const qEl = $("#mem-query"); if (qEl) qEl.value = "";
         const tEl = $("#mem-type"); if (tEl) tEl.value = "all";
         const sEl = $("#mem-scope"); if (sEl) sEl.value = "all";
+        memRouteOnly = { ...memRouteOnly, workspace: "", tags: [], tag_match: "any" };
         memPage = 1;
         loadMemories();
       });
@@ -4097,8 +4168,12 @@ function renderMemoryRows(rows) {
   }
   rows.forEach((r) => {
     const card = memoryCardEl(r, { selected: r.id === selectedMemoryId });
+    // Pointer: anywhere on the row opens it. Keyboard: Enter/Space on the
+    // row's own open button (native button activation). Checkbox and menu
+    // controls are siblings that never trigger the row.
     card.addEventListener("click", (e) => {
-      if (e.target && e.target.classList && e.target.classList.contains("mem-card-check")) return;
+      const t = e.target;
+      if (t && t.closest && t.closest(".mem-card-check, .mem-card-menu, .mem-card-menu-btn")) return;
       selectMemory(r.id);
     });
     list.appendChild(card);
@@ -4111,7 +4186,7 @@ async function selectMemory(id) {
   selectedMemoryContent = "";
   selectedMemoryDoc = null;
   if (currentTab === "memories" && !isRouting) {
-    setRoute("memories", id, parseHash().params, { replace: false });
+    syncMemRoute({ replace: false });
   }
   ["mem-delete", "mem-edit", "mem-download", "mem-view-md"].forEach((sid) => {
     const el = $(`#${sid}`);
@@ -4122,7 +4197,11 @@ async function selectMemory(id) {
     const on = c.dataset.id === id;
     c.classList.toggle("is-selected", on);
     c.classList.toggle("memv-row--on", on);
-    c.setAttribute("aria-selected", on ? "true" : "false");
+    const open = c.querySelector(".mem-row-open");
+    if (open) {
+      if (on) open.setAttribute("aria-current", "true");
+      else open.removeAttribute("aria-current");
+    }
   });
 
   const detail = $("#mem-detail");
@@ -5242,10 +5321,12 @@ async function boot() {
   });
 
   // Memories interactions.
-  const resetAndLoad = () => {
+  // Filter changes reset to page 1; loadMemories() drops bulk selection on
+  // the context change and pushes the new route (typing replaces instead).
+  // (Also used directly as an event listener, so ignore non-option args.)
+  const resetAndLoad = (opts) => {
     memPage = 1;
-    selectedMemIds.clear();
-    loadMemories();
+    loadMemories({ replace: !!(opts && opts.replace === true) });
   };
   $("#mem-refresh").addEventListener("click", () => loadMemories());
   const filtersToggle = $("#mem-filters-toggle");
@@ -5259,7 +5340,7 @@ async function boot() {
       filtersToggle.textContent = open ? "Hide filters" : "Filters";
     });
   }
-  $("#mem-query").addEventListener("input", debounce(resetAndLoad, 400));
+  $("#mem-query").addEventListener("input", debounce(() => resetAndLoad({ replace: true }), 400));
   $("#mem-query").addEventListener("keydown", (e) => {
     if (e.key === "Enter") resetAndLoad();
   });
@@ -5310,6 +5391,7 @@ async function boot() {
       const btn = e.target.closest("[data-view]");
       if (!btn) return;
       setMemoriesView(btn.dataset.view);
+      syncMemRoute({ replace: true });
     });
   }
   if ($("#mem-link-add")) $("#mem-link-add").addEventListener("click", onAddLinkMemory);

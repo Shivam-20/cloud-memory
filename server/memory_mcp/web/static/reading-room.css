@@ -4653,3 +4653,38 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
 #tab-memories .mg-node--cur circle { fill: var(--rr-oxide); }
 #tab-memories .mg-node text { font-size: 9px; fill: var(--muted); }
 #tab-memories .mg-node--cur text { fill: var(--fg); font-weight: 600; }
+
+/* Memories rows: the row is a plain list item; its open button carries the
+   former row-button layout so checkbox/menu are siblings, not nested. */
+#tab-memories .memv-row-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#tab-memories .memv-row-open:focus-visible,
+#tab-memories .mem-card-title.mem-row-open:focus-visible {
+  outline: 2px solid var(--rr-oxide);
+  outline-offset: 2px;
+}
+#tab-memories .mem-card-title.mem-row-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  line-height: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}

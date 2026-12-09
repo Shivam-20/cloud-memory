@@ -51,17 +51,17 @@ Phase gates and rollback flags: [phased task list](1796416130083-phased-task-lis
 - [x] Preserved reviewed-hash organization migration and explicit mutation-recovery CLI paths; documented normalization, `__unassigned__`, permissions, and opt-in OAuth scopes/consent.
 - [x] Focused CLI/MCP/OAuth/API-guide tests and full pytest gate pass.
 
-## Next: Phase 6 — Production State Safety
+## Completed: Phase 6 — Production State Safety
 
-### Phase 6 — Production State Safety
+- [x] Created one serializer/parser (`static/memory-route-state.js`) for Memories URL state: workspace, tags, tag match, status, mode, sort, view (+ layout, legacy filters, pagination, unknown params).
+- [x] Selections clear on workspace/filter/view/page changes (incl. back/forward); refresh and detail navigation keep them. Rows no longer nest checkbox/menu inside a button.
+- [x] Gate: Node round-trip tests (9/9) and browser URL/selection/keyboard checks (36/36) pass. One pre-existing, unrelated MCP error-masking test failure is documented in `rd/workspace-organization-phase6.md`.
 
-- [ ] Create one serializer/parser for Memories URL state: workspace, tags, tag match, status, mode, sort, and view.
-- [ ] Clear selections on workspace/filter/view/page changes and fix invalid nested interactive controls.
-- [ ] Gate: URL round-trip and selection-clearing tests pass.
+## Next: Phase 7 — Sample Prototype and Approval
 
 ### Phase 7 — Sample Prototype and Approval
 
-- [ ] Extend only sample assets for the approved workspace library workflows and all required responsive, permission, empty/error, archive, and theme states.
+- [x] Extended only sample assets with responsive workspace library, fake management/bulk flows, permission states, empty/error/archive/many scenarios, and theme states.
 - [ ] Review the sample at desktop/mobile widths and obtain explicit approval before production UI edits.
 
 ### Phase 8 — Production UI Port (after Phase 7 approval)

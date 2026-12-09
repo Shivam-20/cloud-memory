@@ -57,7 +57,7 @@ def test_index_assets_use_serve_time_version(client) -> None:
     v = app_mod._asset_version()
     assert len(v) == 10
     text = client.get("/").text
-    for asset in ("styles.css", "redesign.css", "app.js"):
+    for asset in ("styles.css", "redesign.css", "memory-route-state.js", "app.js"):
         assert f"{asset}?v={v}" in text
     # stable across requests
     assert f"app.js?v={v}" in client.get("/").text
@@ -78,7 +78,7 @@ def test_schema_lists_all_fields(client) -> None:
 
 def test_static_assets_served(client) -> None:
     for path in (
-        "styles.css", "redesign.css", "app.js", "sample-design.css",
+        "styles.css", "redesign.css", "app.js", "memory-route-state.js", "sample-design.css",
         "sample-design.html", "sw.js", "manifest.webmanifest",
     ):
         r = client.get(f"/static/{path}")
