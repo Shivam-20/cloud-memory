@@ -33,13 +33,15 @@ import pymongo
 from pymongo import ASCENDING, TEXT, MongoClient
 from pymongo.errors import (
     ConfigurationError,
+    DuplicateKeyError,
     OperationFailure,
 )
 
-from . import schema
+from . import organization, schema
+from .access import AccessDenied, MemoryAccessContext
 from .config import Config
 from .embeddings import cosine, get_embedder
-from .r2 import R2Client, R2Error
+from .r2 import R2Client, R2Conflict, R2Error
 
 log = logging.getLogger(__name__)
 
@@ -80,11 +82,6 @@ def _doc_version(doc: Dict[str, Any]) -> int:
         return int(raw) if raw is not None else 1
     except (TypeError, ValueError):
         return 1
-
-
-def _md5_etag(body: str) -> str:
-    """The etag R2/S3 reports for a single-part upload of ``body``."""
-    return hashlib.md5(body.encode("utf-8")).hexdigest()
 
 
 def _new_id() -> str:
@@ -227,6 +224,7 @@ class MemoryStore:
         self._db = self._client[cfg.mongodb_db]
         self._coll = self._db[cfg.memory_collection]
         self._history = self._db[f"{cfg.memory_collection}_history"]
+        self._mutations = self._db["memory_mutations"]
         self._embedder = get_embedder(cfg)
         self._indexes_ready = False
 
@@ -262,6 +260,90 @@ class MemoryStore:
         )
         self._indexes_ready = True
         _INDEXES_ENSURED.add(coll_key)
+
+    def resolve_workspace_input(
+        self,
+        workspace: Optional[str],
+        project: Optional[str],
+        *,
+        allow_unassigned: bool = False,
+    ) -> Optional[str]:
+        """Resolve new workspace and legacy project inputs; reject conflicts."""
+        workspace_value = organization.resolve_workspace(
+            self._db, workspace, allow_unassigned=allow_unassigned
+        ) if workspace is not None else None
+        project_value = organization.resolve_workspace(
+            self._db, project, allow_unassigned=allow_unassigned
+        ) if project is not None else None
+        if workspace_value is not None and project_value is not None and workspace_value != project_value:
+            raise organization.OrganizationValidationError(
+                "workspace and project refer to different workspaces"
+            )
+        return workspace_value if workspace_value is not None else project_value
+
+    def _workspace_filter(
+        self, workspace: Optional[str], project: Optional[str], *,
+        include_archived_workspaces: bool = False,
+    ) -> tuple[Dict[str, Any], Optional[str], Optional[str]]:
+        """Build a canonical+legacy query and return resolved/policy inputs."""
+        resolved = self.resolve_workspace_input(
+            workspace, project, allow_unassigned=True
+        )
+        if resolved is None:
+            if include_archived_workspaces:
+                return {}, resolved, project
+            archived_slugs, archived_projects = organization.archived_workspace_values(self._db)
+            if not archived_slugs:
+                return {}, resolved, project
+            return {
+                "$and": [
+                    {"workspace_slug": {"$nin": archived_slugs}},
+                    {"project": {"$nin": archived_projects}},
+                ]
+            }, resolved, project
+        if resolved == "__unassigned__":
+            return {"workspace_slug": None, "project": None}, resolved, project
+        if workspace is None and project is not None and not organization.auth_enabled():
+            # Before canonical reads are enabled, legacy project filters remain
+            # authoritative even when shadow fields happen to be populated.
+            return {"project": project}, resolved, project
+        raw = workspace if workspace is not None else project
+        values = organization.workspace_project_values(self._db, raw or resolved)
+        return {
+            "$or": [
+                {"workspace_slug": resolved},
+                {"project": {"$in": values}},
+            ]
+        }, resolved, project
+
+    def _access_filter(
+        self,
+        filt: Dict[str, Any],
+        access: Optional[MemoryAccessContext],
+        *,
+        operation_scope: str,
+        project: Optional[str] = None,
+        scope: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Apply caller policy at the store boundary, in addition to legacy filters."""
+        filt = _with_constraint(filt, constraint)
+        if access is None:
+            return filt
+        access.require(operation_scope)
+        access.assert_filters(project=project, scope=scope, tags=tags)
+        return _with_constraint(filt, access.query_constraint())
+
+    def _assert_access(
+        self,
+        access: Optional[MemoryAccessContext],
+        doc: Dict[str, Any],
+        *,
+        operation_scope: str = "memory:read",
+    ) -> None:
+        if access is not None:
+            access.assert_access(doc, scope=operation_scope)
 
     def _validate_id(self, memory_id: str) -> str:
         """Reject ids that are malformed or already present."""
@@ -304,12 +386,14 @@ class MemoryStore:
         tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
         memory_id: Optional[str] = None,
         owner: Optional[str] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         """Create a new memory: write .md to R2, then index in Mongo."""
         self.ensure_indexes()
@@ -321,9 +405,49 @@ class MemoryStore:
 
         if not schema.is_valid_type(type):
             raise StoreError(f"invalid type: {type!r}")
-        scope = scope or self.default_scope
+        resolved_workspace = self.resolve_workspace_input(workspace, project)
+        organization.assert_workspace_writable(self._db, resolved_workspace)
+        warnings: List[Dict[str, str]] = []
+        workspace_def = (
+            self._db["workspaces"].find_one({"slug": resolved_workspace})
+            if resolved_workspace else None
+        )
+        if scope is None:
+            default_scope = (workspace_def or {}).get("default_scope")
+            scope = default_scope if schema.is_valid_scope(default_scope) else self.default_scope
+            if default_scope and scope != default_scope:
+                warnings.append({"field": "scope", "code": "invalid_default", "message": "Workspace default scope was ignored."})
+            elif default_scope and access is not None:
+                try:
+                    access.assert_write({
+                        "project": resolved_workspace, "workspace_slug": resolved_workspace,
+                        "scope": scope, "tags": [], **organization.canonical_fields(resolved_workspace, []),
+                    })
+                except AccessDenied:
+                    scope = self.default_scope
+                    warnings.append({"field": "scope", "code": "default_not_allowed", "message": "Workspace default scope was omitted because it is not allowed for this principal."})
+        if tags is None:
+            tags = list((workspace_def or {}).get("default_tags") or [])
+            if access is not None and tags:
+                allowed_defaults: List[str] = []
+                for default_tag in tags:
+                    try:
+                        access.assert_write({
+                            "project": resolved_workspace, "workspace_slug": resolved_workspace,
+                            "scope": scope, "tags": [default_tag],
+                            **organization.canonical_fields(resolved_workspace, [default_tag]),
+                        })
+                        allowed_defaults.append(default_tag)
+                    except AccessDenied:
+                        warnings.append({"field": "tags", "code": "default_not_allowed", "message": f"Workspace default tag '{default_tag}' was omitted because it is not allowed for this principal."})
+                tags = allowed_defaults
         if not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
+        write_project = (
+            resolved_workspace
+            if workspace is not None or organization.dual_write_enabled()
+            else project
+        )
 
         if memory_id is not None:
             mid = _validate_id(memory_id)
@@ -334,13 +458,39 @@ class MemoryStore:
         key = schema.r2_key_for(mid)
         now = _now()
 
+        dual_write = organization.dual_write_enabled()
+        if access is not None:
+            access.require("memory:write")
+            if organization.auth_enabled() and not dual_write:
+                raise AccessDenied("canonical organization dual-write must be enabled before writes")
+        if organization.auth_enabled() and dual_write:
+            tags = organization.validate_tag_registry(self._db, list(tags or []), access)
+        org_fields = (
+            organization.canonical_fields(write_project, list(tags or []))
+            if dual_write
+            else {}
+        )
+        if access is not None:
+            access.assert_write({
+                "project": write_project,
+                "scope": scope,
+                "tags": list(tags or []),
+                **org_fields,
+            })
+            if (
+                getattr(access.identity, "kind", None) != "admin"
+                and getattr(access.identity, "memory_access", "own") == "own"
+            ):
+                owner = access.write_owner()
+        stored_project = org_fields.get("workspace_slug") if dual_write else write_project
+        stored_tags = org_fields.get("tag_slugs", list(tags or []))
         meta = {
             "id": mid,
             "title": title,
             "type": type,
-            "tags": list(tags or []),
+            "tags": stored_tags,
             "scope": scope,
-            "project": project,
+            "project": stored_project,
             "agent": agent,
             "source": source,
             "owner": owner,
@@ -352,7 +502,29 @@ class MemoryStore:
 
         # 1. R2 first.
         try:
-            etag, size = self._r2.put_md(key, md)
+            etag, size = self._r2.put_md(key, md, if_none_match="*")
+        except R2Conflict as exc:
+            try:
+                existing_md = self._r2.get_md(key)
+                existing_meta, existing_content = schema.parse_markdown(existing_md)
+                head = self._r2.head(key) or {}
+            except R2Error:
+                raise StoreError(
+                    f"memory already exists or was concurrently created: {mid}"
+                ) from exc
+            comparable = (
+                "id", "title", "type", "tags", "scope", "project", "agent",
+                "source", "owner", "related_ids", "expires_at",
+            )
+            if existing_content.strip() != content or any(
+                existing_meta.get(field) != meta.get(field)
+                for field in comparable
+            ):
+                raise StoreError(
+                    f"R2 object already exists with different content: {mid}"
+                ) from exc
+            etag = (head.get("etag") or "").strip('"')
+            size = int(head.get("bytes") or len(existing_md.encode("utf-8")))
         except R2Error:
             log.exception("store: R2 write failed for %s", key)
             raise
@@ -365,7 +537,7 @@ class MemoryStore:
             type_=meta["type"],
             tags=meta["tags"],
             scope=meta["scope"],
-            project=project,
+            project=stored_project,
             agent=agent,
             source=source,
             metadata=metadata or {},
@@ -375,6 +547,9 @@ class MemoryStore:
             updated_at=now,
             expires_at=expires_at,
             owner=owner,
+            workspace_slug=org_fields.get("workspace_slug"),
+            tag_slugs=org_fields.get("tag_slugs"),
+            organization_schema_version=org_fields.get("organization_schema_version", 0),
         )
         vec = self._embed(title, content)
         if vec is not None:
@@ -401,7 +576,10 @@ class MemoryStore:
                     "store: retaining orphan R2 object %s for `memory repair`", key
                 )
             raise StoreError(f"Failed to index memory {mid}") from None
-        return schema.public_view(doc)
+        result = schema.public_view(doc)
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     # ── Search ───────────────────────────────────────────────────────
     def _preview(self, doc: Dict[str, Any], *, with_score: bool = False) -> Dict[str, Any]:
@@ -504,8 +682,10 @@ class MemoryStore:
         query: str,
         *,
         tags: Optional[List[str]] = None,
+        tag_match: str = "any",
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
         type: Optional[str] = None,
         agent: Optional[str] = None,
         since: Optional[datetime] = None,
@@ -515,6 +695,8 @@ class MemoryStore:
         status: str = "active",
         mode: str = "hybrid",
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
+        include_archived_workspaces: bool = False,
     ) -> List[Dict[str, Any]]:
         """Search memories — ``mode`` = keyword | semantic | hybrid (default).
 
@@ -526,12 +708,21 @@ class MemoryStore:
         q = (query or "").strip()
         limit_n = max(1, min(int(limit), 200))
         skip_n = max(0, int(skip))
-        base_filt = _with_constraint(
-            _build_filter(
-                tags=tags, scope=scope, project=project, type=type, agent=agent,
-                since=since, owner=owner, status=status,
-            ),
-            constraint,
+        workspace_filter, resolved_workspace, _ = self._workspace_filter(
+            workspace, project, include_archived_workspaces=include_archived_workspaces
+        )
+        base = _build_filter(
+            tags=tags, tag_match=tag_match, scope=scope, type=type, agent=agent,
+            since=since, owner=owner, status=status,
+        )
+        base_filt = self._access_filter(
+            _with_constraint(base, workspace_filter or None),
+            access,
+            operation_scope="memory:read",
+            project=(resolved_workspace if organization.auth_enabled() else (project or workspace)),
+            scope=scope,
+            tags=tags,
+            constraint=constraint,
         )
         if not q:
             return self._filtered_previews(base_filt, limit_n, skip_n)
@@ -627,13 +818,16 @@ class MemoryStore:
         limit: int = 50,
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> List[Dict[str, Any]]:
         """Groups of near-duplicate active memories (cosine >= threshold)."""
         self.ensure_indexes()
         q: Dict[str, Any] = {"archived_at": None, "embedding": {"$ne": None}}
         if owner is not None:
             q["owner"] = owner
-        q = _with_constraint(q, constraint)
+        q = self._access_filter(
+            q, access, operation_scope="memory:read", constraint=constraint
+        )
         docs = list(self._coll.find(q, {"title": 1, "type": 1, "embedding": 1}))
         n = len(docs)
         parent = list(range(n))
@@ -666,10 +860,14 @@ class MemoryStore:
         return out[: max(1, int(limit))]
 
     def merge(
-        self, keep_id: str, merge_ids: List[str], *, owner: Optional[str] = None
+        self, keep_id: str, merge_ids: List[str], *, owner: Optional[str] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         """Merge duplicates into keep_id: union tags + links, archive the rest."""
+        if access is not None:
+            access.require("memory:write")
         keep = self._require(keep_id)
+        self._assert_access(access, keep, operation_scope="memory:write")
         if owner is not None and (keep.get("owner") or None) != owner:
             raise StoreError("forbidden")
         tags = list(dict.fromkeys(keep.get("tags") or []))
@@ -681,6 +879,10 @@ class MemoryStore:
             d = self._coll.find_one({"_id": mid})
             if not d:
                 continue
+            try:
+                self._assert_access(access, d, operation_scope="memory:write")
+            except AccessDenied:
+                continue
             if owner is not None and (d.get("owner") or None) != owner:
                 continue
             for t in d.get("tags") or []:
@@ -689,13 +891,12 @@ class MemoryStore:
             for r in d.get("related_ids") or []:
                 if r not in links and r != keep_id:
                     links.append(r)
-            self.archive(mid)
             merged.append(mid)
-        self._rewrite_frontmatter(keep, tags=tags, related_ids=links)
-        self._coll.update_one(
-            {"_id": keep_id},
-            {"$set": {"tags": tags, "related_ids": links, "updated_at": _now()}},
-        )
+        if merged:
+            self.update(keep_id, tags=tags, related_ids=links, access=access)
+            # Archive only after the retained memory safely contains the union.
+            for mid in merged:
+                self.archive(mid, access=access)
         return {"kept": keep_id, "merged": merged, "count": len(merged)}
 
     def count(
@@ -703,24 +904,37 @@ class MemoryStore:
         *,
         query: str = "",
         tags: Optional[List[str]] = None,
+        tag_match: str = "any",
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
         type: Optional[str] = None,
         agent: Optional[str] = None,
         since: Optional[datetime] = None,
         owner: Optional[str] = None,
         status: str = "active",
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
+        include_archived_workspaces: bool = False,
     ) -> int:
         """Count memories matching the same filters as list/search."""
         self.ensure_indexes()
         q = (query or "").strip()
-        base = _with_constraint(
-            _build_filter(
-                tags=tags, scope=scope, project=project, type=type, agent=agent,
-                since=since, owner=owner, status=status,
-            ),
-            constraint,
+        workspace_filter, resolved_workspace, _ = self._workspace_filter(
+            workspace, project, include_archived_workspaces=include_archived_workspaces
+        )
+        base_filter = _build_filter(
+            tags=tags, tag_match=tag_match, scope=scope, type=type, agent=agent,
+            since=since, owner=owner, status=status,
+        )
+        base = self._access_filter(
+            _with_constraint(base_filter, workspace_filter or None),
+            access,
+            operation_scope="memory:read",
+            project=(resolved_workspace if organization.auth_enabled() else (project or workspace)),
+            scope=scope,
+            tags=tags,
+            constraint=constraint,
         )
 
         if q:
@@ -737,10 +951,16 @@ class MemoryStore:
         return int(self._coll.count_documents(base))
 
     # ── Get / download ───────────────────────────────────────────────
-    def get(self, memory_id: str, *, include_content: bool = True) -> Dict[str, Any]:
+    def get(
+        self, memory_id: str, *, include_content: bool = True,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Return the index doc (metadata). Content is fetched from R2
         only when include_content=True."""
+        if access is not None:
+            access.require("memory:read")
         doc = self._require(memory_id)
+        self._assert_access(access, doc)
         view = schema.public_view(doc)
         if include_content:
             try:
@@ -755,9 +975,15 @@ class MemoryStore:
             view["content"] = body
         return view
 
-    def download(self, memory_id: str, *, url: bool = False) -> Dict[str, Any]:
+    def download(
+        self, memory_id: str, *, url: bool = False,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Fetch the .md from R2 (body) and/or a presigned URL."""
+        if access is not None:
+            access.require("memory:read")
         doc = self._require(memory_id)
+        self._assert_access(access, doc)
         out: Dict[str, Any] = {"id": str(doc["_id"]), "r2_key": doc["r2_key"]}
         if url:
             out["url"] = self._r2.presign(doc["r2_key"])
@@ -784,19 +1010,26 @@ class MemoryStore:
         tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
+        unassign_workspace: bool = False,
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
         expected_version: Optional[int] = None,
         expected_etag: Optional[str] = None,
+        related_ids: Optional[List[str]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         """Update an existing memory: rewrite R2 .md, then update Mongo.
 
         When ``expected_version`` or ``expected_etag`` is set, fail with
         ``Conflict`` if the stored document does not match (compare-and-swap).
         """
+        if access is not None:
+            access.require("memory:write")
         doc = self._require(memory_id)
+        self._assert_access(access, doc, operation_scope="memory:write")
         now = _now()
         current_ver = _doc_version(doc)
         if expected_version is not None and int(expected_version) != current_ver:
@@ -823,39 +1056,97 @@ class MemoryStore:
         if scope is not None and not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
 
+        dual_write = organization.dual_write_enabled()
+        if unassign_workspace:
+            requested_workspace = None
+            requested_project = None
+        elif workspace is not None or project is not None:
+            requested_workspace = self.resolve_workspace_input(workspace, project)
+            organization.assert_workspace_writable(self._db, requested_workspace)
+            requested_project = (
+                requested_workspace if workspace is not None or dual_write else project
+            )
+        else:
+            requested_workspace = doc.get("workspace_slug")
+            if "workspace_slug" not in doc:
+                requested_workspace = self.resolve_workspace_input(None, doc.get("project"))
+            requested_project = doc.get("project")
+        requested_tags = list(tags) if tags is not None else list(doc.get("tags") or [])
+        if access is not None and organization.auth_enabled() and dual_write and tags is not None:
+            access.require("memory:write")
+        if organization.auth_enabled() and dual_write and tags is not None:
+            requested_tags = organization.validate_tag_registry(self._db, requested_tags, access)
+        requested_org_fields = (
+            organization.canonical_fields(requested_workspace, requested_tags)
+            if dual_write
+            else {}
+        )
+        if access is not None:
+            access.require("memory:write")
+            if organization.auth_enabled():
+                if not dual_write and (project is not None or workspace is not None or tags is not None or unassign_workspace):
+                    raise AccessDenied("canonical organization dual-write must be enabled before organization edits")
+                auth_fields = organization.canonical_fields(requested_workspace, requested_tags)
+                if not unassign_workspace and project is None and workspace is None and "workspace_slug" in doc:
+                    auth_fields["workspace_slug"] = doc.get("workspace_slug")
+                if tags is None and "tag_slugs" in doc:
+                    auth_fields["tag_slugs"] = list(doc.get("tag_slugs") or [])
+                if not dual_write and project is None and workspace is None and tags is None and not unassign_workspace:
+                    auth_fields["organization_schema_version"] = doc.get("organization_schema_version", 0)
+                access.assert_write({
+                    "project": (requested_workspace if organization.auth_enabled() else requested_project),
+                    "scope": scope if scope is not None else doc.get("scope"),
+                    "tags": requested_tags,
+                    **auth_fields,
+                })
+        # Existing raw project/tag spellings survive content-only edits. An
+        # explicit organization edit writes canonical slugs in frontmatter too.
+        if unassign_workspace:
+            project = None
+        elif workspace is not None and not dual_write:
+            project = requested_workspace
+        if dual_write and (project is not None or workspace is not None or unassign_workspace):
+            project = requested_org_fields["workspace_slug"]
+        if dual_write and tags is not None:
+            tags = requested_org_fields["tag_slugs"]
         meta = {
             "id": memory_id,
             "title": new_title,
             "type": type if type is not None else doc.get("type", schema.DEFAULT_TYPE),
             "tags": list(tags) if tags is not None else doc.get("tags", []),
             "scope": scope if scope is not None else doc.get("scope", schema.DEFAULT_SCOPE),
-            "project": project if project is not None else doc.get("project"),
+            "project": None if unassign_workspace else (project if project is not None else doc.get("project")),
             "agent": agent if agent is not None else doc.get("agent"),
             "source": source if source is not None else doc.get("source"),
             "owner": doc.get("owner"),
-            "related_ids": doc.get("related_ids"),
+            "related_ids": list(related_ids)
+            if related_ids is not None
+            else doc.get("related_ids"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
             "expires_at": expires_at
             if expires_at is not None
             else doc.get("expires_at"),
         }
+        org_fields = requested_org_fields
         md = schema.render_markdown(meta, new_content)
-
-        # Snapshot the previous state so a past version can be restored.
-        self._snapshot(doc)
 
         # Snapshot the previous R2 body so we can restore if Mongo $set fails.
         prev_md: Optional[str] = None
         try:
             prev_md = self._r2.get_md(doc["r2_key"])
-        except R2Error:
-            log.warning("update: could not snapshot previous R2 body for %s", memory_id)
+        except R2Error as exc:
+            raise StoreError(
+                f"Cannot safely update memory without reading its R2 object: {memory_id}"
+            ) from exc
 
-        # 1. R2 first.
-        etag, size = self._r2.put_md(doc["r2_key"], md)
+        expected_r2_etag = (doc.get("r2_etag") or "").strip('"')
+        if not expected_r2_etag:
+            head = self._r2.head(doc["r2_key"])
+            expected_r2_etag = (head or {}).get("etag", "").strip('"')
+        if not expected_r2_etag:
+            raise StoreError(f"Cannot safely update memory without an R2 ETag: {memory_id}")
 
-        # 2. Mongo.
         update_set: Dict[str, Any] = {
             "content": new_content,
             "title": new_title,
@@ -863,10 +1154,9 @@ class MemoryStore:
             "tags": meta["tags"],
             "scope": meta["scope"],
             "updated_at": now,
-            "r2_etag": etag,
-            "bytes": size,
         }
-        if project is not None:
+        update_set.update(org_fields)
+        if project is not None or workspace is not None or unassign_workspace:
             update_set["project"] = project
         if agent is not None:
             update_set["agent"] = agent
@@ -876,6 +1166,8 @@ class MemoryStore:
             update_set["expires_at"] = expires_at
         if metadata is not None:
             update_set["metadata"] = dict(metadata)
+        if related_ids is not None:
+            update_set["related_ids"] = list(related_ids)
 
         vec = self._embed(new_title, new_content)
         if vec is not None:
@@ -884,6 +1176,51 @@ class MemoryStore:
         # Legacy docs (created before versioning) count as version 1, so the
         # first PATCH moves them to 2 — clients that saw 1 get a strict increment.
         update_set["version"] = current_ver + 1
+
+        mutation = {
+            "_id": memory_id,
+            "phase": "prepared",
+            "r2_key": doc["r2_key"],
+            "expected_version": doc.get("version"),
+            "expected_etag": expected_r2_etag,
+            "old_body_hash": hashlib.sha256(prev_md.encode("utf-8")).hexdigest(),
+            "new_body_hash": hashlib.sha256(md.encode("utf-8")).hexdigest(),
+            "set_fields": {k: v for k, v in update_set.items() if k != "content"},
+            "created_at": now,
+        }
+        try:
+            self._mutations.insert_one(mutation)
+        except DuplicateKeyError as exc:
+            raise Conflict(f"memory has a pending mutation: {memory_id}") from exc
+
+        # 1. R2 first, guarded by the exact version read above.
+        try:
+            etag, size = self._r2.put_md(
+                doc["r2_key"], md, if_match=expected_r2_etag
+            )
+        except R2Conflict as exc:
+            self._clear_mutation(memory_id)
+            raise Conflict("R2 object changed concurrently") from exc
+        except R2Error as exc:
+            # The request outcome may be ambiguous after a network failure.
+            # Keep the journal entry so repair can inspect the R2 body hash.
+            raise StoreError(
+                f"R2 update outcome is uncertain; repair mutation for {memory_id}"
+            ) from exc
+
+        try:
+            self._mutations.update_one(
+                {"_id": memory_id, "phase": "prepared"},
+                {"$set": {"phase": "r2_written", "new_etag": etag, "bytes": size}},
+            )
+        except Exception as exc:  # R2 changed; preserve journal for repair.
+            raise StoreError(
+                f"R2 updated but mutation journal needs repair for {memory_id}"
+            ) from exc
+        update_set["r2_etag"] = etag
+        update_set["bytes"] = size
+
+        # 2. Mongo.
 
         mongo_filt: Dict[str, Any] = {"_id": memory_id}
         # Compare-and-swap is unconditional: even without a client-supplied
@@ -904,58 +1241,156 @@ class MemoryStore:
             )
         except Exception:
             log.exception("update: Mongo update failed for %s", memory_id)
-            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+            restored = self._restore_r2_snapshot(
+                memory_id, doc["r2_key"], prev_md, expected_etag=etag
+            )
+            if restored:
+                self._clear_mutation(memory_id)
             raise StoreError(f"Failed to update index for {memory_id}") from None
         if updated is None:
-            self._restore_r2_snapshot(memory_id, doc["r2_key"], prev_md)
+            restored = self._restore_r2_snapshot(
+                memory_id, doc["r2_key"], prev_md, expected_etag=etag
+            )
+            if restored:
+                self._clear_mutation(memory_id)
             raise Conflict("version mismatch")
+        self._clear_mutation(memory_id)
+        self._snapshot(doc)
         return schema.public_view(updated)
 
+    def _clear_mutation(self, memory_id: str) -> None:
+        try:
+            self._mutations.delete_one({"_id": memory_id})
+        except Exception:  # noqa: BLE001 — repair can clear the committed journal
+            log.exception("could not clear mutation journal for %s", memory_id)
+
     def _restore_r2_snapshot(
-        self, memory_id: str, r2_key: str, prev_md: Optional[str]
-    ) -> None:
+        self,
+        memory_id: str,
+        r2_key: str,
+        prev_md: Optional[str],
+        *,
+        expected_etag: str,
+    ) -> bool:
         """Best-effort R2 rollback after a failed Mongo update.
 
-        Only restores when the snapshot is still the authoritative body:
-        a concurrent writer may have committed a newer R2 body between our
-        snapshot and our failed update, and restoring a stale snapshot would
-        clobber it. Authority = the current index ``r2_etag`` matching the
-        snapshot's md5 etag (R2 reports md5 for single-part uploads). When
-        the memory is gone there is nothing to protect, so the snapshot wins.
+        Restoration is conditional on the ETag written by this update. A newer
+        concurrent R2 body therefore cannot be overwritten, even if Mongo is
+        unavailable while handling the failed index update.
         """
         if prev_md is None:
-            return
+            return False
         try:
-            current = self._coll.find_one({"_id": memory_id}, {"r2_etag": 1})
-        except Exception:  # noqa: BLE001 — restore is best-effort
-            log.exception("update: could not re-read index for %s", memory_id)
-            current = None
-        if current is not None:
-            winner = (current.get("r2_etag") or "").strip('"')
-            if winner != _md5_etag(prev_md):
-                log.error(
-                    "update: %s lost a write race (index etag %s, snapshot %s); "
-                    "leaving the winner's R2 body in place",
-                    memory_id,
-                    winner or "(none)",
-                    _md5_etag(prev_md),
-                )
-                return
-        try:
-            self._r2.put_md(r2_key, prev_md)
+            self._r2.put_md(r2_key, prev_md, if_match=expected_etag)
+            return True
+        except R2Conflict:
+            log.error(
+                "update: %s lost a write race; conditional R2 rollback did not match, "
+                "leaving the current body in place",
+                memory_id,
+            )
+            return False
         except R2Error:
             log.warning("update: could not restore previous R2 body for %s", memory_id)
+            return False
+
+    def recover_mutations(self, memory_id: Optional[str] = None) -> Dict[str, Any]:
+        """Resolve durable update journals by comparing the actual R2 body.
+
+        An unchanged old body discards an operation that never reached R2. An
+        intended new body completes its Mongo CAS. Unknown bodies remain
+        journaled for manual repair and are never overwritten.
+        """
+        query = {"_id": memory_id} if memory_id else {}
+        recovered: List[str] = []
+        cleared: List[str] = []
+        errors: List[Dict[str, str]] = []
+        for mutation in self._mutations.find(query):
+            mid = str(mutation["_id"])
+            try:
+                body = self._r2.get_md(mutation["r2_key"])
+                body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                doc = self._coll.find_one({"_id": mid})
+                if body_hash == mutation["old_body_hash"]:
+                    self._clear_mutation(mid)
+                    cleared.append(mid)
+                    continue
+                if body_hash != mutation["new_body_hash"] or doc is None:
+                    raise StoreError("R2 body is neither the recorded old nor new version")
+
+                head = self._r2.head(mutation["r2_key"])
+                if head is None:
+                    raise StoreError("R2 object disappeared during recovery")
+                r2_etag = (head.get("etag") or "").strip('"')
+                current_etag = (doc.get("r2_etag") or "").strip('"')
+                expected_version = mutation.get("expected_version")
+                target_version = int(mutation["set_fields"]["version"])
+                if current_etag == r2_etag and _doc_version(doc) == target_version:
+                    self._clear_mutation(mid)
+                    recovered.append(mid)
+                    continue
+                if current_etag != mutation["expected_etag"] or _doc_version(doc) != (
+                    int(expected_version) if expected_version is not None else 1
+                ):
+                    raise StoreError("Mongo document changed since the mutation began")
+
+                _, body_text = schema.parse_markdown(body)
+                set_fields = dict(mutation["set_fields"])
+                set_fields.update(
+                    {
+                        "content": body_text.strip(),
+                        "r2_etag": r2_etag,
+                        "bytes": int(head.get("bytes") or len(body.encode("utf-8"))),
+                    }
+                )
+                mongo_filter: Dict[str, Any] = {
+                    "_id": mid,
+                    "r2_etag": doc.get("r2_etag"),
+                }
+                if expected_version is None:
+                    mongo_filter["version"] = {"$exists": False}
+                else:
+                    mongo_filter["version"] = expected_version
+                updated = self._coll.find_one_and_update(
+                    mongo_filter,
+                    {"$set": set_fields},
+                    return_document=pymongo.ReturnDocument.AFTER,
+                )
+                if updated is None:
+                    raise StoreError("Mongo compare-and-swap failed during recovery")
+                self._clear_mutation(mid)
+                recovered.append(mid)
+            except Exception as exc:  # retain the journal for operator repair
+                errors.append({"id": mid, "error": str(exc)})
+        return {"recovered": recovered, "cleared": cleared, "errors": errors}
 
     # ── Delete ───────────────────────────────────────────────────────
-    def delete(self, memory_id: str) -> Dict[str, Any]:
+    def delete(
+        self, memory_id: str, *, access: Optional[MemoryAccessContext] = None
+    ) -> Dict[str, Any]:
         """Delete Mongo index FIRST, then R2 content."""
+        if access is not None:
+            access.require("memory:delete")
         doc = self._require(memory_id)
+        self._assert_access(access, doc, operation_scope="memory:delete")
+        if self._mutations.find_one({"_id": memory_id}):
+            raise Conflict(f"memory has a pending mutation: {memory_id}")
         key = doc["r2_key"]
+        delete_filter: Dict[str, Any] = {"_id": memory_id}
+        if access is not None:
+            access.require("memory:delete")
+            delete_filter = _with_constraint(delete_filter, access.query_constraint())
+        if "version" in doc:
+            delete_filter["version"] = doc["version"]
+        else:
+            delete_filter["version"] = {"$exists": False}
         try:
-            self._coll.delete_one({"_id": memory_id})
+            result = self._coll.delete_one(delete_filter)
         except Exception:
             log.exception("delete: Mongo delete failed for %s", memory_id)
             raise StoreError(f"Failed to delete index for {memory_id}") from None
+        if not result.deleted_count:
+            raise Conflict(f"memory changed concurrently: {memory_id}")
         # Best-effort R2 cleanup; never raise.
         try:
             self._r2.delete(key)
@@ -993,31 +1428,48 @@ class MemoryStore:
         orphans = [
             {"r2_key": key} for key in self._r2.list_md() if key not in indexed
         ]
+        pending_mutations = [
+            {"id": item["_id"], "phase": item.get("phase")}
+            for item in self._mutations.find({}, {"phase": 1})
+        ]
         return {
             "docs": len(docs),
             "r2_objects": len(indexed) + len(orphans),
             "missing_objects": missing,
             "etag_mismatch": mismatch,
             "orphan_objects": orphans,
-            "consistent": not (missing or mismatch or orphans),
+            "pending_mutations": pending_mutations,
+            "consistent": not (missing or mismatch or orphans or pending_mutations),
         }
 
     # ── Archive / restore ────────────────────────────────────────────
-    def archive(self, memory_id: str) -> Dict[str, Any]:
+    def archive(
+        self, memory_id: str, *, access: Optional[MemoryAccessContext] = None
+    ) -> Dict[str, Any]:
         """Soft-delete: mark archived. Content stays in R2 + Mongo."""
-        return self._set_archived(memory_id, _now())
+        return self._set_archived(memory_id, _now(), access=access)
 
-    def unarchive(self, memory_id: str) -> Dict[str, Any]:
+    def unarchive(
+        self, memory_id: str, *, access: Optional[MemoryAccessContext] = None
+    ) -> Dict[str, Any]:
         """Restore an archived memory to the active set."""
-        return self._set_archived(memory_id, None)
+        return self._set_archived(memory_id, None, access=access)
 
     def _set_archived(
-        self, memory_id: str, when: Optional[datetime]
+        self, memory_id: str, when: Optional[datetime], *,
+        access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
-        self._require(memory_id)
+        if access is not None:
+            access.require("memory:write")
+        doc = self._require(memory_id)
+        self._assert_access(access, doc, operation_scope="memory:write")
+        query: Dict[str, Any] = {"_id": memory_id}
+        if access is not None:
+            access.require("memory:write")
+            query = _with_constraint(query, access.query_constraint())
         try:
             updated = self._coll.find_one_and_update(
-                {"_id": memory_id},
+                query,
                 {"$set": {"archived_at": when, "updated_at": _now()}},
                 return_document=pymongo.ReturnDocument.AFTER,
             )
@@ -1034,6 +1486,7 @@ class MemoryStore:
         before: Optional[datetime] = None,
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> int:
         """Hard-delete archived memories (optionally archived before ``before``).
 
@@ -1048,15 +1501,31 @@ class MemoryStore:
             filt["owner"] = owner
         if before is not None:
             filt["archived_at"] = {"$ne": None, "$lt": before}
-        filt = _with_constraint(filt, constraint)
+        filt = self._access_filter(
+            filt, access, operation_scope="memory:delete", constraint=constraint
+        )
         removed = 0
-        for doc in self._coll.find(filt, {"r2_key": 1}):
+        for doc in self._coll.find(
+            filt, {"r2_key": 1, "version": 1, "archived_at": 1}
+        ):
             mid = str(doc["_id"])
+            if self._mutations.find_one({"_id": mid}):
+                continue
             key = doc.get("r2_key") or schema.r2_key_for(mid)
             try:
-                self._coll.delete_one({"_id": mid})
+                delete_filter: Dict[str, Any] = {
+                    "_id": mid,
+                    "archived_at": doc.get("archived_at"),
+                }
+                if "version" in doc:
+                    delete_filter["version"] = doc["version"]
+                else:
+                    delete_filter["version"] = {"$exists": False}
+                result = self._coll.delete_one(delete_filter)
             except Exception:
                 log.exception("purge: Mongo delete failed for %s", mid)
+                continue
+            if not result.deleted_count:
                 continue
             try:
                 self._r2.delete(key)
@@ -1067,20 +1536,27 @@ class MemoryStore:
 
     # ── Tags ─────────────────────────────────────────────────────────
     def list_tags(
-        self, *, owner: Optional[str] = None, constraint: Optional[Dict[str, Any]] = None
+        self, *, owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> List[Dict[str, Any]]:
         """Distinct tags with counts across active memories."""
         self.ensure_indexes()
         match: Dict[str, Any] = {"archived_at": None}
         if owner is not None:
             match["owner"] = owner
-        match = _with_constraint(match, constraint)
-        pipeline = [
-            {"$match": match},
-            {"$unwind": "$tags"},
-            {"$group": {"_id": "$tags", "count": {"$sum": 1}}},
+        match = self._access_filter(
+            match, access, operation_scope="memory:read", constraint=constraint
+        )
+        tag_field = "tag_slugs" if organization.auth_enabled() else "tags"
+        pipeline = [{"$match": match}, {"$unwind": f"${tag_field}"}]
+        allowed_tags = access.tag_allowlist() if access is not None else []
+        if allowed_tags:
+            pipeline.append({"$match": {tag_field: {"$in": allowed_tags}}})
+        pipeline.extend([
+            {"$group": {"_id": f"${tag_field}", "count": {"$sum": 1}}},
             {"$sort": {"count": -1, "_id": 1}},
-        ]
+        ])
         try:
             return [
                 {"tag": g["_id"], "count": g["count"]}
@@ -1097,17 +1573,22 @@ class MemoryStore:
         *,
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> int:
         """Rename (merge) a tag across memories; rewrites Mongo + R2 frontmatter."""
         if not (new or "").strip():
             raise StoreError("new tag name is required")
-        return self._retag([old], (new or "").strip(), owner=owner, constraint=constraint)
+        return self._retag(
+            [old], (new or "").strip(), owner=owner, constraint=constraint, access=access
+        )
 
     def delete_tag(
-        self, tag: str, *, owner: Optional[str] = None, constraint: Optional[Dict[str, Any]] = None
+        self, tag: str, *, owner: Optional[str] = None,
+        constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> int:
         """Remove a tag from every memory."""
-        return self._retag([tag], None, owner=owner, constraint=constraint)
+        return self._retag([tag], None, owner=owner, constraint=constraint, access=access)
 
     def _retag(
         self,
@@ -1116,6 +1597,7 @@ class MemoryStore:
         *,
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> int:
         sources = {(s or "").strip() for s in sources if (s or "").strip()}
         if not sources:
@@ -1124,7 +1606,9 @@ class MemoryStore:
         filt: Dict[str, Any] = {"tags": {"$in": list(sources)}}
         if owner is not None:
             filt["owner"] = owner
-        filt = _with_constraint(filt, constraint)
+        filt = self._access_filter(
+            filt, access, operation_scope="memory:write", constraint=constraint
+        )
         changed = 0
         for doc in self._coll.find(filt):
             tags = list(doc.get("tags") or [])
@@ -1137,36 +1621,9 @@ class MemoryStore:
                     new_tags.append(t)
             if new_tags == tags:
                 continue
-            self._rewrite_frontmatter(doc, tags=new_tags)
-            self._coll.update_one(
-                {"_id": doc["_id"]},
-                {"$set": {"tags": new_tags, "updated_at": _now()}},
-            )
+            self.update(str(doc["_id"]), tags=new_tags, access=access)
             changed += 1
         return changed
-
-    def _rewrite_frontmatter(self, doc: Dict[str, Any], **overrides: Any) -> None:
-        """Re-render a doc's R2 .md frontmatter (best-effort; used by tag/bulk edit)."""
-        meta = {
-            "id": str(doc["_id"]),
-            "title": overrides.get("title", doc.get("title")),
-            "type": overrides.get("type", doc.get("type")),
-            "tags": list(overrides.get("tags", doc.get("tags") or [])),
-            "scope": overrides.get("scope", doc.get("scope")),
-            "project": overrides.get("project", doc.get("project")),
-            "agent": overrides.get("agent", doc.get("agent")),
-            "source": overrides.get("source", doc.get("source")),
-            "owner": overrides.get("owner", doc.get("owner")),
-            "related_ids": list(overrides.get("related_ids", doc.get("related_ids") or [])),
-            "created_at": doc.get("created_at"),
-            "updated_at": _now(),
-            "expires_at": overrides.get("expires_at", doc.get("expires_at")),
-        }
-        md = schema.render_markdown(meta, doc.get("content", ""))
-        try:
-            self._r2.put_md(doc["r2_key"], md)
-        except R2Error:
-            log.warning("frontmatter rewrite failed for %s", doc.get("r2_key"))
 
     # ── Bulk edit ────────────────────────────────────────────────────
     def bulk_edit(
@@ -1177,11 +1634,20 @@ class MemoryStore:
         remove_tags: Optional[List[str]] = None,
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
+        unassign_workspace: bool = False,
         owner: Optional[str] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
-        """Add/remove tags and/or set scope/project across many memories."""
+        """Add/remove tags, set scope/workspace, or unassign across many memories."""
+        if unassign_workspace and (workspace is not None or project is not None):
+            raise StoreError("unassign_workspace cannot be combined with workspace or project")
         if scope is not None and not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
+        if access is not None:
+            access.require("memory:write")
+        if workspace is not None or project is not None:
+            self.resolve_workspace_input(workspace, project)
         add = [t.strip() for t in (add_tags or []) if (t or "").strip()]
         remove = {(t or "").strip() for t in (remove_tags or []) if (t or "").strip()}
         updated: List[str] = []
@@ -1195,21 +1661,28 @@ class MemoryStore:
             if owner is not None and (doc.get("owner") or None) != owner:
                 errors.append({"id": mid, "error": "forbidden"})
                 continue
+            try:
+                self._assert_access(access, doc, operation_scope="memory:write")
+            except AccessDenied as exc:
+                errors.append({"id": mid, "error": str(exc)})
+                continue
             tags = [t for t in (doc.get("tags") or []) if t not in remove]
             for t in add:
                 if t not in tags:
                     tags.append(t)
-            set_fields: Dict[str, Any] = {"tags": tags, "updated_at": _now()}
-            overrides: Dict[str, Any] = {"tags": tags}
-            if scope is not None:
-                set_fields["scope"] = scope
-                overrides["scope"] = scope
-            if project is not None:
-                set_fields["project"] = project
-                overrides["project"] = project
-            self._rewrite_frontmatter(doc, **overrides)
-            self._coll.update_one({"_id": mid}, {"$set": set_fields})
-            updated.append(mid)
+            try:
+                self.update(
+                    mid,
+                    tags=tags,
+                    scope=scope,
+                    project=project,
+                    workspace=workspace,
+                    unassign_workspace=unassign_workspace,
+                    access=access,
+                )
+                updated.append(mid)
+            except (AccessDenied, Conflict, StoreError) as exc:
+                errors.append({"id": mid, "error": str(exc)})
         return {"updated": updated, "errors": errors, "count": len(updated)}
 
     # ── History (versions) ───────────────────────────────────────────
@@ -1241,8 +1714,14 @@ class MemoryStore:
         except Exception:  # noqa: BLE001 — history must never break a write
             log.warning("history: snapshot failed for %s", doc.get("_id"))
 
-    def history(self, memory_id: str, *, limit: int = 20) -> List[Dict[str, Any]]:
+    def history(
+        self, memory_id: str, *, limit: int = 20,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> List[Dict[str, Any]]:
         """Past versions of a memory (metadata only), newest first."""
+        if access is not None:
+            access.require("memory:read")
+            access.assert_access(self._require(memory_id))
         cursor = (
             self._history.find({"memory_id": memory_id}, {"content": 0})
             .sort("version", -1)
@@ -1259,8 +1738,14 @@ class MemoryStore:
             for d in cursor
         ]
 
-    def get_version(self, memory_id: str, version: int) -> Dict[str, Any]:
+    def get_version(
+        self, memory_id: str, version: int, *,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Full snapshot of a past version (including content)."""
+        if access is not None:
+            access.require("memory:read")
+            access.assert_access(self._require(memory_id))
         d = self._history.find_one(
             {"memory_id": memory_id, "version": int(version)}
         )
@@ -1268,9 +1753,14 @@ class MemoryStore:
             raise NotFound(f"{memory_id}@v{version}")
         return {k: v for k, v in d.items() if k != "_id"}
 
-    def restore(self, memory_id: str, version: int) -> Dict[str, Any]:
+    def restore(
+        self, memory_id: str, version: int, *,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Restore a past version as the current one (snapshots the current first)."""
-        snap = self.get_version(memory_id, version)
+        if access is not None:
+            access.require("memory:write")
+        snap = self.get_version(memory_id, version, access=access)
         return self.update(
             memory_id,
             content=snap.get("content"),
@@ -1281,31 +1771,37 @@ class MemoryStore:
             project=snap.get("project"),
             agent=snap.get("agent"),
             source=snap.get("source"),
+            access=access,
         )
 
     # ── Links (related_ids) ──────────────────────────────────────────
-    def link(self, memory_id: str, related_id: str) -> Dict[str, Any]:
+    def link(
+        self, memory_id: str, related_id: str, *,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Add a directed link memory_id → related_id (both must exist)."""
+        if access is not None:
+            access.require("memory:write")
         if memory_id == related_id:
             raise StoreError("cannot link a memory to itself")
-        self._require(related_id)
+        related_doc = self._require(related_id)
+        self._assert_access(access, related_doc, operation_scope="memory:write")
         doc = self._require(memory_id)
+        self._assert_access(access, doc, operation_scope="memory:write")
         ids = list(dict.fromkeys([*(doc.get("related_ids") or []), related_id]))
-        self._rewrite_frontmatter(doc, related_ids=ids)
-        self._coll.update_one(
-            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
-        )
-        return self.get(memory_id, include_content=False)
+        return self.update(memory_id, related_ids=ids, access=access)
 
-    def unlink(self, memory_id: str, related_id: str) -> Dict[str, Any]:
+    def unlink(
+        self, memory_id: str, related_id: str, *,
+        access: Optional[MemoryAccessContext] = None,
+    ) -> Dict[str, Any]:
         """Remove a link memory_id → related_id."""
+        if access is not None:
+            access.require("memory:write")
         doc = self._require(memory_id)
+        self._assert_access(access, doc, operation_scope="memory:write")
         ids = [i for i in (doc.get("related_ids") or []) if i != related_id]
-        self._rewrite_frontmatter(doc, related_ids=ids)
-        self._coll.update_one(
-            {"_id": memory_id}, {"$set": {"related_ids": ids, "updated_at": _now()}}
-        )
-        return self.get(memory_id, include_content=False)
+        return self.update(memory_id, related_ids=ids, access=access)
 
     def related(
         self,
@@ -1314,19 +1810,25 @@ class MemoryStore:
         include_incoming: bool = True,
         owner: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
     ) -> List[Dict[str, Any]]:
         """Previews of linked memories (outgoing links + incoming, unless disabled).
 
         ``owner`` and ``constraint`` scope both outgoing and incoming links so a
         restricted caller never sees memories outside its policy.
         """
+        if access is not None:
+            access.require("memory:read")
         doc = self._require(memory_id)
+        self._assert_access(access, doc)
         ids = list(doc.get("related_ids") or [])
         if include_incoming:
             incoming: Dict[str, Any] = {"related_ids": memory_id}
             if owner is not None:
                 incoming["owner"] = owner
-            incoming = _with_constraint(incoming, constraint)
+            incoming = self._access_filter(
+                incoming, access, operation_scope="memory:read", constraint=constraint
+            )
             for d in self._coll.find(incoming, {"_id": 1}):
                 rid = str(d["_id"])
                 if rid not in ids:
@@ -1336,7 +1838,9 @@ class MemoryStore:
             lookup: Dict[str, Any] = {"_id": rid}
             if owner is not None:
                 lookup["owner"] = owner
-            lookup = _with_constraint(lookup, constraint)
+            lookup = self._access_filter(
+                lookup, access, operation_scope="memory:read", constraint=constraint
+            )
             d = self._coll.find_one(lookup)
             if not d:
                 continue
@@ -1351,14 +1855,23 @@ class MemoryStore:
         *,
         limit: int = 500,
         owner: Optional[str] = None,
+        workspace: Optional[str] = None,
         status: str = "active",
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
+        include_archived_workspaces: bool = False,
     ) -> Dict[str, Any]:
         """Nodes + edges (from related_ids) across memories."""
         self.ensure_indexes()
-        q = _with_constraint(
-            _build_filter(owner=owner, status=status),
-            constraint,
+        workspace_filter, resolved_workspace, _ = self._workspace_filter(
+            workspace, None, include_archived_workspaces=include_archived_workspaces
+        )
+        q = self._access_filter(
+            _with_constraint(_build_filter(owner=owner, status=status), workspace_filter or None),
+            access,
+            operation_scope="memory:read",
+            project=(resolved_workspace if organization.auth_enabled() else workspace),
+            constraint=constraint,
         )
         nodes: List[Dict[str, Any]] = []
         edges: List[Dict[str, str]] = []
@@ -1379,8 +1892,10 @@ class MemoryStore:
         self,
         *,
         tags: Optional[List[str]] = None,
+        tag_match: str = "any",
         scope: Optional[str] = None,
         project: Optional[str] = None,
+        workspace: Optional[str] = None,
         type: Optional[str] = None,
         agent: Optional[str] = None,
         since: Optional[datetime] = None,
@@ -1390,6 +1905,8 @@ class MemoryStore:
         owner: Optional[str] = None,
         status: str = "active",
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
+        include_archived_workspaces: bool = False,
     ) -> List[Dict[str, Any]]:
         """Filtered listing (no full-text). Returns previews.
 
@@ -1397,12 +1914,21 @@ class MemoryStore:
         page (``created_at`` + id), preferred for large sets.
         """
         self.ensure_indexes()
-        filt = _with_constraint(
-            _build_filter(
-                tags=tags, scope=scope, project=project, type=type, agent=agent,
-                since=since, owner=owner, status=status,
-            ),
-            constraint,
+        workspace_filter, resolved_workspace, _ = self._workspace_filter(
+            workspace, project, include_archived_workspaces=include_archived_workspaces
+        )
+        base_filter = _build_filter(
+            tags=tags, tag_match=tag_match, scope=scope, type=type, agent=agent,
+            since=since, owner=owner, status=status,
+        )
+        filt = self._access_filter(
+            _with_constraint(base_filter, workspace_filter or None),
+            access,
+            operation_scope="memory:read",
+            project=(resolved_workspace if organization.auth_enabled() else (project or workspace)),
+            scope=scope,
+            tags=tags,
+            constraint=constraint,
         )
         cursor_filt = _cursor_filter(after)
         if cursor_filt:
@@ -1427,7 +1953,10 @@ class MemoryStore:
         self,
         *,
         owner: Optional[str] = None,
+        workspace: Optional[str] = None,
         constraint: Optional[Dict[str, Any]] = None,
+        access: Optional[MemoryAccessContext] = None,
+        include_archived_workspaces: bool = False,
     ) -> Dict[str, Any]:
         """Aggregate counts for the dashboard (owner + token scoped).
 
@@ -1439,6 +1968,14 @@ class MemoryStore:
         if owner is not None:
             scoped["owner"] = owner
         scoped = _with_constraint(scoped, constraint)
+        workspace_filter, resolved_workspace, _ = self._workspace_filter(
+            workspace, None, include_archived_workspaces=include_archived_workspaces
+        )
+        scoped = _with_constraint(scoped, workspace_filter or None)
+        scoped = self._access_filter(
+            scoped, access, operation_scope="memory:read",
+            project=(resolved_workspace if organization.auth_enabled() else workspace),
+        )
         match_active = _with_constraint({"archived_at": None}, scoped or None)
         match_archived = _with_constraint(
             {"archived_at": {"$ne": None}}, scoped or None
@@ -1597,6 +2134,7 @@ def _with_constraint(
 def _build_filter(
     *,
     tags: Optional[List[str]] = None,
+    tag_match: str = "any",
     scope: Optional[str] = None,
     project: Optional[str] = None,
     type: Optional[str] = None,
@@ -1606,8 +2144,10 @@ def _build_filter(
     status: str = "active",
 ) -> Dict[str, Any]:
     filt: Dict[str, Any] = {}
+    if tag_match not in ("any", "all"):
+        raise StoreError("tag_match must be 'any' or 'all'")
     if tags:
-        filt["tags"] = {"$in": list(tags)}
+        filt["tags"] = {"$all" if tag_match == "all" else "$in": list(tags)}
     if scope:
         filt["scope"] = scope
     if project:

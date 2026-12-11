@@ -17,6 +17,7 @@ from pymongo.errors import PyMongoError
 from ..mongo_db import StoreUnavailable
 from .api_tokens import (
     AuthIdentity,
+    MANAGEMENT_SCOPES,
     TokenRecord,
     TokenStore,
     client_ip_from_request,
@@ -208,6 +209,27 @@ def _shared_record(kind: str, ip: str, window: int) -> bool:
         raise StoreUnavailable("MongoDB is unavailable for authentication throttling") from exc
 
 
+def _user_access_fields(attempt_user: str, role: str) -> Optional[Dict[str, Any]]:
+    """Load current user grants; management privileges never come from role alone."""
+    if role == "admin":
+        return {
+            "permissions": sorted(MANAGEMENT_SCOPES),
+            "workspace_access": "all",
+            "allowed_workspaces": [],
+        }
+    try:
+        user = UserStore().get(attempt_user or "")
+    except UsersUnavailable:
+        return None
+    if user is None or user.disabled:
+        return None
+    return {
+        "permissions": list(user.permissions or []),
+        "workspace_access": user.workspace_access,
+        "allowed_workspaces": list(user.allowed_workspaces or []),
+    }
+
+
 def login_rate_limited(ip: str) -> bool:
     shared = _shared_limited("login", ip, LOGIN_MAX_FAILURES)
     if shared is not None:
@@ -362,10 +384,21 @@ def required_scope(method: str, path: str) -> Optional[str]:
         return UNKNOWN_ROUTE_SCOPE
     if path == "/api/graph" and m == "GET":
         return "memory:read"
-    if path == "/api/tags" and m == "GET":
+    if path == "/api/tags" and m in {"GET", "POST"}:
+        return "memory:read" if m == "GET" else "tag:manage"
+    if path.startswith("/api/tags/"):
+        if m == "GET":
+            return "memory:read"
+        if m == "PATCH":
+            return "tag:manage"
+        if m == "POST":
+            return "memory:write"
+    if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
         return "memory:read"
-    if path.startswith("/api/tags/") and m == "POST":
-        return "memory:write"
+    if path == "/api/views" or path.startswith("/api/views/"):
+        return "memory:read"
+    if path == "/api/organization":
+        return "memory:read"
     # Public client docs (Bearer). Still optionally public when MEMORY_PUBLIC_DOCS=1.
     if path in {"/api/guide", "/api/skill-prompt", "/api/skill-pack.zip"} or path.startswith("/api/skill-prompt"):
         return "memory:read"
@@ -378,6 +411,20 @@ def required_scope(method: str, path: str) -> Optional[str]:
     return None
 
 
+def required_scope_policy(method: str, path: str) -> Tuple[str, ...]:
+    """Capabilities required for a route; alternatives are OR, not additive."""
+    if (method or "GET").upper() == "POST" and path in {
+        "/api/tags/rename", "/api/tags/delete",
+    }:
+        # Compatibility routes: tag managers can maintain tags, while existing
+        # memory writers retain their historical access during this release.
+        return ("memory:write", "tag:manage")
+    if (method or "GET").upper() == "POST" and (path == "/api/tags" or path == "/api/tags/remove"):
+        return ("tag:manage",)
+    scope = required_scope(method, path)
+    return (scope,) if scope else ()
+
+
 # MCP tools that mutate state — enforced on tools/call after memory:read gate.
 MCP_WRITE_TOOLS = frozenset(
     {
@@ -388,26 +435,52 @@ MCP_WRITE_TOOLS = frozenset(
     }
 )
 MCP_DELETE_TOOLS = frozenset({"memory_delete"})
+MCP_ORGANIZATION_TOOL_SCOPES = {
+    "memory_workspace_create": "workspace:manage",
+    "memory_workspace_update": "workspace:manage",
+    "memory_workspace_archive": "workspace:manage",
+    "memory_workspace_remove": "workspace:manage",
+    "memory_tag_create": "tag:manage",
+    "memory_tag_update": "tag:manage",
+    "memory_tag_remove": "tag:manage",
+}
 
-# Strictest scope wins when a JSON-RPC batch mixes several tool calls.
+# Strictest memory-operation scope wins for the legacy singular helper.
 _SCOPE_RANK = {"memory:write": 1, "memory:delete": 2}
 
 
-def _single_mcp_tool_scope(frame: Any) -> Optional[str]:
-    """Extra scope for one JSON-RPC object, or None if it only reads."""
-    if not isinstance(frame, dict):
-        return None
-    if frame.get("method") != "tools/call":
-        return None
+def _single_mcp_tool_scopes(frame: Any) -> set[str]:
+    """Extra capabilities for one JSON-RPC tools/call object."""
+    if not isinstance(frame, dict) or frame.get("method") != "tools/call":
+        return set()
     params = frame.get("params") or {}
     if not isinstance(params, dict):
-        return None
+        return set()
     name = str(params.get("name") or "").strip()
+    required = set()
     if name in MCP_DELETE_TOOLS:
-        return "memory:delete"
+        required.add("memory:delete")
     if name in MCP_WRITE_TOOLS:
-        return "memory:write"
-    return None
+        required.add("memory:write")
+    organization_scope = MCP_ORGANIZATION_TOOL_SCOPES.get(name)
+    if organization_scope:
+        required.add(organization_scope)
+    return required
+
+
+def mcp_tool_scopes(body: bytes) -> set[str]:
+    """Return every additional capability required by a JSON-RPC body/batch."""
+    if not body:
+        return set()
+    try:
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001 — non-JSON frames fall through to transport
+        return set()
+    frames = data if isinstance(data, list) else [data]
+    needed: set[str] = set()
+    for frame in frames:
+        needed.update(_single_mcp_tool_scopes(frame))
+    return needed
 
 
 def mcp_tool_scope(body: bytes) -> Optional[str]:
@@ -428,13 +501,8 @@ def mcp_tool_scope(body: bytes) -> Optional[str]:
         data = json.loads(body)
     except Exception:  # noqa: BLE001 — non-JSON MCP frames fall through to transport
         return None
-    frames = data if isinstance(data, list) else [data]
-    needed: Optional[str] = None
-    for frame in frames:
-        scope = _single_mcp_tool_scope(frame)
-        if scope and _SCOPE_RANK.get(scope, 0) > _SCOPE_RANK.get(needed, 0):
-            needed = scope
-    return needed
+    required = mcp_tool_scopes(body)
+    return max(required & {"memory:write", "memory:delete"}, key=lambda scope: _SCOPE_RANK[scope], default=None)
 
 
 def _oauth_resource(request: Any) -> str:
@@ -471,6 +539,9 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     allowed_tags=list(rec.allowed_tags or []),
                     allowed_memory_scopes=list(rec.allowed_memory_scopes or []),
                     scope_acl=bool(rec.scope_acl),
+                    workspace_access=rec.workspace_access,
+                    allowed_workspaces=list(rec.allowed_workspaces or []),
+                    allowed_tag_slugs=list(rec.allowed_tag_slugs or []),
                 ),
                 None,
             )
@@ -480,32 +551,44 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
             else None
         )
         if oauth_token:
-            role = user_role(oauth_token.subject)
-            if not role:
-                return None, "unauthorized"
             if oauth_token.source_token_id:
+                # API tokens are independent principals. Revalidate the live
+                # source token, but never intersect its grants with the role of
+                # the user who happened to create/own it.
                 source = _token_record(oauth_token.source_token_id)
                 if source is None or source.status != "active":
                     return None, "unauthorized"
                 ip = client_ip_from_request(request)
                 if not ip_allowed(ip or "0.0.0.0", source.allowed_ips):
                     return None, "forbidden_ip"
-                allowed = set(ROLE_SCOPES.get(role, [])) & set(source.scopes)
-                scopes = [s for s in oauth_token.scopes if s in allowed]
+                scopes = [s for s in oauth_token.scopes if s in source.scopes]
+                if not scopes:
+                    return None, "unauthorized"
                 return (
                     AuthIdentity(
                         kind="oauth",
-                        name=oauth_token.subject,
+                        name=source.name,
                         scopes=scopes,
                         token_id=source.id,
                         memory_access=source.memory_access,
                         allowed_projects=list(source.allowed_projects or []),
                         allowed_tags=list(source.allowed_tags or []),
                         allowed_memory_scopes=list(source.allowed_memory_scopes or []),
+                        scope_acl=bool(source.scope_acl),
+                        workspace_access=source.workspace_access,
+                        allowed_workspaces=list(source.allowed_workspaces or []),
+                        allowed_tag_slugs=list(source.allowed_tag_slugs or []),
                     ),
                     None,
                 )
-            scopes = [s for s in ROLE_SCOPES.get(role, []) if s in oauth_token.scopes]
+            role = user_role(oauth_token.subject)
+            if not role:
+                return None, "unauthorized"
+            access_fields = _user_access_fields(oauth_token.subject, role)
+            if access_fields is None:
+                return None, "unauthorized"
+            permitted_scopes = list(ROLE_SCOPES.get(role, [])) + list(access_fields.get("permissions") or [])
+            scopes = [s for s in permitted_scopes if s in oauth_token.scopes]
             return (
                 AuthIdentity(
                     kind="oauth",
@@ -513,6 +596,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     scopes=scopes,
                     owner_key=None if role == "admin" else f"oauth:{oauth_token.subject}",
                     memory_access="all" if role == "admin" else "own",
+                    **access_fields,
                 ),
                 None,
             )
@@ -529,12 +613,17 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
         if user:
             role = user_role(user)
             if role:
+                access_fields = _user_access_fields(user, role)
+                if access_fields is None:
+                    return None, "unauthorized"
                 scopes = list(ROLE_SCOPES.get(role, ["memory:read"]))
                 return (
                     AuthIdentity(
                         kind="admin" if role == "admin" else "user",
                         name=user,
                         scopes=scopes,
+                        memory_access="all",
+                        **access_fields,
                     ),
                     None,
                 )
@@ -544,10 +633,11 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
 def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str], int]:
     path = request.url.path
     method = request.method
-    scope = required_scope(method, path)
+    policy = required_scope_policy(method, path)
+    scope = policy[0] if policy else None
     if scope == UNKNOWN_ROUTE_SCOPE:
         return None, "Unknown API route", 400
-    if scope is None and (
+    if not policy and (
         path in PUBLIC_API_PATHS
         or (path in OPTIONAL_PUBLIC_API_PATHS and public_docs_enabled())
     ):
@@ -565,6 +655,10 @@ def authorize_request(request: Any) -> Tuple[Optional[AuthIdentity], Optional[st
         if identity.kind != "admin":
             return None, "Forbidden: admin session required", 403
         return identity, None, 200
-    if scope and not identity.has_scope(scope):
-        return None, f"Forbidden: missing scope {scope}", 403
+    if policy and not any(identity.has_scope(required) for required in policy):
+        if len(policy) == 1:
+            message = f"Forbidden: missing scope {policy[0]}"
+        else:
+            message = "Forbidden: missing one of scopes " + " or ".join(policy)
+        return None, message, 403
     return identity, None, 200

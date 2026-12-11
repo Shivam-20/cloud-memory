@@ -188,7 +188,7 @@ tokens** for LLMs instead of sharing the admin password. See
   enough to brute-force secrets). Bearer checks fail closed when Mongo is
   unreachable.
 - Plaintext is shown **once** at create time.
-- Scopes: `memory:read`, `memory:write`, `memory:delete` (config stays admin-cookie-only).
+- Scopes: `memory:read`, `memory:write`, `memory:delete`, plus opt-in `workspace:manage` / `tag:manage` (each requires `memory:read` and neither implies `memory:write`; config stays admin-cookie-only). Organization routes also require `MEMORY_ORG_API=1`.
 - Optional per-token IP/CIDR allowlist; set `MEMORY_TRUST_PROXY=1` only behind a
   trusted reverse proxy so `X-Forwarded-For` is honoured.
 - Optional memory-scope ACL (`scope_acl`, default off) that enforces the memory

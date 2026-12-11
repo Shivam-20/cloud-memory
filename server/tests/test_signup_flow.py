@@ -110,11 +110,18 @@ def test_approve_creates_active_user(admin_client) -> None:
     reqs = admin_client.get("/api/signup-requests").json()["requests"]
     assert len(reqs) == 1 and reqs[0]["username"] == "ada"
     r = admin_client.post(
-        f"/api/signup-requests/{reqs[0]['id']}/approve", json={"role": "editor"}
+        f"/api/signup-requests/{reqs[0]['id']}/approve",
+        json={
+            "role": "editor", "permissions": ["tag:manage"],
+            "workspace_access": "selected", "allowed_workspaces": ["alpha"],
+        },
     )
     assert r.json()["ok"] is True
     assert r.json()["user"]["role"] == "editor"
     assert r.json()["user"]["email"] == "ada@example.com"
+    assert r.json()["user"]["permissions"] == ["tag:manage"]
+    assert r.json()["user"]["workspace_access"] == "selected"
+    assert r.json()["user"]["allowed_workspaces"] == ["alpha"]
     users = admin_client.get("/api/users").json()["users"]
     ada = next(u for u in users if u["username"] == "ada")
     assert ada["role"] == "editor" and ada["disabled"] is False
@@ -176,6 +183,46 @@ def test_profile_fields_round_trip(admin_client) -> None:
     ).json()["user"]
     assert patched["note"] == "promoted to editor soon"
     assert patched["full_name"] == "Carol Danvers"
+
+
+def test_admin_user_create_edit_grants_and_nonadmin_cannot_grant(admin_client) -> None:
+    created = admin_client.post(
+        "/api/users",
+        json={
+            "username": "grant-user", "password": "pw123456", "role": "viewer",
+            "permissions": ["workspace:manage"],
+            "workspace_access": "selected", "allowed_workspaces": ["alpha"],
+        },
+    ).json()["user"]
+    assert created["permissions"] == ["workspace:manage"]
+    assert created["workspace_access"] == "selected"
+    assert created["allowed_workspaces"] == ["alpha"]
+
+    updated = admin_client.patch(
+        "/api/users/grant-user",
+        json={"permissions": ["tag:manage"], "allowed_workspaces": ["beta"]},
+    ).json()["user"]
+    assert updated["permissions"] == ["tag:manage"]
+    assert updated["allowed_workspaces"] == ["beta"]
+
+    viewer = TestClient(app_mod.app)
+    assert viewer.post(
+        "/api/login", json={"username": "grant-user", "password": "pw123456"}
+    ).json()["ok"] is True
+    denied = viewer.patch(
+        "/api/users/grant-user", json={"permissions": ["workspace:manage"]}
+    )
+    assert denied.status_code == 403
+
+
+def test_admin_always_keeps_management_permissions(admin_client) -> None:
+    user = admin_client.post(
+        "/api/users",
+        json={"username": "admin-role", "password": "pw123456", "role": "admin", "permissions": []},
+    ).json()["user"]
+    assert set(user["permissions"]) == {"workspace:manage", "tag:manage"}
+    assert user["workspace_access"] == "all"
+    assert user["allowed_workspaces"] == []
 
 
 def test_login_stamps_last_login(admin_client) -> None:

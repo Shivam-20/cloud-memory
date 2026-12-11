@@ -39,6 +39,28 @@ def test_login_wrong_password_is_401(tmp_path, monkeypatch) -> None:
     assert r.status_code == 401
 
 
+def test_resolved_user_access_uses_current_permissions_and_workspace_grants(monkeypatch) -> None:
+    from memory_mcp.web.users import User
+
+    class FakeUsers:
+        def get(self, username: str):
+            assert username == "limited"
+            return User(
+                username="limited", role="editor", created_at=1, disabled=0,
+                permissions=["workspace:manage"], workspace_access="selected",
+                allowed_workspaces=["alpha"],
+            )
+
+    monkeypatch.setattr(auth_mod, "UserStore", FakeUsers)
+    fields = auth_mod._user_access_fields("limited", "editor")
+    assert fields == {
+        "permissions": ["workspace:manage"],
+        "workspace_access": "selected",
+        "allowed_workspaces": ["alpha"],
+    }
+    assert auth_mod._user_access_fields("any-admin", "admin")["workspace_access"] == "all"
+
+
 def test_login_rate_limit_helper() -> None:
     auth_mod.reset_login_limiter_for_tests()
     ip = "203.0.113.9"

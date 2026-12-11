@@ -72,6 +72,8 @@ def test_tokens_db_imports_once_and_is_renamed(tmp_path):
     rec = store.verify(plaintext, client_ip="10.1.2.3")
     assert rec is not None
     assert rec.memory_access == "all"  # pre-memory_access rows were all-access
+    assert rec.workspace_access == "all"  # legacy tokens without project limits stay unrestricted
+    assert rec.allowed_workspaces == []
     assert rec.allowed_ips == ["10.0.0.0/8"]
     assert rec.allowed_projects == [] and rec.for_user == "" and rec.scope_acl == 0
     assert store.usage_totals()[rec.id] == 8  # 7 migrated + this verify

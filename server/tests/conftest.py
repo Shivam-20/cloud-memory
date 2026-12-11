@@ -107,9 +107,24 @@ class FakeR2:
     def create_bucket(self) -> None:
         pass
 
-    def put_md(self, key: str, body: str) -> tuple[str, int]:
+    def put_md(
+        self,
+        key: str,
+        body: str,
+        *,
+        if_match=None,
+        if_none_match=None,
+    ) -> tuple[str, int]:
         import hashlib
         data = body.encode("utf-8")
+        current = self.objects.get(key)
+        current_etag = hashlib.md5(current).hexdigest() if current is not None else None
+        if if_none_match == "*" and current is not None:
+            from memory_mcp.r2 import R2Conflict
+            raise R2Conflict(f"R2 object already exists: {key}")
+        if if_match is not None and current_etag != if_match.strip('"'):
+            from memory_mcp.r2 import R2Conflict
+            raise R2Conflict(f"R2 object changed before conditional write: {key}")
         self.objects[key] = data
         # Real R2/S3 reports the bare MD5 hex for single-part uploads; the
         # store's etag-guarded restore compares against exactly that.
