@@ -19,6 +19,19 @@ def test_organization_shell_is_scoped_to_memories_and_server_flag() -> None:
     assert 'id="app-menu"' in html  # legacy navigation remains untouched
 
 
+def test_active_memories_org_layout_overrides_legacy_flex_only_when_enabled() -> None:
+    css = _read("reading-room.css")
+    legacy = _read("styles.css")
+    assert "body.tab-memories #tab-memories.panel--active {" in legacy
+    rule = "body.tab-memories #tab-memories.panel--active.is-org-ui {"
+    assert rule in css
+    desktop = css[css.index(rule):css.index("}", css.index(rule))]
+    assert "display: grid" in desktop
+    assert "grid-template-columns: minmax(210px, 244px) minmax(0, 1fr)" in desktop
+    mobile = css[css.index("@media (max-width: 900px)", css.index(rule)):]
+    assert rule in mobile and "grid-template-columns: minmax(0, 1fr)" in mobile
+
+
 def test_org_bootstrap_is_explicit_and_flag_gated() -> None:
     js = _read("app.js")
     assert 'document.body?.dataset?.memoryOrgUi === "1"' in js

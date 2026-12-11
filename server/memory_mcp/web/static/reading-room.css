@@ -4825,3 +4825,19 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 900px) {
   #tab-memories .mem-library-close { display: inline-flex; }
 }
+
+/* The legacy active Memories tab uses a more specific flex rule in styles.css.
+   Restore the two-column library layout only while the organization UI is on. */
+body.tab-memories #tab-memories.panel--active.is-org-ui {
+  display: grid;
+  grid-template-columns: minmax(210px, 244px) minmax(0, 1fr);
+  align-items: stretch;
+}
+@media (min-width: 901px) {
+  #tab-memories.is-org-ui .mem-library-open { display: none; }
+}
+@media (max-width: 900px) {
+  body.tab-memories #tab-memories.panel--active.is-org-ui {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
