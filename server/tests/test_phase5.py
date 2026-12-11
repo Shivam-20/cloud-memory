@@ -46,6 +46,18 @@ def test_api_metrics_json(client):
     assert body["requests_total"] >= 1
 
 
+def test_limiter_returns_503_when_shared_store_is_unavailable(client, monkeypatch):
+    from memory_mcp.mongo_db import StoreUnavailable
+
+    monkeypatch.setattr(
+        app_mod, "rate_limit_check",
+        lambda _request: (_ for _ in ()).throw(StoreUnavailable("unavailable")),
+    )
+    response = client.get("/api/health")
+    assert response.status_code == 503
+    assert response.json()["code"] == "mongo_unavailable"
+
+
 def test_health_not_rate_limited(client, monkeypatch):
     monkeypatch.setenv("MEMORY_RATE_LIMIT_PER_MIN", "1")
     rate_limit.reset_for_tests()

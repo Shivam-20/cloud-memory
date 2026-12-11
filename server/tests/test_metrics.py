@@ -24,6 +24,54 @@ def _value(text: str, series: str) -> float:
     return float(m.group(1))
 
 
+def test_metrics_are_visible_after_process_local_state_reset():
+    metrics.observe_request("GET", "/api/health", 201, 12.0)
+    metrics.inc_error("custom_failure")
+    metrics.inc_dependency_failure("mongo")
+    metrics.observe_backup("export", "ok")
+
+    # Simulate a second worker in the same shared database but with empty RAM.
+    with metrics._lock:
+        metrics._requests.clear()
+        metrics._errors.clear()
+        metrics._durations.clear()
+        metrics._dependency_failures.clear()
+        metrics._backups.clear()
+
+    snap = metrics.snapshot()
+    assert snap["requests_total"] == 1
+    assert snap["errors"]["other"] == 1
+    assert snap["dependency_failures"]["mongo"] == 1
+    assert snap["backups"] == {"export:ok": 1}
+    text = metrics.prometheus_text()
+    assert 'method="GET",path="/api/health",status="201"} 1' in text
+    assert 'method="GET",path="/api/health",le="+Inf"} 1' in text
+
+
+def test_shared_metric_counters_have_no_ttl_expiry():
+    metrics.observe_request("GET", "/api/health", 200)
+    from memory_mcp.mongo_db import get_db
+
+    indexes = get_db()["http_metrics"].index_information()
+    assert all("expireAfterSeconds" not in index for index in indexes.values())
+
+
+def test_metrics_write_failure_is_best_effort(monkeypatch):
+    class BrokenCollection:
+        def update_one(self, *_args, **_kwargs):
+            raise RuntimeError("mongo unavailable")
+
+    monkeypatch.setattr(metrics, "_shared_collection", lambda: BrokenCollection())
+    metrics.observe_request("GET", "/api/health", 200, 2.0)
+    assert metrics.snapshot()["requests_total"] == 1
+
+
+def test_local_metrics_fallback_without_mongo(monkeypatch):
+    monkeypatch.setattr(metrics, "_shared_collection", lambda: None)
+    metrics.observe_request("GET", "/api/health", 200)
+    assert metrics.snapshot()["requests_total"] == 1
+
+
 def test_measured_request_emits_duration_histogram():
     client = TestClient(app_mod.app)
     assert client.get("/api/health").status_code == 200
@@ -35,6 +83,15 @@ def test_measured_request_emits_duration_histogram():
         _value(text, f"memory_http_request_duration_seconds_count{{{labels}}}") >= 1
     )
     assert _value(text, f"memory_http_request_duration_seconds_sum{{{labels}}}") >= 0
+
+
+def test_unknown_paths_and_labels_are_bounded():
+    metrics.observe_request("UNREGISTERED-METHOD", "/random/attacker-controlled-path", 900, 1.0)
+    metrics.observe_request("GET", "/another/unregistered/path", 900, 1.0)
+    text = metrics.prometheus_text()
+    assert 'method="OTHER",path="/other",status="other"' in text
+    assert "/random/attacker-controlled-path" not in text
+    assert "/another/unregistered/path" not in text
 
 
 def test_histogram_path_ids_are_normalized():

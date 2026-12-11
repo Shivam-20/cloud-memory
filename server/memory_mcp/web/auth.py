@@ -140,28 +140,104 @@ def user_role(attempt_user: str) -> Optional[str]:
     return None
 
 
+def _shared_throttle_collection():
+    from ..mongo_db import StoreUnavailable, ensure_once, get_db
+
+    try:
+        db = get_db()
+    except StoreUnavailable:
+        return None
+    try:
+        return ensure_once(
+            "auth_throttles_ttl",
+            lambda shared_db: shared_db["auth_throttles"].create_index("expires_at", expireAfterSeconds=0),
+            raise_on_error=True,
+        )["auth_throttles"]
+    except Exception as exc:  # noqa: BLE001
+        raise StoreUnavailable("MongoDB could not initialize authentication throttle retention") from exc
+
+
+def _throttle_key(kind: str, ip: str) -> str:
+    return hashlib.sha256(f"{kind}:{ip or 'unknown'}".encode("utf-8")).hexdigest()
+
+
+def _shared_limited(kind: str, ip: str, maximum: int) -> Optional[bool]:
+    from ..mongo_db import StoreUnavailable
+
+    coll = _shared_throttle_collection()
+    if coll is None:
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        now = datetime.now(timezone.utc)
+        doc = coll.find_one({"_id": _throttle_key(kind, ip), "expires_at": {"$gt": now}})
+        return bool(doc and int(doc.get("count", 0)) >= maximum)
+    except Exception as exc:  # noqa: BLE001
+        raise StoreUnavailable("MongoDB is unavailable for authentication throttling") from exc
+
+
+def _shared_record(kind: str, ip: str, window: int) -> bool:
+    coll = _shared_throttle_collection()
+    if coll is None:
+        return False
+    from datetime import datetime, timedelta, timezone
+    from pymongo.errors import DuplicateKeyError
+
+    now = datetime.now(timezone.utc)
+    key = _throttle_key(kind, ip)
+    query = {"_id": key, "expires_at": {"$gt": now}}
+    try:
+        doc = coll.find_one_and_update(query, {"$inc": {"count": 1}}, return_document=True)
+        if doc is not None:
+            return True
+        expiry = now + timedelta(seconds=window)
+        expired = coll.find_one_and_update(
+            {"_id": key, "expires_at": {"$lte": now}},
+            {"$set": {"count": 1, "expires_at": expiry}},
+        )
+        if expired is not None:
+            return True
+        try:
+            coll.insert_one({"_id": key, "count": 1, "expires_at": expiry})
+        except DuplicateKeyError:
+            coll.find_one_and_update(query, {"$inc": {"count": 1}})
+        return True
+    except Exception as exc:  # noqa: BLE001
+        from ..mongo_db import StoreUnavailable
+        raise StoreUnavailable("MongoDB is unavailable for authentication throttling") from exc
+
+
 def login_rate_limited(ip: str) -> bool:
+    shared = _shared_limited("login", ip, LOGIN_MAX_FAILURES)
+    if shared is not None:
+        return shared
     key = ip or "unknown"
     now = time.time()
     with _login_lock:
         count, start = _login_fails.get(key, (0, now))
-        if now - start > LOGIN_WINDOW_SEC:
-            return False
-        return count >= LOGIN_MAX_FAILURES
+        return now - start <= LOGIN_WINDOW_SEC and count >= LOGIN_MAX_FAILURES
 
 
 def record_login_failure(ip: str) -> None:
+    if _shared_record("login", ip, LOGIN_WINDOW_SEC):
+        return
     key = ip or "unknown"
     now = time.time()
     with _login_lock:
         count, start = _login_fails.get(key, (0, now))
-        if now - start > LOGIN_WINDOW_SEC:
-            _login_fails[key] = (1, now)
-        else:
-            _login_fails[key] = (count + 1, start)
+        _login_fails[key] = (1, now) if now - start > LOGIN_WINDOW_SEC else (count + 1, start)
 
 
 def clear_login_failures(ip: str) -> None:
+    from ..mongo_db import StoreUnavailable
+
+    coll = _shared_throttle_collection()
+    if coll is not None:
+        try:
+            coll.delete_one({"_id": _throttle_key("login", ip)})
+        except Exception as exc:  # noqa: BLE001
+            raise StoreUnavailable("MongoDB is unavailable for authentication throttling") from exc
     with _login_lock:
         _login_fails.pop(ip or "unknown", None)
 
@@ -178,24 +254,24 @@ SIGNUP_MAX_PER_WINDOW = 5
 
 
 def signup_rate_limited(ip: str) -> bool:
+    shared = _shared_limited("signup", ip, SIGNUP_MAX_PER_WINDOW)
+    if shared is not None:
+        return shared
     key = ip or "unknown"
     now = time.time()
     with _signup_lock:
         count, start = _signup_fails.get(key, (0, now))
-        if now - start > SIGNUP_WINDOW_SEC:
-            return False
-        return count >= SIGNUP_MAX_PER_WINDOW
+        return now - start <= SIGNUP_WINDOW_SEC and count >= SIGNUP_MAX_PER_WINDOW
 
 
 def record_signup_attempt(ip: str) -> None:
+    if _shared_record("signup", ip, SIGNUP_WINDOW_SEC):
+        return
     key = ip or "unknown"
     now = time.time()
     with _signup_lock:
         count, start = _signup_fails.get(key, (0, now))
-        if now - start > SIGNUP_WINDOW_SEC:
-            _signup_fails[key] = (1, now)
-        else:
-            _signup_fails[key] = (count + 1, start)
+        _signup_fails[key] = (1, now) if now - start > SIGNUP_WINDOW_SEC else (count + 1, start)
 
 
 def reset_signup_limiter_for_tests() -> None:

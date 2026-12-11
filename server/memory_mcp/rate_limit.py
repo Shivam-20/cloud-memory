@@ -2,22 +2,29 @@
 
 Default is off (MEMORY_RATE_LIMIT_PER_MIN=0) so local tests and agents are
 unchanged. When set, each identity (token id, else client IP) gets that many
-requests per rolling minute.
+requests per minute. Mongo-backed installs use UTC-aligned minute buckets for
+atomic enforcement across processes; Mongo-free installs use a rolling window.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from typing import Deque, Dict, Optional, Tuple
+
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 _lock = threading.Lock()
 _hits: Dict[str, Deque[float]] = defaultdict(deque)
 _SWEEP_INTERVAL = 30.0  # seconds between idle-key sweeps
 _MAX_KEYS = 1024  # force a sweep when the map grows past this
 _last_sweep = 0.0
+_COLLECTION = "http_rate_limits"
 
 SKIP_PATHS = frozenset({"/api/health", "/api/ready", "/metrics", "/api/login", "/sw.js", "/manifest.webmanifest"})
 
@@ -70,6 +77,51 @@ def _identity(request) -> str:  # noqa: ANN001 — Starlette Request
     return f"ip:{ip or 'unknown'}"
 
 
+_NO_SHARED_STORE = object()
+
+
+def _check_mongo(identity: str, limit: int, now: float):
+    """Atomically consume a slot in the current minute across server processes.
+
+    Return ``_NO_SHARED_STORE`` only when Mongo isn't configured. Configured but
+    unavailable Mongo must fail closed rather than silently disabling limits.
+    """
+    from memory_mcp.mongo_db import StoreUnavailable, ensure_once, get_db
+
+    try:
+        get_db()
+    except StoreUnavailable:
+        return _NO_SHARED_STORE  # local/self-hosted without Mongo
+    try:
+        coll = ensure_once(
+            "http_rate_limits_ttl",
+            lambda shared_db: shared_db[_COLLECTION].create_index("expires_at", expireAfterSeconds=0),
+            raise_on_error=True,
+        )[_COLLECTION]
+
+        bucket = int(now // 60)
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        doc_id = f"{bucket}:{key}"
+        expires = datetime.fromtimestamp((bucket + 1) * 60 + 120, tz=timezone.utc)
+        query = {"_id": doc_id, "count": {"$lt": limit}}
+        doc = coll.find_one_and_update(query, {"$inc": {"count": 1}}, return_document=ReturnDocument.AFTER)
+        if doc is None:
+            try:
+                coll.insert_one({"_id": doc_id, "count": 1, "expires_at": expires})
+                count = 1
+            except DuplicateKeyError:
+                # Another worker inserted the bucket or consumed the final slot.
+                doc = coll.find_one_and_update(query, {"$inc": {"count": 1}}, return_document=ReturnDocument.AFTER)
+                count = int(doc["count"]) if doc else limit + 1
+        else:
+            count = int(doc["count"])
+        if count > limit:
+            return max(1, int((bucket + 1) * 60 - now) + 1), limit
+        return None
+    except Exception as exc:  # noqa: BLE001
+        raise StoreUnavailable("MongoDB is configured but unavailable for rate limiting") from exc
+
+
 def check(request) -> Optional[Tuple[int, int]]:  # noqa: ANN001
     """Return (retry_after_sec, limit) if over quota, else None."""
     path = request.url.path
@@ -81,6 +133,9 @@ def check(request) -> Optional[Tuple[int, int]]:  # noqa: ANN001
     now = time.time()
     window = 60.0
     key = _identity(request)
+    shared = _check_mongo(key, limit, now)
+    if shared is not _NO_SHARED_STORE:
+        return shared
     global _last_sweep
     with _lock:
         if now - _last_sweep >= _SWEEP_INTERVAL or len(_hits) > _MAX_KEYS:

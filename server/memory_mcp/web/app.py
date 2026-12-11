@@ -347,7 +347,13 @@ async def auth_middleware(request: Request, call_next):
                 )
         request.state.auth = identity
         request.scope.setdefault("state", {})["memory_identity"] = identity
-    limited = rate_limit_check(request)
+    try:
+        limited = rate_limit_check(request)
+    except StoreUnavailable:
+        return JSONResponse(
+            status_code=503,
+            content=_err("MongoDB is unavailable; request limiting cannot be enforced", code="mongo_unavailable"),
+        )
     if limited is not None:
         retry, limit = limited
         observe_request(request.method, path, 429)

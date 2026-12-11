@@ -836,10 +836,11 @@ def test_status_semantic_coverage_counts(web_with_store) -> None:
     )
     sem = client.get("/api/status").json()["status"]["semantic"]
     assert sem["total"] == 3
-    assert sem["current"] == 1
+    # With no provider configured, no model is considered current; existing
+    # vectors remain visible as stale rather than being mistaken for usable.
+    assert sem["current"] == 0
     assert sem["missing"] == 1
-    assert sem["stale"] == 1
-    # conftest config leaves the provider disabled.
+    assert sem["stale"] == 2
     assert sem["configured"] is False
     assert sem["effective_mode"] == "keyword"
     assert sem["model"] == ""
@@ -965,8 +966,9 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="tok-edit-projects"' in html
     assert 'id="tok-presets"' in html
     assert 'id="tok-edit-modal"' in html
-    assert 'id="access-register"' in html
-    assert 'id="arv-chips"' in html
+    assert 'id="people-register"' in html
+    assert 'id="arv-people-status-chips"' in html
+    assert 'id="requests-panel"' not in html
     assert 'id="webhooks-panel"' in html
     assert 'id="login-use-token"' in html
     assert 'id="users-panel"' not in html
