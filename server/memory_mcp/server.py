@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .access import (
     MemoryAccessContext,
@@ -27,7 +28,7 @@ from .access import (
 )
 from .config import Config, ConfigError
 from . import organization
-from .organization_service import OrganizationService
+from .organization_service import OrganizationService, OrganizationServiceError
 from .store import MemoryStore, NotFound
 
 log = logging.getLogger(__name__)
@@ -377,7 +378,9 @@ def create_server() -> MCPServer:
             except Exception:  # noqa: BLE001 — audit is best effort
                 log.debug("organization MCP audit skipped", exc_info=True)
 
-        return OrganizationService(_store_obj(), identity=identity, audit=audit_callback)
+        return _mcp_organization_service(
+            OrganizationService(_store_obj(), identity=identity, audit=audit_callback)
+        )
 
     @mcp.tool()
     def memory_workspace_list(include_archived: bool = False) -> str:
@@ -560,6 +563,34 @@ def create_server() -> MCPServer:
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────
+class _McpOrganizationService:
+    """Translate anticipated organization failures into MCP ToolError.
+
+    MCP 2.3 masks non-ToolError exceptions as "Error executing tool <name>",
+    which hid missing workspace:manage / tag:manage denials from clients.
+    """
+
+    def __init__(self, service: OrganizationService):
+        self._service = service
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._service, name)
+        if not callable(attr):
+            return attr
+
+        def _call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return attr(*args, **kwargs)
+            except OrganizationServiceError as exc:
+                raise ToolError(str(exc)) from exc
+
+        return _call
+
+
+def _mcp_organization_service(service: OrganizationService) -> _McpOrganizationService:
+    return _McpOrganizationService(service)
+
+
 def _json(obj: Any) -> str:
     """Serialise to a JSON string (MCP tool return values are strings)."""
     import json
