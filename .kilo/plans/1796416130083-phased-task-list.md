@@ -137,15 +137,15 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 ## Phase 9 — Migration & Rollout
 
 1. [x] Deploy Phases 0–8 with all flags **off** (Legacy); deployed curated Phase 8 release `/opt/memory-releases/20261209-192225-phase8` and verified public readiness/UI flag-off.
-2. [ ] `MEMORY_ORG_DUAL_WRITE=1` (Shadow); monitor shadow-diff metrics
-3. [ ] `migrate-organization --dry-run [--mapping]` → review collisions/plan hash → operator approves (32 metadata-based workspace assignments supplied; fresh dry-run has 0 unresolved; collision/hash review and explicit apply approval remain pending).
-4. [ ] `migrate-organization --apply --plan-hash <hash> [--mapping]` → watch `schema_migrations` checkpoints
-5. [ ] `MEMORY_ORG_CANONICAL_READ=1` (Canonical) after shadow parity = zero
-6. [ ] Enable `MEMORY_ORG_API`, `MEMORY_ORG_AUTH`, `MEMORY_ORG_UI`
-7. [ ] Track canonical-missing docs, shadow mismatches, operation failures in `/metrics`/admin status
-8. [ ] (Gate) post-cutover verification: counts, ACL parity, `repair` clean
+2. [x] `MEMORY_ORG_DUAL_WRITE=1` (Shadow); enabled via `/etc/systemd/system/memory-ui.service.d/20-organization-rollout.conf` on OCI.
+3. [x] `migrate-organization --dry-run --mapping /tmp/workspace-organization-mapping-proposal.json`; all 1 project and 42 tag collision groups explicitly map spelling variants to their canonical slugs; 0 unresolved, invalid, or ACL changes. Operator approved refreshed plan hash `e1ac447b46ca870c44cabf1e64561e331ee53ba35c068c2863f3518de24b1097`.
+4. [x] Applied approved plan in bounded batches; 2,240 memories backfilled with 0 errors. Earlier hash `c4b9b0...` was abandoned after source drift during snapshot (1,500 snapshot items, 0 backfill); keep its checkpoint for audit.
+5. [x] Canonical parity zero for active/archived workspace and tag queries; `--verify` reports 0 canonical missing/mismatch. Note: `MEMORY_ORG_CANONICAL_READ` is not implemented in the current code; do not set an inert flag. Canonical authorization is gated by `MEMORY_ORG_AUTH`.
+6. [x] Enabled `MEMORY_ORG_API`, `MEMORY_ORG_AUTH`, `MEMORY_ORG_UI` via the OCI systemd drop-in; authenticated admin organization bootstrap returns 66 workspaces and memory list returns 2,186 active memories. Public page serves `data-memory-org-ui="1"`.
+7. [ ] Track ongoing canonical-missing docs, shadow mismatches, operation failures in `/metrics`/admin status; authenticated token CRUD smoke was not run (no smoke token).
+8. [x] Post-cutover verification: 2,240 memories (2,186 active, 54 archived), 0 canonical mismatches; `memory repair --dry-run` consistent with 2,240 Mongo docs and R2 objects, no missing/orphan/ETag mismatch/pending mutations; public readiness passes.
 
-**Rollback:** flip read-mode flag to Legacy; dual-write keeps canonical fresh; no data restore.
+**Rollback:** set `MEMORY_ORG_UI=0`, `MEMORY_ORG_API=0`, `MEMORY_ORG_AUTH=0` in the OCI systemd drop-in and restart; retain `MEMORY_ORG_DUAL_WRITE=1` to keep canonical fields fresh (disable it only to stop canonical writes). No data restore. `MEMORY_ORG_CANONICAL_READ` is not implemented.
 
 ---
 
