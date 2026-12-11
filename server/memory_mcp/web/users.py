@@ -24,7 +24,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -41,6 +41,8 @@ USERS_DB_NAME = "users.db"
 USERS_COLLECTION = "users"
 SIGNUP_COLLECTION = "signup_requests"
 ROLES = ("admin", "editor", "viewer")
+MANAGEMENT_PERMISSIONS = frozenset({"workspace:manage", "tag:manage"})
+WORKSPACE_ACCESS_VALUES = frozenset({"all", "selected"})
 ROLE_SCOPES: Dict[str, List[str]] = {
     "admin": ["memory:read", "memory:write", "memory:delete", "admin"],
     "editor": ["memory:read", "memory:write", "memory:delete"],
@@ -65,6 +67,39 @@ def normalize_role(role: str) -> str:
     if r not in ROLES:
         raise ValueError(f"role must be one of: {', '.join(ROLES)}")
     return r
+
+
+def normalize_permissions(permissions: Optional[List[str]], *, role: str) -> List[str]:
+    """Validate user management grants; memory capabilities remain role-based."""
+    normalized_role = normalize_role(role)
+    cleaned = sorted({str(value).strip() for value in (permissions or []) if str(value).strip()})
+    invalid = [value for value in cleaned if value not in MANAGEMENT_PERMISSIONS]
+    if invalid:
+        raise ValueError(f"invalid management permission: {', '.join(invalid)}")
+    if normalized_role == "admin":
+        return sorted(set(cleaned) | MANAGEMENT_PERMISSIONS)
+    return cleaned
+
+
+def normalize_workspace_access(value: Optional[str], *, default: str) -> str:
+    access = (value or default).strip().lower()
+    if access not in WORKSPACE_ACCESS_VALUES:
+        raise ValueError("workspace_access must be 'all' or 'selected'")
+    return access
+
+
+def normalize_allowed_workspaces(values: Optional[List[str]]) -> List[str]:
+    """Clean selected workspace slugs; registry existence is validated later."""
+    result: List[str] = []
+    for value in values or []:
+        slug = str(value).strip()
+        if not slug:
+            continue
+        if len(slug) > 80:
+            raise ValueError("workspace slug too long")
+        if slug not in result:
+            result.append(slug)
+    return result
 
 
 def hash_password(password: str) -> str:
@@ -99,6 +134,9 @@ class User:
     full_name: str = ""
     email: str = ""
     note: str = ""
+    permissions: List[str] = field(default_factory=list)
+    workspace_access: str = "all"
+    allowed_workspaces: List[str] = field(default_factory=list)
     last_login_at: Optional[int] = None
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -110,6 +148,9 @@ class User:
             "full_name": self.full_name,
             "email": self.email,
             "note": self.note,
+            "permissions": list(self.permissions),
+            "workspace_access": self.workspace_access,
+            "allowed_workspaces": list(self.allowed_workspaces),
             "last_login_at": self.last_login_at,
         }
 
@@ -155,14 +196,27 @@ def _user_from_doc(doc: Optional[Dict[str, Any]]) -> Optional[User]:
     if not doc:
         return None
     username = str(doc.get("username") or doc.get("_id") or "")
+    role = normalize_role(str(doc.get("role") or "viewer"))
+    access_mode = "all" if role == "admin" else normalize_workspace_access(
+        doc.get("workspace_access"), default="all"
+    )
     return User(
         username=username,
-        role=str(doc.get("role") or "viewer"),
+        role=role,
         created_at=int(doc.get("created_at") or 0),
         disabled=1 if doc.get("disabled") else 0,
         full_name=str(doc.get("full_name") or ""),
         email=str(doc.get("email") or ""),
         note=str(doc.get("note") or ""),
+        permissions=normalize_permissions(
+            [p for p in doc.get("permissions", []) if p in MANAGEMENT_PERMISSIONS],
+            role=role,
+        ),
+        workspace_access=access_mode,
+        allowed_workspaces=(
+            [] if access_mode == "all"
+            else normalize_allowed_workspaces(doc.get("allowed_workspaces", []))
+        ),
         last_login_at=int(doc["last_login_at"]) if doc.get("last_login_at") is not None else None,
     )
 
@@ -269,12 +323,22 @@ class UserStore:
         full_name: str = "",
         email: str = "",
         note: str = "",
+        permissions: Optional[List[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[List[str]] = None,
     ) -> User:
         """Insert a user whose password is already hashed (signup approval)."""
         u = (username or "").strip()
         if not u:
             raise ValueError("username is required")
         role = normalize_role(role)
+        permissions = normalize_permissions(permissions, role=role)
+        access_mode = "all" if role == "admin" else normalize_workspace_access(
+            workspace_access, default="selected"
+        )
+        workspaces = (
+            [] if access_mode == "all" else normalize_allowed_workspaces(allowed_workspaces)
+        )
         created = int(time.time())
         doc = {
             "_id": u,
@@ -286,6 +350,9 @@ class UserStore:
             "full_name": full_name,
             "email": email,
             "note": note,
+            "permissions": permissions,
+            "workspace_access": access_mode,
+            "allowed_workspaces": workspaces,
             "last_login_at": None,
         }
         try:
@@ -300,6 +367,9 @@ class UserStore:
             full_name=full_name,
             email=email,
             note=note,
+            permissions=permissions,
+            workspace_access=access_mode,
+            allowed_workspaces=workspaces,
         )
 
     def create(
@@ -311,6 +381,9 @@ class UserStore:
         full_name: str = "",
         email: str = "",
         note: str = "",
+        permissions: Optional[List[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[List[str]] = None,
     ) -> User:
         u = (username or "").strip()
         if not u:
@@ -324,6 +397,9 @@ class UserStore:
             full_name=full_name,
             email=email,
             note=note,
+            permissions=permissions,
+            workspace_access=workspace_access,
+            allowed_workspaces=allowed_workspaces,
         )
 
     def list(self) -> List[User]:
@@ -355,12 +431,31 @@ class UserStore:
         full_name: Optional[str] = None,
         email: Optional[str] = None,
         note: Optional[str] = None,
+        permissions: Optional[List[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[List[str]] = None,
     ) -> Optional[User]:
         rec = self.get(username)
         if not rec:
             return None
+        new_role = normalize_role(role) if role is not None else rec.role
+        access_mode = (
+            "all" if new_role == "admin"
+            else normalize_workspace_access(workspace_access, default=rec.workspace_access)
+        )
+        selected = (
+            [] if access_mode == "all"
+            else normalize_allowed_workspaces(
+                allowed_workspaces if allowed_workspaces is not None else rec.allowed_workspaces
+            )
+        )
         fields: Dict[str, Any] = {
-            "role": normalize_role(role) if role is not None else rec.role,
+            "role": new_role,
+            "permissions": normalize_permissions(
+                permissions if permissions is not None else rec.permissions, role=new_role
+            ),
+            "workspace_access": access_mode,
+            "allowed_workspaces": selected,
             "disabled": (1 if disabled else 0) if disabled is not None else rec.disabled,
             "full_name": full_name if full_name is not None else rec.full_name,
             "email": email if email is not None else rec.email,
@@ -437,7 +532,15 @@ class SignupStore:
     def get(self, rid: str) -> Optional[SignupRequest]:
         return _signup_from_doc(_signup_coll().find_one({"_id": rid}))
 
-    def approve(self, rid: str, role: str = "viewer") -> Optional[User]:
+    def approve(
+        self,
+        rid: str,
+        role: str = "viewer",
+        *,
+        permissions: Optional[List[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[List[str]] = None,
+    ) -> Optional[User]:
         doc = _signup_coll().find_one({"_id": rid, "status": "pending"})
         if not doc:
             return None
@@ -451,6 +554,9 @@ class SignupStore:
             full_name=rec.full_name,
             email=rec.email,
             note=rec.note,
+            permissions=permissions,
+            workspace_access=workspace_access,
+            allowed_workspaces=allowed_workspaces,
         )
         _signup_coll().update_one({"_id": rid}, {"$set": {"status": "approved"}})
         return user

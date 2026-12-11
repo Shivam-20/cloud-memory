@@ -14,7 +14,7 @@
   <meta name="theme-color" content="#1d4ed8" />
   <meta name="mobile-web-app-capable" content="yes" />
 </head>
-<body>
+<body data-memory-org-ui="__MEMORY_ORG_UI__">
   <a class="skip-link" href="#main-content">Skip to content</a>
   <div id="toast-root" class="toast-root" aria-live="polite" aria-relevant="additions"></div>
 
@@ -224,6 +224,7 @@
           <input type="search" class="dash-search-input" id="dash-search-input" placeholder="Search memories, tags, decisions…" autocomplete="off" />
           <kbd class="dash-search-kbd">/</kbd>
         </form>
+        <label class="mem-org-surface-context" id="dash-org-context-wrap" hidden>Workspace <select class="select select--sm mem-org-context-select" id="dash-org-context" aria-label="Dashboard workspace"></select></label>
       </header>
 
       <div class="dash-bento">
@@ -370,7 +371,34 @@
 
   <!-- Memories -->
   <div class="panel app-page" id="tab-memories">
+    <aside class="mem-library" id="mem-library" hidden aria-label="Memory library">
+      <header class="mem-library-head">
+        <div><p class="mem-library-eyebrow">LIBRARY</p><h3>Organize</h3></div>
+        <button type="button" class="btn btn--ghost btn--xs mem-library-close" id="mem-library-close" aria-label="Close memory library">Close</button>
+      </header>
+      <nav class="mem-org-locations" id="mem-org-locations" aria-label="Memory locations"></nav>
+      <section class="mem-library-section" aria-labelledby="mem-org-workspaces-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-workspaces-title">Workspaces</h4><button type="button" class="mem-library-icon" id="mem-org-workspace-create" aria-label="Create workspace">＋</button></div>
+        <nav class="mem-org-workspaces" id="mem-org-workspaces" aria-label="Workspaces"></nav>
+      </section>
+      <section class="mem-library-section" aria-labelledby="mem-org-views-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-views-title">Saved views</h4><button type="button" class="mem-library-icon" id="mem-org-view-create" aria-label="Save current view">＋</button></div>
+        <nav class="mem-org-views" id="mem-org-views" aria-label="Saved views"></nav>
+      </section>
+      <section class="mem-library-section" aria-labelledby="mem-org-tags-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-tags-title">Pinned tags</h4></div>
+        <div class="mem-org-tags" id="mem-org-tags"></div>
+      </section>
+      <button type="button" class="mem-library-manage" id="mem-org-manage">Manage workspaces <span aria-hidden="true">→</span></button>
+    </aside>
+    <button type="button" class="mem-org-library-scrim" id="mem-org-library-scrim" hidden aria-label="Close memory library"></button>
     <div class="memv">
+      <div class="mem-org-context" id="mem-org-context" hidden>
+        <button type="button" class="btn btn--ghost btn--xs mem-library-open" id="mem-library-open" aria-controls="mem-library" aria-expanded="false">☰ Library</button>
+        <label for="mem-org-context-select">Workspace</label>
+        <select class="select select--sm" id="mem-org-context-select" aria-label="Current workspace"></select>
+      </div>
+      <div class="mem-org-feedback" id="mem-org-feedback" hidden><p class="mem-org-status muted small" id="mem-org-status" role="status" aria-live="polite"></p><button type="button" class="btn btn--ghost btn--xs" id="mem-org-retry" hidden>Retry organization data</button></div>
       <header class="memv-top">
         <div class="memv-search" role="search">
           <svg class="memv-search-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.85l3.52 3.52a.75.75 0 1 1-1.06 1.06l-3.52-3.52A5.5 5.5 0 1 1 8.5 3zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>
@@ -411,6 +439,10 @@
         <label class="inline-field"><span class="muted">Scope</span>
           <select id="mem-scope" class="select select--sm"></select>
         </label>
+        <fieldset class="mem-org-tag-match" id="mem-org-tag-match" hidden><legend>Match tags</legend>
+          <button type="button" data-tag-match="any" aria-pressed="true">Any</button>
+          <button type="button" data-tag-match="all" aria-pressed="false">All</button>
+        </fieldset>
         <label class="inline-field"><span class="muted">When</span>
           <select id="mem-days" class="select select--sm">
             <option value="" selected>any time</option>
@@ -450,13 +482,23 @@
       </div>
 
       <div id="mem-filter-chips" class="filter-chips memv-chips" aria-live="polite"></div>
+      <div class="mem-org-bulkbar" id="mem-org-bulkbar" hidden role="region" aria-label="Selected memory organization actions">
+        <strong id="mem-org-bulk-count"></strong>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-move">Move to…</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-tags">Edit tags…</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-archive">Archive</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-unarchive">Restore</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-retry" hidden>Retry failed</button>
+        <button type="button" class="btn btn--ghost btn--xs" id="mem-org-bulk-clear">Clear selection</button>
+        <p id="mem-org-bulk-status" class="mem-org-bulk-status muted small" role="status" aria-live="polite"></p>
+      </div>
       <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
       <p id="mem-status" class="memv-status mem-status muted small" aria-live="polite"></p>
 
       <div class="memv-pane mem-body" id="mem-body">
         <div class="memv-list-pane mem-list-pane">
           <div class="memv-list">
-            <div id="mem-list" class="mem-list" role="listbox" aria-label="Memory list">
+            <div id="mem-list" class="mem-list" role="list" aria-label="Memory list">
               <div class="empty-state">
                 <div class="empty-state-title">Loading memories…</div>
                 <div class="empty-state-desc muted">Fetching the first page.</div>
@@ -529,6 +571,7 @@
           </div>
         </article>
         <div class="memv-graph-pane hidden" id="mem-graph-pane">
+          <label class="mem-org-surface-context" id="graph-org-context-wrap" hidden>Workspace <select class="select select--sm mem-org-context-select" id="graph-org-context" aria-label="Graph workspace"></select></label>
           <p id="mem-graph-status" class="memv-graph-status muted small" aria-live="polite"></p>
           <div id="mem-graph" class="mem-graph"></div>
         </div>
@@ -650,6 +693,17 @@
                 </select>
                 <span class="tokv-help tokv-help--reserve" aria-hidden="true"></span>
               </label>
+            </div>
+
+            <div class="mem-org-access-fields" id="tok-org-access" hidden>
+              <label class="tokv-field"><span class="tokv-label">Workspace access</span>
+                <select class="tokv-input tokv-select select" id="tok-workspace-access"><option value="selected" selected>Selected workspaces</option><option value="all">All workspaces</option></select>
+              </label>
+              <label class="tokv-field"><span class="tokv-label">Allowed workspaces</span>
+                <select class="tokv-input tokv-select select mem-org-multiselect" id="tok-allowed-workspaces" multiple size="4" aria-describedby="tok-workspace-preview"></select>
+                <span class="tokv-help muted small">Use Ctrl/⌘ to select multiple. Selected with none means no workspace access.</span>
+              </label>
+              <p class="tokv-help muted small" id="tok-workspace-preview" role="status" aria-live="polite"></p>
             </div>
 
             <label class="tokv-field hidden" id="tok-expiry-custom-field">
@@ -1033,6 +1087,10 @@
           <label class="field-label" for="store-scope">Scope</label>
           <div class="field-control"><select id="store-scope" class="select"></select></div>
         </div>
+        <div class="field mem-org-store-field" id="store-org-workspace-wrap" hidden>
+          <label class="field-label" for="store-org-workspace">Workspace</label>
+          <div class="field-control"><select id="store-org-workspace" class="select mem-org-context-select" aria-label="Store memory in workspace"></select></div>
+        </div>
         <div class="field">
           <label class="field-label" for="store-tags">Tags</label>
           <div class="field-control"><input id="store-tags" type="text" placeholder="comma, separated" /></div>
@@ -1123,6 +1181,15 @@
             <option value="never">Never</option>
           </select>
         </label>
+      </div>
+      <div class="mem-org-access-fields" id="tok-edit-org-access" hidden>
+        <label class="tokv-field"><span class="tokv-label">Workspace access</span>
+          <select class="tokv-input tokv-select select" id="tok-edit-workspace-access"><option value="all">All workspaces</option><option value="selected">Selected workspaces</option></select>
+        </label>
+        <label class="tokv-field"><span class="tokv-label">Allowed workspaces</span>
+          <select class="tokv-input tokv-select select mem-org-multiselect" id="tok-edit-allowed-workspaces" multiple size="4" aria-describedby="tok-edit-workspace-preview"></select>
+        </label>
+        <p class="tokv-help muted small" id="tok-edit-workspace-preview" role="status" aria-live="polite"></p>
       </div>
       <label class="tokv-field">
         <span class="tokv-label">Scopes</span>
@@ -1345,6 +1412,17 @@
         <span class="arv-cred-k">memories</span><code class="arv-cred-v" id="arv-person-mem"></code>
         <span class="arv-cred-k">created</span><code class="arv-cred-v" id="arv-person-created"></code>
       </div>
+      <fieldset class="mem-org-access-fields" id="arv-person-org-access" hidden>
+        <legend class="arv-label">Organization access</legend>
+        <label class="arv-check"><input type="checkbox" id="arv-person-workspace-manage" /> Manage workspaces</label>
+        <label class="arv-check"><input type="checkbox" id="arv-person-tag-manage" /> Manage tags</label>
+        <label class="arv-label" for="arv-person-workspace-access">Workspace access</label>
+        <select class="arv-input" id="arv-person-workspace-access"><option value="all">All workspaces</option><option value="selected">Selected workspaces</option></select>
+        <label class="arv-label" for="arv-person-workspaces">Allowed workspaces</label>
+        <select class="arv-input mem-org-multiselect" id="arv-person-workspaces" multiple size="4" aria-describedby="arv-person-workspace-preview"></select>
+        <p class="mem-org-access-preview" id="arv-person-workspace-preview" role="status" aria-live="polite"></p>
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-person-org-save">Save organization access</button>
+      </fieldset>
       <div class="arv-field">
         <input class="arv-input" id="arv-person-note-input" type="text" placeholder="edit note — what is this account for?" aria-label="Account note" />
         <button type="button" class="btn btn--ghost btn--xs" id="arv-person-note-save">Save note</button>
@@ -1402,6 +1480,16 @@
           </div>
           <p class="arv-role-field__hint" id="user-create-role-hint" aria-live="polite">Read and search memories only.</p>
         </div>
+        <fieldset class="mem-org-access-fields" id="user-create-org-access" hidden>
+          <legend class="arv-label">Organization access</legend>
+          <label class="arv-check"><input type="checkbox" class="user-create-permission" value="workspace:manage" /> Manage workspaces</label>
+          <label class="arv-check"><input type="checkbox" class="user-create-permission" value="tag:manage" /> Manage tags</label>
+          <label class="arv-label" for="user-create-workspace-access">Workspace access</label>
+          <select class="arv-input" id="user-create-workspace-access"><option value="selected" selected>Selected workspaces</option><option value="all">All workspaces</option></select>
+          <label class="arv-label" for="user-create-workspaces">Allowed workspaces</label>
+          <select class="arv-input mem-org-multiselect" id="user-create-workspaces" multiple size="4" aria-describedby="user-create-workspace-preview"></select>
+          <p class="mem-org-access-preview" id="user-create-workspace-preview" role="status" aria-live="polite"></p>
+        </fieldset>
         <label class="arv-label" for="user-create-note">Note</label>
         <input class="arv-input" id="user-create-note" type="text" placeholder="optional — why this account exists" />
         <label class="arv-label" for="user-create-pw">Password</label>
@@ -1461,6 +1549,18 @@
     </div>
   </div>
 
+  <script src="/static/memory-route-state.js?v=20261006" defer></script>
   <script src="/static/app.js?v=20261006" defer></script>
+  <dialog class="mem-org-dialog" id="mem-org-dialog" aria-labelledby="mem-org-dialog-title">
+    <form method="dialog" class="mem-org-dialog-form" id="mem-org-dialog-form">
+      <h2 id="mem-org-dialog-title">Organization</h2>
+      <div id="mem-org-dialog-content"></div>
+      <p id="mem-org-dialog-status" class="muted small" role="status" aria-live="polite"></p>
+      <div class="mem-org-dialog-actions">
+        <button type="button" class="btn btn--ghost" id="mem-org-dialog-cancel">Cancel</button>
+        <button type="submit" class="btn btn--accent" id="mem-org-dialog-submit">Save</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

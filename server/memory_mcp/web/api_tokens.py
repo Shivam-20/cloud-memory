@@ -9,6 +9,7 @@ Scopes (ACL):
   - memory:read   — list/search/get/stats
   - memory:write  — store + update (PATCH)
   - memory:delete — delete (+ bulk-delete)
+  - workspace:manage / tag:manage — manage definitions (also requires memory:read)
   - admin         — reserved; config/token admin routes require session cookie
 """
 
@@ -32,7 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pymongo import DESCENDING, ReturnDocument
 from pymongo.errors import PyMongoError
 
-from .. import mongo_db, sqlite_migration
+from .. import mongo_db, organization, sqlite_migration
 from ..mongo_db import StoreUnavailable
 from ..schema import SCOPES as MEMORY_SCOPES
 
@@ -44,8 +45,9 @@ USAGE_COLLECTION = "token_usage"
 # last_used_at/ip is rewritten at most this often per token (same IP).
 TOUCH_INTERVAL_SEC = 60
 TOKEN_PREFIX = "mem_"
+MANAGEMENT_SCOPES = frozenset({"workspace:manage", "tag:manage"})
 ALL_SCOPES = frozenset(
-    {"memory:read", "memory:write", "memory:delete", "admin"}
+    {"memory:read", "memory:write", "memory:delete", "admin", *MANAGEMENT_SCOPES}
 )
 SCOPE_PRESETS: Dict[str, List[str]] = {
     "read": ["memory:read"],
@@ -183,6 +185,8 @@ def normalize_scopes(scopes: Sequence[str]) -> List[str]:
         raise ValueError(f"Unknown scopes: {', '.join(bad)}")
     if not cleaned:
         raise ValueError("At least one scope is required")
+    if MANAGEMENT_SCOPES.intersection(cleaned) and "memory:read" not in cleaned:
+        raise ValueError("workspace:manage and tag:manage require memory:read")
     return cleaned
 
 
@@ -207,6 +211,45 @@ def normalize_name_list(
             raise ValueError(f"{kind} too long: {s[:20]}")
         out.append(s)
     return out
+
+
+WORKSPACE_ACCESS_VALUES = ("all", "selected")
+
+
+def normalize_workspace_access(value: Optional[str], *, default: str = "selected") -> str:
+    access = (value or default).strip().lower()
+    if access not in WORKSPACE_ACCESS_VALUES:
+        raise ValueError(f"workspace_access must be one of: {', '.join(WORKSPACE_ACCESS_VALUES)}")
+    return access
+
+
+def _new_workspace_fields(
+    workspace_access: Optional[str],
+    allowed_workspaces: Optional[Sequence[str]],
+    allowed_projects: Optional[Sequence[str]],
+) -> tuple[str, List[str], List[str]]:
+    """Resolve canonical and legacy project allowlists for a new token.
+
+    A legacy-only empty ``allowed_projects`` keeps its historic meaning (all);
+    an explicit canonical ``allowed_workspaces=[]`` means selected-but-empty.
+    """
+    projects = normalize_name_list(allowed_projects, kind="project")
+    workspaces = normalize_name_list(allowed_workspaces, kind="workspace")
+    if workspace_access is None:
+        if allowed_workspaces is not None:
+            access = "selected"
+        elif allowed_projects is not None:
+            access = "selected" if projects else "all"
+        else:
+            access = "selected"
+    else:
+        access = normalize_workspace_access(workspace_access)
+    if access == "all":
+        return access, [], []
+    if allowed_workspaces is not None and allowed_projects is not None and workspaces != projects:
+        raise ValueError("allowed_workspaces conflicts with legacy allowed_projects")
+    selected = workspaces if allowed_workspaces is not None else projects
+    return access, selected, list(selected)
 
 
 def normalize_memory_access(value: Optional[str]) -> str:
@@ -294,13 +337,18 @@ class TokenRecord:
     memory_access: str = DEFAULT_MEMORY_ACCESS
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
+    allowed_tag_slugs: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
     scope_acl: int = 0
+    workspace_access: str = "all"
+    allowed_workspaces: Optional[List[str]] = None
 
     def __post_init__(self) -> None:
         self.allowed_projects = list(self.allowed_projects or [])
         self.allowed_tags = list(self.allowed_tags or [])
+        self.allowed_tag_slugs = list(self.allowed_tag_slugs or [])
         self.allowed_memory_scopes = list(self.allowed_memory_scopes or [])
+        self.allowed_workspaces = list(self.allowed_workspaces or [])
 
     @property
     def status(self) -> str:
@@ -326,7 +374,10 @@ class TokenRecord:
             "for_user": self.for_user or "",
             "memory_access": self.memory_access,
             "allowed_projects": list(self.allowed_projects or []),
+            "workspace_access": self.workspace_access,
+            "allowed_workspaces": list(self.allowed_workspaces or []),
             "allowed_tags": list(self.allowed_tags or []),
+            "allowed_tag_slugs": list(self.allowed_tag_slugs or []),
             "allowed_memory_scopes": list(self.allowed_memory_scopes or []),
             "scope_acl": bool(self.scope_acl),
             "status": self.status,
@@ -337,7 +388,7 @@ class TokenRecord:
 class AuthIdentity:
     """Resolved caller after middleware auth."""
 
-    kind: str  # "admin" | "token"
+    kind: str  # "admin" | "user" | "token" | "oauth"
     name: str
     scopes: List[str]
     token_id: Optional[str] = None
@@ -347,16 +398,23 @@ class AuthIdentity:
     allowed_tags: Optional[List[str]] = None
     allowed_memory_scopes: Optional[List[str]] = None
     scope_acl: bool = False
+    workspace_access: str = "all"
+    allowed_workspaces: Optional[List[str]] = None
+    allowed_tag_slugs: Optional[List[str]] = None
+    permissions: Optional[List[str]] = None
 
     def __post_init__(self) -> None:
         self.allowed_projects = list(self.allowed_projects or [])
         self.allowed_tags = list(self.allowed_tags or [])
         self.allowed_memory_scopes = list(self.allowed_memory_scopes or [])
+        self.allowed_workspaces = list(self.allowed_workspaces or [])
+        self.allowed_tag_slugs = list(self.allowed_tag_slugs or [])
+        self.permissions = list(self.permissions or [])
 
     def has_scope(self, scope: str) -> bool:
         if self.kind == "admin":
             return True
-        return scope in self.scopes
+        return scope in self.scopes or scope in (self.permissions or [])
 
     def memory_owner(self) -> Optional[str]:
         """Owner filter for memory queries, or None when the caller sees all.
@@ -391,6 +449,30 @@ def _str_list(value: Any) -> List[str]:
 
 
 def _doc_to_record(doc: Dict[str, Any]) -> TokenRecord:
+    legacy_projects = _str_list(doc.get("allowed_projects"))
+    raw_access = doc.get("workspace_access")
+    workspace_access = (
+        ("selected" if legacy_projects else "all")
+        if raw_access is None
+        else normalize_workspace_access(str(raw_access))
+    )
+    if workspace_access == "all":
+        allowed_workspaces: List[str] = []
+    elif "allowed_workspaces" in doc:
+        allowed_workspaces = normalize_name_list(
+            _str_list(doc.get("allowed_workspaces")), kind="workspace"
+        )
+    else:
+        allowed_workspaces = normalize_name_list(legacy_projects, kind="workspace")
+    # Keep the legacy field mirrored during the compatibility period.
+    legacy_projects = list(allowed_workspaces)
+    allowed_tags = _str_list(doc.get("allowed_tags"))
+    allowed_tag_slugs = _str_list(doc.get("allowed_tag_slugs"))
+    if not allowed_tag_slugs and allowed_tags:
+        try:
+            allowed_tag_slugs = organization.tag_slugs(allowed_tags)
+        except organization.OrganizationValidationError:
+            allowed_tag_slugs = ["\x00invalid-tag-acl"]
     return TokenRecord(
         id=str(doc["_id"]),
         name=doc.get("name") or "",
@@ -406,10 +488,13 @@ def _doc_to_record(doc: Dict[str, Any]) -> TokenRecord:
         created_by=doc.get("created_by") or "",
         for_user=doc.get("for_user") or "",
         memory_access=doc.get("memory_access") or DEFAULT_MEMORY_ACCESS,
-        allowed_projects=_str_list(doc.get("allowed_projects")),
-        allowed_tags=_str_list(doc.get("allowed_tags")),
+        allowed_projects=legacy_projects,
+        allowed_tags=allowed_tags,
+        allowed_tag_slugs=allowed_tag_slugs,
         allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
         scope_acl=int(doc.get("scope_acl") or 0),
+        workspace_access=workspace_access,
+        allowed_workspaces=allowed_workspaces,
     )
 
 
@@ -430,7 +515,10 @@ def _record_to_doc(rec: TokenRecord) -> Dict[str, Any]:
         "for_user": rec.for_user,
         "memory_access": rec.memory_access,
         "allowed_projects": list(rec.allowed_projects or []),
+        "workspace_access": rec.workspace_access,
+        "allowed_workspaces": list(rec.allowed_workspaces or []),
         "allowed_tags": list(rec.allowed_tags or []),
+        "allowed_tag_slugs": list(rec.allowed_tag_slugs or []),
         "allowed_memory_scopes": list(rec.allowed_memory_scopes or []),
         "scope_acl": int(rec.scope_acl),
     }
@@ -469,6 +557,8 @@ class TokenStore:
         for_user: str = "",
         memory_access: str = DEFAULT_MEMORY_ACCESS,
         allowed_projects: Optional[Sequence[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
         scope_acl: bool = False,
@@ -480,7 +570,9 @@ class TokenStore:
         scope_list = normalize_scopes(scopes)
         ip_list = normalize_ips(allowed_ips)
         access = normalize_memory_access(memory_access)
-        project_list = normalize_name_list(allowed_projects, kind="project")
+        workspace_mode, workspace_list, project_list = _new_workspace_fields(
+            workspace_access, allowed_workspaces, allowed_projects
+        )
         tag_list = normalize_name_list(allowed_tags, kind="tag")
         memory_scope_list = normalize_name_list(
             allowed_memory_scopes, kind="memory scope", allowed=MEMORY_SCOPES
@@ -515,8 +607,11 @@ class TokenStore:
             memory_access=access,
             allowed_projects=project_list,
             allowed_tags=tag_list,
+            allowed_tag_slugs=organization.tag_slugs(tag_list),
             allowed_memory_scopes=memory_scope_list,
             scope_acl=scope_acl,
+            workspace_access=workspace_mode,
+            allowed_workspaces=workspace_list,
         )
         self._tokens().insert_one(_record_to_doc(rec))
         return rec, plaintext
@@ -594,6 +689,8 @@ class TokenStore:
         unrevoke: bool = False,
         memory_access: Optional[str] = None,
         allowed_projects: Optional[Sequence[str]] = None,
+        workspace_access: Optional[str] = None,
+        allowed_workspaces: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
         scope_acl: Optional[bool] = None,
@@ -610,6 +707,37 @@ class TokenStore:
             rec.scopes = normalize_scopes(scopes)
         if memory_access is not None:
             rec.memory_access = normalize_memory_access(memory_access)
+        if workspace_access is not None or allowed_workspaces is not None or allowed_projects is not None:
+            legacy_projects = (
+                normalize_name_list(allowed_projects, kind="project")
+                if allowed_projects is not None else None
+            )
+            canonical_workspaces = (
+                normalize_name_list(allowed_workspaces, kind="workspace")
+                if allowed_workspaces is not None else None
+            )
+            if workspace_access is not None:
+                rec.workspace_access = normalize_workspace_access(
+                    workspace_access, default=rec.workspace_access
+                )
+            elif canonical_workspaces is not None:
+                rec.workspace_access = "selected"
+            elif legacy_projects is not None:
+                rec.workspace_access = "selected" if legacy_projects else "all"
+            if rec.workspace_access == "all":
+                rec.allowed_workspaces = []
+                rec.allowed_projects = []
+            else:
+                if (
+                    canonical_workspaces is not None and legacy_projects is not None
+                    and canonical_workspaces != legacy_projects
+                ):
+                    raise ValueError("allowed_workspaces conflicts with legacy allowed_projects")
+                if canonical_workspaces is not None:
+                    rec.allowed_workspaces = canonical_workspaces
+                elif legacy_projects is not None:
+                    rec.allowed_workspaces = legacy_projects
+                rec.allowed_projects = list(rec.allowed_workspaces or [])
         if scope_acl is not None:
             rec.scope_acl = 1 if scope_acl else 0
         if clear_expiry:
@@ -622,6 +750,7 @@ class TokenStore:
             rec.allowed_projects = normalize_name_list(allowed_projects, kind="project")
         if allowed_tags is not None:
             rec.allowed_tags = normalize_name_list(allowed_tags, kind="tag")
+            rec.allowed_tag_slugs = organization.tag_slugs(rec.allowed_tags)
         if allowed_memory_scopes is not None:
             rec.allowed_memory_scopes = normalize_name_list(
                 allowed_memory_scopes, kind="memory scope", allowed=MEMORY_SCOPES
@@ -639,9 +768,12 @@ class TokenStore:
                     "allowed_ips": list(rec.allowed_ips),
                     "revoked_at": rec.revoked_at,
                     "memory_access": rec.memory_access,
+                    "workspace_access": rec.workspace_access,
+                    "allowed_workspaces": list(rec.allowed_workspaces or []),
                     "scope_acl": int(rec.scope_acl),
                     "allowed_projects": list(rec.allowed_projects or []),
                     "allowed_tags": list(rec.allowed_tags or []),
+                    "allowed_tag_slugs": list(rec.allowed_tag_slugs or []),
                     "allowed_memory_scopes": list(rec.allowed_memory_scopes or []),
                 }
             },

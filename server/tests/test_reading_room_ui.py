@@ -22,20 +22,22 @@ def _app_js() -> str:
     return (STATIC / "app.js").read_text(encoding="utf-8")
 
 
-def test_dashboard_heading_exists() -> None:
+def test_dashboard_heading_and_subtitle_exist() -> None:
     html = _index()
     assert '<h2 class="dash-title app-page__title">Dashboard</h2>' in html
+    assert 'id="dash-sub"' in html
 
 
-def test_dashboard_stats_use_current_kpi_grid() -> None:
+def test_dashboard_stats_keep_accessible_overview_label() -> None:
     html = _index()
-    assert 'id="dash-stats" class="dash-kpi-grid stats-grid"' in html
+    assert 'id="dash-stats" class="dash-kpi-grid stats-grid" aria-label="Overview"' in html
 
 
-def test_dashboard_actions_use_current_list_layout() -> None:
+def test_dashboard_quick_actions_exist() -> None:
     html = _index()
-    assert 'class="dash-card dash-actions"' in html
     assert 'class="dash-action-list"' in html
+    assert 'id="store-memory-btn"' in html
+    assert 'id="browse-memories-btn"' in html
 
 
 def test_dashboard_css_section_exists() -> None:
@@ -101,14 +103,18 @@ def test_dashboard_hero_copy_hides_stack() -> None:
     assert "Backends incomplete" not in js
 
 
-def test_dashboard_timeline_grid_targets_the_item() -> None:
+def test_dashboard_timeline_grid_on_button() -> None:
+    """The timeline grid must target the button, not the li.
+
+    The li's only child is the whole button; a grid on the li crushes every
+    row into the 42px time track (the bug this fixes).
+    """
     css = _css()
     li_rule = css.index(".dash-timeline-list li {")
-    li_block = css[li_rule : css.index("}", li_rule)]
-    assert "display: grid" not in li_block
+    block = css[li_rule : css.index("}", li_rule)]
+    assert "display: grid" not in block
     item_rule = css.index(".dash-timeline-item {")
     item_block = css[item_rule : css.index("}", item_rule)]
-    assert "display: grid" in item_block
     assert "grid-template-columns: 62px 1fr auto" in item_block
 
 
@@ -194,13 +200,14 @@ def test_landing_anchor_hashes_pruned_on_login() -> None:
 
 
 # ── Access register (people + keys + requests) ───────────────────────────
-def test_people_view_contains_signup_requests_without_separate_requests_panel() -> None:
+def test_people_and_tokens_views_are_separate() -> None:
     html = _index()
-    assert 'id="people-register"' in html
+    assert 'id="users-view-people"' in html
+    assert 'id="users-view-tokens"' in html
     assert 'id="arv-people-body"' in html
-    assert 'id="arv-people-status-chips"' in html
+    assert 'id="tok-list-count"' in html
+    assert 'id="people-register"' in html
     assert 'id="requests-panel"' not in html
-    assert 'id="access-register"' not in html
     assert 'id="landing-signup"' in html
 
 

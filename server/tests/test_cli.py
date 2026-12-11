@@ -20,11 +20,130 @@ def test_help_lists_commands():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     out = result.stdout
+    assert "MEMORY_ORG_API=1" in out
     for cmd in [
         "setup", "store", "search", "get", "download", "update", "delete",
         "list", "stats", "config", "mirror-export", "import-notes", "telegram-run",
+        "migrate-organization", "bulk", "workspaces", "workspace-create", "workspace-show",
+        "workspace-edit", "workspace-archive", "workspace-unarchive", "workspace-remove",
+        "tag-create", "tag-edit", "tag-merge", "tag-archive", "tag-detach", "views",
+        "view-create", "view-update", "view-delete",
     ]:
         assert cmd in out
+    search_help = runner.invoke(app, ["search", "--help"])
+    assert search_help.exit_code == 0
+    assert "__unassigned__" in search_help.stdout
+    assert "any" in search_help.stdout and "all" in search_help.stdout
+
+
+def test_organization_migration_cli_documents_reviewed_hash_flow():
+    result = runner.invoke(app, ["migrate-organization", "--help"])
+    assert result.exit_code == 0
+    for option in ("--dry-run", "--apply", "--plan-hash", "--resume", "--verify", "--mapping"):
+        assert option in result.stdout
+
+
+def test_cli_workspace_and_tag_match_options_pass_through(monkeypatch):
+    from memory_mcp import cli
+
+    calls = {}
+
+    class FakeStore:
+        def search(self, query, **kwargs):
+            calls["search"] = (query, kwargs)
+            return []
+
+        def list(self, **kwargs):
+            calls["list"] = kwargs
+            return []
+
+        def store(self, **kwargs):
+            calls["store"] = kwargs
+            return {"id": "created"}
+
+        def update(self, memory_id, **kwargs):
+            calls["update"] = (memory_id, kwargs)
+            return {"id": memory_id}
+
+        def bulk_edit(self, memory_ids, **kwargs):
+            calls["bulk"] = (memory_ids, kwargs)
+            return {"count": len(memory_ids), "errors": []}
+
+    monkeypatch.setattr(cli, "_store", lambda: FakeStore())
+    monkeypatch.setattr(cli, "_auto_project", lambda: "cwd-workspace")
+    search_result = runner.invoke(app, ["search", "meaning", "--workspace", "alpha", "--tag", "one", "--tag", "two", "--tag-match", "all", "--json"])
+    assert search_result.exit_code == 0, search_result.output
+    assert calls["search"][1]["workspace"] == "alpha"
+    assert calls["search"][1]["tag_match"] == "all"
+    list_result = runner.invoke(app, ["list", "--workspace", "__unassigned__", "--tag-match", "any", "--json"])
+    assert list_result.exit_code == 0, list_result.output
+    assert calls["list"]["workspace"] == "__unassigned__"
+    assert calls["list"]["tag_match"] == "any"
+    store_result = runner.invoke(app, ["store", "--content", "body", "--workspace", "alpha"])
+    assert store_result.exit_code == 0, store_result.output
+    assert calls["store"]["workspace"] == "alpha"
+    assert calls["store"]["project"] is None
+    update_result = runner.invoke(app, ["update", "id-1", "--workspace", "alpha"])
+    assert update_result.exit_code == 0, update_result.output
+    assert calls["update"][1]["workspace"] == "alpha"
+    bulk_result = runner.invoke(app, ["bulk", "id-1", "id-2", "--workspace", "alpha", "--add-tag", "one", "--yes"])
+    assert bulk_result.exit_code == 0, bulk_result.output
+    assert calls["bulk"][1]["workspace"] == "alpha"
+
+
+def test_organization_cli_crud_uses_shared_service(store, tmp_path, monkeypatch):
+    from memory_mcp import cli, organization
+
+    memory_store, _fake_r2 = store
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    organization.ensure_organization_indexes(memory_store._db, memory_store._cfg.memory_collection)
+    monkeypatch.setattr(cli, "_store", lambda: memory_store)
+
+    created = runner.invoke(app, ["workspace-create", "alpha", "--name", "Alpha"])
+    assert created.exit_code == 0, created.output
+    edited = runner.invoke(app, ["workspace-edit", "alpha", "--description", "Team"])
+    assert edited.exit_code == 0, edited.output
+    assert '"description": "Team"' in edited.output
+    assert runner.invoke(app, ["workspace-archive", "alpha", "--yes"]).exit_code == 0
+    assert runner.invoke(app, ["workspace-unarchive", "alpha"]).exit_code == 0
+    assert runner.invoke(app, ["workspace-create", "target", "--name", "Target"]).exit_code == 0
+    memory = memory_store.store(content="move through CLI", workspace="alpha")
+    dry_remove = runner.invoke(app, ["workspace-remove", "alpha", "--action", "reassign", "--target", "target", "--dry-run", "--key", "cli-reassign", "--batch-size", "1"])
+    assert dry_remove.exit_code == 0, dry_remove.output
+    remove = runner.invoke(app, ["workspace-remove", "alpha", "--action", "reassign", "--target", "target", "--key", "cli-reassign", "--batch-size", "1", "--yes"])
+    assert remove.exit_code == 0, remove.output
+    assert memory_store.get(memory["id"], include_content=False)["workspace_slug"] == "target"
+
+    tag = runner.invoke(app, ["tag-create", "Planning"])
+    assert tag.exit_code == 0, tag.output
+    assert runner.invoke(app, ["tag-create", "Old"]).exit_code == 0
+    assert runner.invoke(app, ["tag-create", "New"]).exit_code == 0
+    legacy_rename = runner.invoke(app, ["tag-rename", "old", "new", "--yes"])
+    assert legacy_rename.exit_code == 0, legacy_rename.output
+    assert "deprecated alias" in legacy_rename.output.lower()
+    assert runner.invoke(app, ["tag-create", "Temporary"]).exit_code == 0
+    legacy_delete = runner.invoke(app, ["tag-delete", "temporary", "--yes"])
+    assert legacy_delete.exit_code == 0, legacy_delete.output
+    assert "deprecated alias" in legacy_delete.output.lower()
+    view = runner.invoke(app, ["view-create", "All planning", "--filters", '{"tags":["planning"],"tag_match":"all"}'])
+    assert view.exit_code == 0, view.output
+    view_id = json.loads(view.output)["id"]
+    assert runner.invoke(app, ["views"]).exit_code == 0
+    assert runner.invoke(app, ["view-delete", view_id, "--yes"]).exit_code == 0
+
+
+def test_repair_recovery_requires_explicit_apply():
+    result = runner.invoke(app, ["repair", "--recover-mutations"])
+    assert result.exit_code == 2
+    assert "Use --apply" in result.stdout
+
+
+def test_repair_apply_requires_recovery_operation():
+    result = runner.invoke(app, ["repair", "--apply"])
+    assert result.exit_code == 2
+    assert "requires --recover-mutations" in result.stdout
 
 
 def test_config_path_prints_path(tmp_path, monkeypatch):

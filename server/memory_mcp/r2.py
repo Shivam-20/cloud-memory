@@ -33,6 +33,10 @@ class R2Error(Exception):
     """Raised for R2/S3 errors after a thin wrap."""
 
 
+class R2Conflict(R2Error):
+    """Raised when a conditional object write no longer matches its ETag."""
+
+
 @dataclass
 class R2Diagnosis:
     """Structured result of R2Client.diagnose()."""
@@ -166,17 +170,36 @@ class R2Client:
             raise R2Error(f"Could not create bucket {self._bucket}: {exc}") from exc
 
     # ── Object CRUD ──────────────────────────────────────────────────
-    def put_md(self, key: str, body: str) -> tuple[str, int]:
-        """Upload a .md object. Returns (etag, size_bytes)."""
+    def put_md(
+        self,
+        key: str,
+        body: str,
+        *,
+        if_match: Optional[str] = None,
+        if_none_match: Optional[str] = None,
+    ) -> tuple[str, int]:
+        """Upload a .md object, optionally guarded by an ETag condition."""
         data = body.encode("utf-8")
+        request = {
+            "Bucket": self._bucket,
+            "Key": key,
+            "Body": data,
+            "ContentType": "text/markdown; charset=utf-8",
+        }
+        if if_match is not None:
+            etag = if_match.strip('"')
+            request["IfMatch"] = f'"{etag}"'
+        if if_none_match is not None:
+            request["IfNoneMatch"] = if_none_match
         try:
-            resp = self._s3.put_object(
-                Bucket=self._bucket,
-                Key=key,
-                Body=data,
-                ContentType="text/markdown; charset=utf-8",
-            )
-        except (ClientError, BotoCoreError) as exc:
+            resp = self._s3.put_object(**request)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("PreconditionFailed", "412") or status == 412:
+                raise R2Conflict(f"R2 object changed before conditional write: {key}") from exc
+            raise R2Error(f"Could not write R2 object {key}: {exc}") from exc
+        except BotoCoreError as exc:
             raise R2Error(f"Could not write R2 object {key}: {exc}") from exc
         etag = (resp.get("ETag") or "").strip('"')
         return etag, len(data)
