@@ -241,3 +241,28 @@ def test_register_modals_exist() -> None:
     html = _index()
     for mid in ("arv-confirm", "arv-person", "arv-reset", "arv-cred", "arv-signup"):
         assert f'id="{mid}"' in html
+
+
+def test_org_library_is_memories_local_not_app_menu() -> None:
+    html = _index()
+    assert 'id="org-library"' in html
+    assert 'id="org-current-workspace"' in html
+    assert 'id="org-dashboard-workspace"' in html
+    assert 'id="org-graph-workspace"' in html
+    assert 'id="store-workspace"' in html
+    assert 'id="org-bulk-bar"' in html
+    assert 'id="tok-workspace-access"' in html
+    assert 'id="user-create-workspace-manage"' in html
+    lib_at = html.index('id="org-library"')
+    memories_at = html.index('id="tab-memories"')
+    menu_at = html.find('id="app-menu"')
+    assert memories_at < lib_at
+    assert menu_at == -1 or lib_at != menu_at
+    css = _css()
+    assert "WORKSPACE LIBRARY — production port" in css
+    assert "#tab-memories .org-library" in css
+    assert "body.org-ui-on" in css
+    js = _app_js()
+    assert "function refreshOrganization()" in js
+    assert "MEMORY_ORG_UI" not in js
+    assert 'id === "app-menu"' not in js

@@ -1635,6 +1635,7 @@ class MemoryStore:
         scope: Optional[str] = None,
         project: Optional[str] = None,
         workspace: Optional[str] = None,
+        unassign_workspace: bool = False,
         owner: Optional[str] = None,
         access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
@@ -1643,7 +1644,10 @@ class MemoryStore:
             raise StoreError(f"invalid scope: {scope!r}")
         if access is not None:
             access.require("memory:write")
-        if workspace is not None or project is not None:
+        if unassign_workspace:
+            workspace = None
+            project = None
+        elif workspace is not None or project is not None:
             self.resolve_workspace_input(workspace, project)
         add = [t.strip() for t in (add_tags or []) if (t or "").strip()]
         remove = {(t or "").strip() for t in (remove_tags or []) if (t or "").strip()}
@@ -1674,6 +1678,7 @@ class MemoryStore:
                     scope=scope,
                     project=project,
                     workspace=workspace,
+                    unassign_workspace=unassign_workspace,
                     access=access,
                 )
                 updated.append(mid)

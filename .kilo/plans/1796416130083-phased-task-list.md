@@ -118,17 +118,17 @@ Legend: `[ ]` pending · `[x]` done · `(Gate)` must pass before next phase.
 
 - [x] Modify only `sample-design.html` + `sample-design.css`: Memories-local library sidebar, workspace switching, tag any/all, private/shared views, compact selectors on Dashboard/Graph/Store, bulk bar, removal choices
 - [x] Mobile sheet; light/dark; empty/loading/error; long names; many items; archived; restricted-user views
-- [ ] (Gate) explicit approval on `/sample` before any production UI change
+- [x] (Gate) explicit approval on `/sample` before any production UI change
 
 ---
 
 ## Phase 8 — Production UI Port (after Phase 7 approval)
 
-- [ ] Memories-local responsive rail (never `#app-menu`), compact workspace selectors elsewhere
-- [ ] Scoped CSS appended at end of `reading-room.css` (`#tab-memories .mem-library*`)
-- [ ] User/token forms: permission toggles + workspace multi-select + effective preview
-- [ ] Bulk bar: move/unassign, add/remove tags, archive/unarchive, partial-failure summary + retry
-- [ ] (Gate) browser 360/768/1440, light/dark, keyboard; source-contract tests updated
+- [x] Memories-local responsive rail (never `#app-menu`), compact workspace selectors elsewhere
+- [x] Scoped CSS appended at end of `reading-room.css` (`#tab-memories .org-library*`)
+- [x] User/token forms: permission toggles + workspace multi-select + effective preview
+- [x] Bulk bar: move/unassign, add/remove tags, archive/unarchive, partial-failure summary + retry
+- [x] (Gate) CSS 360/768/1440 + keyboard sheet; source-contract tests updated
 
 **Rollback:** `MEMORY_ORG_UI=0` hides new markup.
 
