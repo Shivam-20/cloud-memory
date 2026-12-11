@@ -11,7 +11,7 @@ moto = pytest.importorskip("moto")
 from moto import mock_aws  # type: ignore[import-not-found]
 
 from memory_mcp.config import Config
-from memory_mcp.r2 import R2Client, R2Error
+from memory_mcp.r2 import R2Client, R2Conflict, R2Error
 
 
 def _cfg(bucket: str = "test-bucket") -> Config:
@@ -66,6 +66,24 @@ def test_put_get_delete_roundtrip():
     assert head and head["bytes"] == size
     client.delete("memories/abc.md")
     assert client.head("memories/abc.md") is None
+
+
+@mock_aws
+def test_conditional_put_requires_current_etag():
+    cfg = _cfg()
+    client = R2Client(cfg)
+    client._s3 = _mock_client(cfg)
+    old_etag, _ = client.put_md("memories/conditional.md", "old")
+    new_etag, _ = client.put_md(
+        "memories/conditional.md", "new", if_match=old_etag
+    )
+    assert client.get_md("memories/conditional.md") == "new"
+    with pytest.raises(R2Conflict):
+        client.put_md("memories/conditional.md", "stale", if_match=old_etag)
+    assert client.get_md("memories/conditional.md") == "new"
+    with pytest.raises(R2Conflict):
+        client.put_md("memories/conditional.md", "duplicate", if_none_match="*")
+    assert client.head("memories/conditional.md")["etag"] == new_etag
 
 
 @mock_aws

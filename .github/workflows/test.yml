@@ -19,8 +19,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Install
         run: pip install -e ".[test]"
+      - name: JS unit tests
+        run: node --test tests/js/*.test.mjs
       - name: Test
         run: pytest -q
 

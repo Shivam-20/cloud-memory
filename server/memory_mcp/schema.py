@@ -207,6 +207,9 @@ def build_index_doc(
     owner: Optional[str] = None,
     archived_at: Optional[datetime] = None,
     related_ids: Optional[List[str]] = None,
+    workspace_slug: Optional[str] = None,
+    tag_slugs: Optional[List[str]] = None,
+    organization_schema_version: int = 0,
 ) -> Dict[str, Any]:
     if not is_valid_type(type_):
         type_ = DEFAULT_TYPE
@@ -219,6 +222,11 @@ def build_index_doc(
         "title": title,
         "type": type_,
         "tags": list(tags or []),
+        # Canonical organization fields are additive Mongo-only index data.
+        # Version 0 means not yet normalized by migrate-organization.
+        "workspace_slug": workspace_slug,
+        "tag_slugs": list(tag_slugs or []),
+        "organization_schema_version": int(organization_schema_version),
         "scope": scope,
         "project": project,
         "agent": agent,

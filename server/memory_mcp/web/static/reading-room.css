@@ -4653,3 +4653,162 @@ button.arv-id:hover { border-color: var(--accent); color: var(--accent); }
 #tab-memories .mg-node--cur circle { fill: var(--rr-oxide); }
 #tab-memories .mg-node text { font-size: 9px; fill: var(--muted); }
 #tab-memories .mg-node--cur text { fill: var(--fg); font-weight: 600; }
+
+/* Memories rows: the row is a plain list item; its open button carries the
+   former row-button layout so checkbox/menu are siblings, not nested. */
+#tab-memories .memv-row-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#tab-memories .memv-row-open:focus-visible,
+#tab-memories .mem-card-title.mem-row-open:focus-visible {
+  outline: 2px solid var(--rr-oxide);
+  outline-offset: 2px;
+}
+#tab-memories .mem-card-title.mem-row-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  line-height: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   WORKSPACE LIBRARY — production port (gated by body.org-ui-on)
+   ══════════════════════════════════════════════════════════════════════ */
+body:not(.org-ui-on) .org-ui { display: none !important; }
+body.org-ui-on #tab-memories .memv-pane {
+  grid-template-columns: 224px minmax(240px, 34%) minmax(0, 1fr);
+}
+#tab-memories .org-library {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0;
+  overflow-y: auto; padding: 14px 10px 10px; background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+#tab-memories .org-library-head { display: flex; align-items: center; justify-content: space-between; padding: 0 7px 8px; }
+#tab-memories .org-library-head h3 { margin: 1px 0 0; font-size: 15px; font-weight: 650; }
+#tab-memories .org-eyebrow { margin: 0; color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .1em; }
+#tab-memories .org-nav { display: grid; gap: 2px; }
+#tab-memories .org-nav-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px;
+  padding: 6px 8px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--fg); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+  overflow: hidden;
+}
+#tab-memories .org-nav-item:hover,
+#tab-memories .org-nav-item:focus-visible { background: var(--panel-2); outline: none; }
+#tab-memories .org-nav-item:focus-visible,
+#tab-memories .org-icon-action:focus-visible,
+#tab-memories .org-manage:focus-visible,
+#tab-memories .org-mobile-open:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+#tab-memories .org-nav-item.is-active { background: color-mix(in srgb, var(--accent) 11%, var(--panel)); color: var(--accent); font-weight: 600; }
+#tab-memories .org-nav-item.is-current { font-weight: 600; }
+#tab-memories .org-nav-count { margin-left: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+#tab-memories .org-color-dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: #5479c8; }
+#tab-memories .org-color-dot--green { background: #39876c; }
+#tab-memories .org-color-dot--amber { background: #bd7931; }
+#tab-memories .org-color-dot--violet { background: #8061b1; }
+#tab-memories .org-section-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 8px 4px 1px 7px; color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .08em;
+}
+#tab-memories .org-icon-action {
+  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 16px; cursor: pointer;
+}
+#tab-memories .org-icon-action:hover { background: var(--panel-2); color: var(--fg); }
+#tab-memories .org-icon-action:disabled,
+#tab-memories .org-manage:disabled { opacity: .45; cursor: not-allowed; }
+#tab-memories .org-pinned-tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 6px; }
+#tab-memories .org-tag {
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--panel); color: var(--fg); font: inherit; font-size: 10px; cursor: pointer;
+}
+#tab-memories .org-tag:hover,
+#tab-memories .org-tag.is-selected { border-color: var(--accent); color: var(--accent); }
+#tab-memories .org-manage {
+  display: flex; justify-content: space-between; margin-top: auto; padding: 9px 7px 4px;
+  border: 0; border-top: 1px solid var(--border); background: transparent;
+  color: var(--muted); font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+}
+#tab-memories .org-context-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border); background: var(--panel);
+}
+#tab-memories .org-context-label,
+.org-surface-context label { color: var(--muted); font-size: 10px; }
+#tab-memories .org-context-count { margin-left: auto; color: var(--muted); font-size: 10px; white-space: nowrap; }
+#tab-memories .org-mobile-open,
+#tab-memories .org-mobile-close { display: none; }
+#tab-memories .org-tag-filter { display: flex; align-items: center; gap: 6px; margin: 0; padding: 3px 8px 5px; border: 0; }
+#tab-memories .org-tag-match { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+#tab-memories .org-tag-match button {
+  padding: 3px 7px; border: 0; border-right: 1px solid var(--border);
+  background: var(--panel); color: var(--muted); font: inherit; font-size: 10px; cursor: pointer;
+}
+#tab-memories .org-tag-match button:last-child { border-right: 0; }
+#tab-memories .org-tag-match button.is-selected { background: var(--panel-2); color: var(--fg); font-weight: 600; }
+#tab-memories .org-bulk-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: 8px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); font-size: 11px;
+}
+#tab-memories .org-bulk-bar[hidden] { display: none !important; }
+#tab-memories .org-bulk-bar button {
+  padding: 4px 7px; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--panel); color: var(--fg); font: inherit; cursor: pointer;
+}
+#tab-memories .org-bulk-note { flex-basis: 100%; color: var(--muted); font-size: 10px; }
+#tab-memories .org-bulk-errors { flex-basis: 100%; margin: 0; color: var(--danger); }
+.org-surface-context { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
+.org-surface-context > span { margin-right: auto; color: var(--fg); font-weight: 600; }
+.org-dialog-body { display: grid; gap: 10px; }
+.org-dialog-field { display: grid; gap: 6px; font-size: 12px; font-weight: 600; }
+.org-manage-list { display: grid; gap: 6px; }
+.org-manage-list > div {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px 10px;
+  align-items: center; padding: 9px; border: 1px solid var(--border); border-radius: 7px;
+}
+.org-manage-list strong { overflow-wrap: anywhere; font-size: 12px; }
+.org-manage-list span { color: var(--muted); font-size: 10px; }
+@media (max-width: 1100px) {
+  body.org-ui-on #tab-memories .memv-pane {
+    grid-template-columns: 196px minmax(220px, 38%) minmax(0, 1fr);
+  }
+}
+@media (max-width: 768px) {
+  body.org-ui-on #tab-memories .memv-pane { grid-template-columns: minmax(0, 1fr); }
+  body.org-ui-on #tab-memories .org-library { display: none; }
+  body.org-ui-on #tab-memories .org-mobile-open {
+    display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--panel);
+    color: var(--fg); font: inherit; font-size: 11px;
+  }
+  body.org-ui-on #tab-memories .org-context-label { display: none; }
+  body.org-library-open::after {
+    position: fixed; inset: 0; z-index: 80; content: ""; background: rgb(18 22 28 / 42%);
+  }
+  body.org-library-open #tab-memories .org-library {
+    display: flex; position: fixed; z-index: 81; inset: 0 auto 0 0;
+    width: min(300px, 86vw); box-shadow: 8px 0 28px rgb(0 0 0 / 16%);
+  }
+  body.org-library-open #tab-memories .org-mobile-close { display: inline-flex; }
+}

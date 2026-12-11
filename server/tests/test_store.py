@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from memory_mcp.organization import OrganizationValidationError
 from memory_mcp.store import Conflict, NotFound, StoreError
 
 
@@ -83,6 +84,76 @@ def test_frontmatter_quotes_colon_and_comma_tags(store):
     got = s.get(created["id"])
     assert got["title"] == "Title: with colon"
     assert got["tags"] == ["a,b", "c:d"]
+
+
+def test_workspace_alias_filters_conflicts_and_unassigned(store):
+    s, _ = store
+    s._db.workspaces.insert_one({"slug": "team-x", "aliases": ["Old Team"], "state": "active"})
+    canonical = s.store(content="canonical workspace", workspace="Old Team")
+    legacy = s.store(content="legacy project", project="Old Team")
+    unassigned = s.store(content="unassigned")
+    # Simulate a pre-migration document with a legacy project alias.
+    s._coll.update_one({"_id": legacy["id"]}, {"$set": {"project": "Old Team"}, "$unset": {"workspace_slug": ""}})
+    # Projectless legacy records must not be mixed with project-bearing records
+    # when the caller explicitly selects __unassigned__.
+    s._coll.update_one({"_id": unassigned["id"]}, {"$unset": {"workspace_slug": ""}})
+
+    ids = {row["id"] for row in s.list(workspace="team-x", status="all")}
+    assert ids == {canonical["id"], legacy["id"]}
+    assert {row["id"] for row in s.list(workspace="Old Team", status="all")} == ids
+    assert {row["id"] for row in s.list(workspace="__unassigned__", status="all")} == {unassigned["id"]}
+    with pytest.raises(OrganizationValidationError, match="different workspaces"):
+        s.resolve_workspace_input("team-x", "other")
+
+
+def test_store_and_update_accept_workspace(store):
+    s, _ = store
+    created = s.store(content="workspace assigned", workspace="team-x")
+    assert created["project"] == "team-x"
+    updated = s.update(created["id"], workspace="another-team")
+    assert updated["project"] == "another-team"
+
+
+def test_archived_workspaces_are_hidden_by_default_and_not_writable(store):
+    s, _ = store
+    memory = s.store(content="will be archived", workspace="old-team")
+    s._db.workspaces.insert_one({"slug": "old-team", "aliases": ["Old Team"], "status": "archived"})
+
+    assert s.list(workspace="old-team")  # Explicit workspace access remains available.
+    assert all(row["id"] != memory["id"] for row in s.list())
+    assert s.count() == 0
+    assert s.count(include_archived_workspaces=True) == 1
+    with pytest.raises(OrganizationValidationError, match="archived"):
+        s.store(content="new", workspace="Old Team")
+    with pytest.raises(OrganizationValidationError, match="archived"):
+        s.update(memory["id"], workspace="old-team")
+
+
+def test_update_can_unassign_workspace_via_safe_versioned_path(store, monkeypatch):
+    s, fake_r2 = store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    created = s.store(content="assigned", workspace="alpha")
+    updated = s.update(created["id"], unassign_workspace=True)
+    assert updated["workspace_slug"] is None
+    assert updated["project"] is None
+    assert updated["organization_schema_version"] == 1
+    markdown = fake_r2.get_md(f"memories/{created['id']}.md")
+    assert "project: null" in markdown
+
+
+def test_tag_match_any_and_all(store):
+    s, _ = store
+    both = s.store(content="both tags", tags=["one", "two"])
+    one = s.store(content="one tag", tags=["one"])
+    assert {row["id"] for row in s.list(tags=["one", "two"], tag_match="any")} == {
+        both["id"], one["id"]
+    }
+    assert {row["id"] for row in s.search("", tags=["one", "two"], tag_match="all")} == {
+        both["id"]
+    }
+    assert s.count(tags=["one", "two"], tag_match="all") == 1
+    with pytest.raises(StoreError, match="tag_match"):
+        s.list(tags=["one"], tag_match="invalid")
 
 
 def test_search_text_and_filters(store):
@@ -186,6 +257,85 @@ def test_conflict_restore_is_etag_guarded(store, monkeypatch):
     with pytest.raises(Conflict, match="version mismatch"):
         s.update(b["id"], content="our losing body 2", expected_version=1)
     assert fake_r2.get_md(key_b) == snapshot
+
+
+def test_conditional_rollback_does_not_overwrite_newer_r2_body(store):
+    import hashlib
+
+    s, fake_r2 = store
+    created = s.store(content="original", title="rollback")
+    mid, key = created["id"], created["r2_key"]
+    snapshot = fake_r2.get_md(key)
+    fake_r2.put_md(key, "concurrent winner\n")
+    s._restore_r2_snapshot(
+        mid,
+        key,
+        snapshot,
+        expected_etag=hashlib.md5(b"our losing body\n").hexdigest(),
+    )
+    assert fake_r2.get_md(key) == "concurrent winner\n"
+
+
+def test_recover_completes_mutation_after_mongo_commit_failure(store, monkeypatch):
+    from memory_mcp.store import StoreError
+
+    s, fake_r2 = store
+    created = s.store(content="before", title="recover")
+
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError("simulated process interruption after R2 write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s._coll, "find_one_and_update", fail_commit)
+        patch.setattr(s, "_restore_r2_snapshot", lambda *args, **kwargs: False)
+        with pytest.raises(StoreError, match="Failed to update index"):
+            s.update(created["id"], content="after")
+
+    assert s._mutations.find_one({"_id": created["id"]})
+    result = s.recover_mutations(created["id"])
+    assert result == {"recovered": [created["id"]], "cleared": [], "errors": []}
+    current = s.get(created["id"])
+    assert current["content"].strip() == "after"
+    assert s.repair_report()["consistent"] is True
+
+
+def test_recover_clears_mutation_when_r2_is_still_old(store):
+    import hashlib
+
+    s, _ = store
+    created = s.store(content="unchanged")
+    body = s._r2.get_md(created["r2_key"])
+    s._mutations.insert_one(
+        {
+            "_id": created["id"],
+            "phase": "prepared",
+            "r2_key": created["r2_key"],
+            "old_body_hash": hashlib.sha256(body.encode()).hexdigest(),
+            "new_body_hash": "not-the-current-body",
+        }
+    )
+    result = s.recover_mutations(created["id"])
+    assert result == {"recovered": [], "cleared": [created["id"]], "errors": []}
+
+
+def test_delete_does_not_remove_memory_changed_after_read(store, monkeypatch):
+    from memory_mcp.store import Conflict
+
+    s, fake_r2 = store
+    created = s.store(content="keep me")
+    original_delete = s._coll.delete_one
+
+    def race(delete_filter):
+        s._coll.update_one(
+            {"_id": created["id"]}, {"$inc": {"version": 1}}
+        )
+        return original_delete(delete_filter)
+
+    monkeypatch.setattr(s._coll, "delete_one", race)
+    with pytest.raises(Conflict, match="changed concurrently"):
+        s.delete(created["id"])
+    assert s.get(created["id"])["content"].strip() == "keep me"
+    assert fake_r2.get_md(created["r2_key"])
 
 
 def test_unconditional_update_uses_version_cas(store, monkeypatch):

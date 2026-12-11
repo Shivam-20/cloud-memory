@@ -224,6 +224,11 @@
           <input type="search" class="dash-search-input" id="dash-search-input" placeholder="Search memories, tags, decisions…" autocomplete="off" />
           <kbd class="dash-search-kbd">/</kbd>
         </form>
+        <div class="org-surface-context org-ui" hidden>
+          <span>Viewing</span>
+          <label class="org-context-label" for="org-dashboard-workspace">Workspace</label>
+          <select id="org-dashboard-workspace" class="select select--sm org-workspace-select" aria-label="Dashboard workspace"></select>
+        </div>
       </header>
 
       <div class="dash-bento">
@@ -436,6 +441,13 @@
             <option value="semantic">semantic</option>
           </select>
         </label>
+        <fieldset class="org-tag-filter org-ui" hidden>
+          <legend>Tag match</legend>
+          <span class="org-tag-match" role="group" aria-label="Match selected tags">
+            <button type="button" id="mem-tag-match-any" class="is-selected" aria-pressed="true" data-tag-match="any">Any</button>
+            <button type="button" id="mem-tag-match-all" aria-pressed="false" data-tag-match="all">All</button>
+          </span>
+        </fieldset>
         <label class="inline-field"><span class="muted">Per page</span>
           <select id="mem-page-size" class="select select--sm">
             <option value="10">10</option>
@@ -452,11 +464,42 @@
       <div id="mem-filter-chips" class="filter-chips memv-chips" aria-live="polite"></div>
       <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
       <p id="mem-status" class="memv-status mem-status muted small" aria-live="polite"></p>
+      <div class="org-bulk-bar org-ui" id="org-bulk-bar" role="region" aria-label="Bulk organization actions" hidden>
+        <strong id="org-bulk-count">0 memories selected</strong>
+        <button type="button" data-org-action="bulk-move">Move to…</button>
+        <button type="button" data-org-action="bulk-unassign">Unassign</button>
+        <button type="button" data-org-action="bulk-tags">Add tags…</button>
+        <button type="button" data-org-action="bulk-archive">Archive</button>
+        <button type="button" data-org-action="bulk-unarchive">Unarchive</button>
+        <button type="button" class="org-bulk-more" data-org-action="bulk-more">More actions</button>
+        <span class="org-bulk-note">Selection clears when workspace or filters change</span>
+        <p class="org-bulk-errors" id="org-bulk-errors" hidden></p>
+      </div>
 
       <div class="memv-pane mem-body" id="mem-body">
+        <aside class="org-library org-ui" id="org-library" aria-label="Memory library" hidden>
+          <div class="org-library-head">
+            <div><p class="org-eyebrow">LIBRARY</p><h3>Organize</h3></div>
+            <button type="button" class="btn btn--ghost btn--xs org-mobile-close" id="org-library-close" aria-label="Close library">Close</button>
+          </div>
+          <nav class="org-nav" id="org-nav-locations" aria-label="Memory locations"></nav>
+          <div class="org-section-head"><span>WORKSPACES</span><button type="button" class="org-icon-action" id="org-workspace-create" aria-label="Create workspace" data-org-action="workspace-create">＋</button></div>
+          <nav class="org-nav" id="org-nav-workspaces" aria-label="Workspaces"></nav>
+          <div class="org-section-head"><span>SAVED VIEWS</span><button type="button" class="org-icon-action" id="org-view-create" aria-label="Save current view" data-org-action="view-create">＋</button></div>
+          <nav class="org-nav" id="org-nav-views" aria-label="Saved views"></nav>
+          <div class="org-section-head"><span>PINNED TAGS</span></div>
+          <div class="org-pinned-tags" id="org-pinned-tags"></div>
+          <button type="button" class="org-manage" id="org-workspace-manage" data-org-action="workspace-manage">Manage workspaces <span aria-hidden="true">→</span></button>
+        </aside>
         <div class="memv-list-pane mem-list-pane">
+          <div class="org-context-bar org-ui" hidden>
+            <button type="button" class="org-mobile-open" id="org-library-open" aria-controls="org-library" aria-expanded="false">☰ <span>Library</span></button>
+            <label class="org-context-label" for="org-current-workspace">Workspace</label>
+            <select id="org-current-workspace" class="select select--sm org-workspace-select" aria-label="Active workspace"></select>
+            <span class="org-context-count" id="org-context-count"></span>
+          </div>
           <div class="memv-list">
-            <div id="mem-list" class="mem-list" role="listbox" aria-label="Memory list">
+            <div id="mem-list" class="mem-list" role="list" aria-label="Memory list">
               <div class="empty-state">
                 <div class="empty-state-title">Loading memories…</div>
                 <div class="empty-state-desc muted">Fetching the first page.</div>
@@ -529,6 +572,11 @@
           </div>
         </article>
         <div class="memv-graph-pane hidden" id="mem-graph-pane">
+          <div class="org-surface-context org-ui" hidden>
+            <span>Graph context</span>
+            <label class="org-context-label" for="org-graph-workspace">Workspace</label>
+            <select id="org-graph-workspace" class="select select--sm org-workspace-select" aria-label="Graph workspace"></select>
+          </div>
           <p id="mem-graph-status" class="memv-graph-status muted small" aria-live="polite"></p>
           <div id="mem-graph" class="mem-graph"></div>
         </div>
@@ -624,6 +672,8 @@
                 <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:read" checked /> memory:read</label>
                 <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:write" checked /> memory:write</label>
                 <label class="tokv-check"><input type="checkbox" class="tok-scope-check" value="memory:delete" /> memory:delete</label>
+                <label class="tokv-check org-ui" hidden><input type="checkbox" class="tok-scope-check" value="workspace:manage" /> workspace:manage</label>
+                <label class="tokv-check org-ui" hidden><input type="checkbox" class="tok-scope-check" value="tag:manage" /> tag:manage</label>
               </div>
               <div class="tokv-scope-preview" id="tok-scope-preview">
                 <span class="tokv-preview-label">Grants</span>
@@ -669,6 +719,20 @@
                   <span class="tokv-label">Limit to projects</span>
                   <input type="text" class="tokv-input input" id="tok-projects" placeholder="comma-separated — empty = any project" />
                 </label>
+                <div class="org-ui" hidden>
+                  <label class="tokv-field">
+                    <span class="tokv-label">Workspace access</span>
+                    <select class="tokv-input tokv-select select" id="tok-workspace-access">
+                      <option value="all" selected>All workspaces</option>
+                      <option value="selected">Selected workspaces</option>
+                    </select>
+                  </label>
+                  <label class="tokv-field" id="tok-allowed-workspaces-field">
+                    <span class="tokv-label">Allowed workspaces</span>
+                    <input type="text" class="tokv-input input" id="tok-allowed-workspaces" placeholder="comma-separated slugs" />
+                  </label>
+                  <p class="tokv-help muted small" id="tok-org-preview">Effective: all workspaces, no management scopes.</p>
+                </div>
                 <label class="tokv-field">
                   <span class="tokv-label">Limit to tags</span>
                   <input type="text" class="tokv-input input" id="tok-tags" placeholder="comma-separated — empty = any tag" />
@@ -1037,6 +1101,10 @@
           <label class="field-label" for="store-tags">Tags</label>
           <div class="field-control"><input id="store-tags" type="text" placeholder="comma, separated" /></div>
         </div>
+        <div class="field org-ui" hidden>
+          <label class="field-label" for="store-workspace">Workspace</label>
+          <div class="field-control"><select id="store-workspace" class="select org-workspace-select"><option value="">Unassigned</option></select></div>
+        </div>
         <div class="field">
           <label class="field-label" for="store-agent">Agent</label>
           <div class="field-control"><input id="store-agent" type="text" placeholder="optional (claude, cursor…)" /></div>
@@ -1130,6 +1198,8 @@
           <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:read" /> memory:read</label>
           <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:write" /> memory:write</label>
           <label class="tokv-check"><input type="checkbox" class="tok-edit-scope" value="memory:delete" /> memory:delete</label>
+          <label class="tokv-check org-ui" hidden><input type="checkbox" class="tok-edit-scope" value="workspace:manage" /> workspace:manage</label>
+          <label class="tokv-check org-ui" hidden><input type="checkbox" class="tok-edit-scope" value="tag:manage" /> tag:manage</label>
         </div>
       </label>
       <label class="tokv-field">
@@ -1223,6 +1293,11 @@
           <input type="text" class="tokv-input input" id="bulk-project" placeholder="blank = keep unchanged" />
         </label>
       </div>
+      <label class="tokv-field org-ui" hidden><span class="tokv-label">Set workspace</span>
+        <select class="tokv-input tokv-select select" id="bulk-workspace">
+          <option value="">Keep unchanged</option>
+        </select>
+      </label>
       <div class="actions" style="margin-top: 12px;">
         <button type="button" class="btn btn--ghost" data-close-bulk-edit>Cancel</button>
         <button type="button" class="btn btn--accent" id="bulk-edit-apply">Apply</button>
@@ -1402,6 +1477,18 @@
           </div>
           <p class="arv-role-field__hint" id="user-create-role-hint" aria-live="polite">Read and search memories only.</p>
         </div>
+        <div class="org-ui" hidden>
+          <label class="arv-check"><input type="checkbox" id="user-create-workspace-manage" /> workspace:manage</label>
+          <label class="arv-check"><input type="checkbox" id="user-create-tag-manage" /> tag:manage</label>
+          <label class="arv-label" for="user-create-workspace-access">Workspace access</label>
+          <select class="arv-input" id="user-create-workspace-access">
+            <option value="all" selected>All workspaces</option>
+            <option value="selected">Selected workspaces</option>
+          </select>
+          <label class="arv-label" for="user-create-allowed-workspaces">Allowed workspaces</label>
+          <input class="arv-input" id="user-create-allowed-workspaces" type="text" placeholder="comma-separated slugs" />
+          <p class="arv-role-field__hint" id="user-create-org-preview">Effective: all workspaces.</p>
+        </div>
         <label class="arv-label" for="user-create-note">Note</label>
         <input class="arv-input" id="user-create-note" type="text" placeholder="optional — why this account exists" />
         <label class="arv-label" for="user-create-pw">Password</label>
@@ -1461,6 +1548,23 @@
     </div>
   </div>
 
+  <div class="modal hidden org-ui" id="org-dialog" role="dialog" aria-modal="true" aria-labelledby="org-dialog-title" hidden>
+    <div class="modal-backdrop" data-close-org-dialog></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="org-dialog-title">Organization</h2>
+        <button type="button" class="btn btn--ghost btn--xs" data-close-org-dialog aria-label="Close">✕</button>
+      </div>
+      <div id="org-dialog-body" class="org-dialog-body"></div>
+      <p id="org-dialog-status" class="mem-status muted small" aria-live="polite"></p>
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn--ghost" data-close-org-dialog>Cancel</button>
+        <button type="button" class="btn btn--accent" id="org-dialog-submit">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/memory-route-state.js?v=20261006" defer></script>
   <script src="/static/app.js?v=20261006" defer></script>
 </body>
 </html>

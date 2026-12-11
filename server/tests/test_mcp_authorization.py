@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from memory_mcp import server as server_mod
-from memory_mcp import access
+from memory_mcp import access, organization
 from memory_mcp.web import app as app_mod
 from memory_mcp.web.api_tokens import TokenStore
 
@@ -117,6 +117,20 @@ def test_store_assigns_owner_and_write_allowlists(mcp_auth) -> None:
         )
     )
     assert created["owner"] == rec.id
+    workspace_matches = _payload(_call(client, headers, "memory_search", {
+        "query": "allowed", "workspace": "alpha", "tags": ["work"], "tag_match": "all",
+    }))
+    assert [row["id"] for row in workspace_matches] == [created["id"]]
+    workspace_list = _payload(_call(client, headers, "memory_list", {
+        "workspace": "alpha", "tags": ["work"], "tag_match": "all",
+    }))
+    assert [row["id"] for row in workspace_list] == [created["id"]]
+
+    all_rec, all_headers = _token(name="all-owner", memory_access="all")
+    all_created = _payload(
+        _call(client, all_headers, "memory_store", {"content": "all access write"})
+    )
+    assert all_created["owner"] == all_rec.id
 
     denied = _call(
         client,
@@ -125,7 +139,7 @@ def test_store_assigns_owner_and_write_allowlists(mcp_auth) -> None:
         {"content": "denied", "project": "beta", "tags": ["work"]},
     )
     assert denied["result"]["isError"] is True
-    assert store.count() == 1
+    assert store.count() == 2
 
 
 def test_foreign_update_delete_archive_are_blocked(mcp_auth) -> None:
@@ -158,6 +172,61 @@ def test_remote_store_tools_require_identity(mcp_auth) -> None:
     finally:
         server_mod._remote_request.reset(remote_token)
         server_mod._request_identity.reset(identity_token)
+
+
+def test_organization_mcp_tools_require_management_scopes_without_implying_write(mcp_auth, monkeypatch) -> None:
+    client, store = mcp_auth
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+
+    _reader, reader_headers = _token()
+    listed = client.post(
+        "/api/mcp/", headers=reader_headers,
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+    )
+    tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+    assert {"memory_workspace_create", "memory_tag_create", "memory_view_create"}.issubset(tools)
+    assert "workspace:manage" in tools["memory_workspace_create"]["description"]
+    assert "tag:manage" in tools["memory_tag_create"]["description"]
+    assert "__unassigned__" in tools["memory_search"]["description"]
+    assert "tag_match" in tools["memory_list"]["description"]
+    denied = client.post(
+        "/api/mcp/", headers=reader_headers,
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+              "params": {"name": "memory_workspace_create", "arguments": {"slug": "blocked", "name": "Blocked"}}},
+    )
+    assert denied.status_code == 403
+    assert "workspace:manage" in denied.json()["error"]
+    tag_denied = client.post(
+        "/api/mcp/", headers=reader_headers,
+        json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+              "params": {"name": "memory_tag_create", "arguments": {"label": "Blocked"}}},
+    )
+    assert tag_denied.status_code == 403
+    assert "tag:manage" in tag_denied.json()["error"]
+    private_view = _payload(_call(client, reader_headers, "memory_view_create", {"name": "Private"}))
+    assert private_view["visibility"] == "private"
+
+    workspace_token, workspace_headers = _token(
+        name="workspace-manager", scopes=["memory:read", "workspace:manage"],
+        memory_access="all", workspace_access="all",
+    )
+    assert "memory:write" not in workspace_token.scopes
+    created = _call(client, workspace_headers, "memory_workspace_create", {"slug": "alpha", "name": "Alpha"})
+    assert _payload(created)["slug"] == "alpha"
+    shared_denied = _call(client, reader_headers, "memory_view_create", {
+        "name": "Shared", "visibility": "workspace", "workspace": "alpha",
+    })
+    assert shared_denied["result"]["isError"] is True
+    assert "workspace:manage" in shared_denied["result"]["content"][0]["text"]
+
+    tag_token, tag_headers = _token(
+        name="tag-manager", scopes=["memory:read", "tag:manage"],
+        memory_access="all", workspace_access="all",
+    )
+    assert "memory:write" not in tag_token.scopes
+    created_tag = _call(client, tag_headers, "memory_tag_create", {"label": "Planning"})
+    assert _payload(created_tag)["slug"] == "planning"
 
 
 def test_link_and_related_do_not_cross_owner(mcp_auth) -> None:

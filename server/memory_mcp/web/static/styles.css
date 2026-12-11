@@ -1861,8 +1861,6 @@ body {
   .toolbar--stack-sm { width: 100%; }
   .toolbar--stack-sm .btn { flex: 1 1 auto; justify-content: center; }
 
-  .stats-grid { grid-template-columns: repeat(2, 1fr) !important; }
-
   .toast-root {
     top: auto;
     bottom: calc(var(--bottom-nav-h) + 12px);

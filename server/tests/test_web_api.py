@@ -57,7 +57,7 @@ def test_index_assets_use_serve_time_version(client) -> None:
     v = app_mod._asset_version()
     assert len(v) == 10
     text = client.get("/").text
-    for asset in ("styles.css", "redesign.css", "app.js"):
+    for asset in ("styles.css", "redesign.css", "memory-route-state.js", "app.js"):
         assert f"{asset}?v={v}" in text
     # stable across requests
     assert f"app.js?v={v}" in client.get("/").text
@@ -78,7 +78,7 @@ def test_schema_lists_all_fields(client) -> None:
 
 def test_static_assets_served(client) -> None:
     for path in (
-        "styles.css", "redesign.css", "app.js", "sample-design.css",
+        "styles.css", "redesign.css", "app.js", "memory-route-state.js", "sample-design.css",
         "sample-design.html", "sw.js", "manifest.webmanifest",
     ):
         r = client.get(f"/static/{path}")
@@ -332,6 +332,18 @@ def test_api_guide_includes_patch_update(client) -> None:
     assert ("PATCH", "/api/memories/{memory_id}") in methods
     write_scope = next(s for s in guide["auth"]["scopes"] if s["scope"] == "memory:write")
     assert any("PATCH" in a for a in write_scope["allows"])
+
+
+def test_api_guide_documents_opt_in_organization_permissions(client) -> None:
+    guide = client.get("/api/guide").json()["guide"]
+    scopes = {entry["scope"]: entry for entry in guide["auth"]["scopes"]}
+    for scope in ("workspace:manage", "tag:manage"):
+        assert scopes[scope]["opt_in"] is True
+        assert "memory:read" in scopes[scope]["requires"]
+        assert "memory:write" in scopes[scope]["does_not_imply"]
+    prompt = client.get("/api/skill-prompt").json()["prompt"]
+    assert "MEMORY_ORG_API=1" in prompt
+    assert "__unassigned__" in prompt
 
 
 def test_api_guide_documents_only_live_routes(client) -> None:
@@ -644,6 +656,12 @@ def test_me_reports_auth_disabled(client) -> None:
     assert data["ok"] is True
     assert data["auth_enabled"] is False
     assert data["authenticated"] is True
+    assert data["username"] is None
+    assert data["workspace_access"] == "all"
+    assert set(data["permissions"]) == {"tag:manage", "workspace:manage"}
+    assert data["capabilities"]["memory:write"] is True
+    assert data["organization_api"] is False
+    assert data["organization_ui"] is False
 
 
 def test_protected_routes_401_when_auth_enabled(tmp_path, monkeypatch) -> None:
@@ -673,6 +691,10 @@ def test_login_flow(tmp_path, monkeypatch) -> None:
     # Session cookie now grants access to protected routes.
     me = c.get("/api/me").json()
     assert me["authenticated"] is True
+    assert me["kind"] == "admin" and me["role"] == "admin"
+    assert me["workspace_access"] == "all"
+    assert set(me["permissions"]) == {"workspace:manage", "tag:manage"}
+    assert me["capabilities"]["memory:delete"] is True
     assert c.get("/api/config").status_code == 200
 
     # Logout clears the session.
@@ -836,9 +858,9 @@ def test_status_semantic_coverage_counts(web_with_store) -> None:
     )
     sem = client.get("/api/status").json()["status"]["semantic"]
     assert sem["total"] == 3
-    assert sem["current"] == 1
+    assert sem["current"] == 0
     assert sem["missing"] == 1
-    assert sem["stale"] == 1
+    assert sem["stale"] == 2
     # conftest config leaves the provider disabled.
     assert sem["configured"] is False
     assert sem["effective_mode"] == "keyword"
@@ -965,8 +987,9 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="tok-edit-projects"' in html
     assert 'id="tok-presets"' in html
     assert 'id="tok-edit-modal"' in html
-    assert 'id="access-register"' in html
-    assert 'id="arv-chips"' in html
+    assert 'id="users-view-people"' in html
+    assert 'id="users-view-tokens"' in html
+    assert 'id="arv-people-status-chips"' in html
     assert 'id="webhooks-panel"' in html
     assert 'id="login-use-token"' in html
     assert 'id="users-panel"' not in html
@@ -1006,6 +1029,178 @@ def authed_web_with_store(store, tmp_path, monkeypatch):
     a_store = AuditStore(s._cfg, mongo_client=mongomock.MongoClient())
     monkeypatch.setattr(app_mod, "_audit", lambda: a_store)
     return TestClient(app_mod.app), s
+
+
+def test_organization_management_crud_bootstrap_and_permissions(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+
+    tag = client.post("/api/tags", json={"label": "Planning"})
+    assert tag.status_code == 200 and tag.json()["tag"]["slug"] == "planning"
+    workspace = client.post("/api/workspaces", json={
+        "slug": "Project Alpha", "name": "Project Alpha", "default_tags": ["planning"],
+    })
+    assert workspace.status_code == 200
+    assert client.get("/api/workspaces/project-alpha").json()["workspace"]["default_tags"] == ["planning"]
+    assert client.post("/api/workspaces/project-alpha/archive").json()["workspace"]["status"] == "archived"
+    assert client.post("/api/workspaces/project-alpha/unarchive").json()["workspace"]["status"] == "active"
+
+    saved = client.post("/api/views", json={
+        "name": "Planning view", "visibility": "workspace", "workspace": "project-alpha",
+        "filters": {"tags": ["planning"], "tag_match": "all"},
+    })
+    assert saved.status_code == 200
+    assert client.get("/api/views").json()["views"][0]["id"] == saved.json()["view"]["id"]
+    assert client.get(f"/api/views/{saved.json()['view']['id']}").json()["view"]["id"] == saved.json()["view"]["id"]
+    org = client.get("/api/organization").json()
+    assert org["workspaces"][0]["slug"] == "project-alpha"
+    assert org["ui_enabled"] is False
+    monkeypatch.setenv("MEMORY_ORG_UI", "1")
+    assert client.get("/api/organization").json()["ui_enabled"] is True
+    me = client.get("/api/me").json()
+    assert me["organization_api"] is True and me["organization_ui"] is True
+    assert client.get("/api/admin/organization/diagnostics").json()["ok"] is True
+    assert client.post("/api/admin/mutations/recover", json={}).json()["ok"] is True
+    audit_actions = [row["action"] for row in app_mod._audit().list(limit=100)["rows"]]
+    assert "organization.workspace_create" in audit_actions
+    assert "organization.mutation_recovery" in audit_actions
+    assert client.delete(f"/api/views/{saved.json()['view']['id']}").json()["deleted"] is True
+
+    _rec, token = TokenStore().create(name="reader", scopes=["memory:read"], memory_access="all")
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.post("/api/workspaces", headers=headers, json={"slug": "nope", "name": "Nope"}).status_code == 403
+    assert client.post("/api/tags", headers=headers, json={"label": "Nope"}).status_code == 403
+    assert client.get("/api/admin/organization/diagnostics", headers=headers).status_code == 403
+    assert client.post("/api/admin/mutations/recover", headers=headers, json={}).status_code == 403
+    bad_view = client.post("/api/views", headers=headers, json={"name": "Bad", "filters": {"tags": ["missing"]}})
+    assert bad_view.status_code == 400
+    _manager, manager_token = TokenStore().create(
+        name="workspace-manager", scopes=["memory:read", "workspace:manage"],
+        memory_access="all", workspace_access="all",
+    )
+    manager_headers = {"Authorization": f"Bearer {manager_token}"}
+    assert client.post("/api/workspaces", headers=manager_headers, json={"slug": "manager-space", "name": "Managed"}).status_code == 200
+    _tag_manager, tag_token = TokenStore().create(
+        name="tag-manager", scopes=["memory:read", "tag:manage"], memory_access="all",
+    )
+    assert client.post("/api/tags", headers={"Authorization": f"Bearer {tag_token}"}, json={"label": "Managed Tag"}).status_code == 200
+
+
+def test_workspace_removal_retries_partial_failure(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    store._db.workspaces.insert_many([
+        {"slug": "source", "name": "Source", "status": "active"},
+        {"slug": "target", "name": "Target", "status": "active"},
+    ])
+    memory = store.store(content="retry me", workspace="source")
+    original_update = store.update
+    attempts = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("transient mutation failure")
+        return original_update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "update", fail_once)
+    payload = {"action": "reassign", "target": "target", "idempotency_key": "move-retry", "batch_size": 1}
+    first = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert first["has_more"] is True and first["errors"][0]["id"] == memory["id"]
+    second = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert second["state"] == "complete" and second["errors"] == []
+    assert store.get(memory["id"])["workspace_slug"] == "target"
+
+
+def test_tag_registry_merge_reconciles_memory_and_saved_view_references(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    source = client.post("/api/tags", json={"label": "Source Tag"}).json()["tag"]
+    target = client.post("/api/tags", json={"label": "Target Tag"}).json()["tag"]
+    memory = store.store(content="tagged one", tags=[source["slug"]])
+    second_memory = store.store(content="tagged two", tags=[source["slug"]])
+    view = client.post("/api/views", json={"name": "Tagged", "filters": {"tags": [source["slug"]]}}).json()["view"]
+
+    original_update = store.update
+    attempts = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("transient tag mutation failure")
+        return original_update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "update", fail_once)
+    payload = {"action": "merge", "source": source["slug"], "target": target["slug"],
+               "idempotency_key": "merge-source-tag", "batch_size": 1}
+    first = client.post("/api/tags/remove", json=payload)
+    assert first.status_code == 200 and first.json()["has_more"] is True
+    second = client.post("/api/tags/remove", json=payload)
+    assert second.status_code == 200 and second.json()["has_more"] is True
+    merged = client.post("/api/tags/remove", json=payload)
+    assert merged.status_code == 200 and merged.json()["state"] == "complete"
+    assert store.get(memory["id"])["tags"] == [target["slug"]]
+    assert store.get(second_memory["id"])["tags"] == [target["slug"]]
+    assert client.get(f"/api/views").json()["views"][0]["filters"]["tags"] == [target["slug"]]
+    assert store._db.tag_definitions.find_one({"slug": source["slug"]})["status"] == "archived"
+    assert store._db.saved_views.find_one({"id": view["id"]})["filters"]["tags"] == [target["slug"]]
+
+
+def test_workspace_removal_dry_run_is_idempotent_and_resumes_batches(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp import organization
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_API", "1")
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+    organization.ensure_organization_indexes(store._db, store._cfg.memory_collection)
+    store._db.workspaces.insert_many([
+        {"slug": "source", "name": "Source", "status": "active"},
+        {"slug": "target", "name": "Target", "status": "active"},
+    ])
+    first = store.store(content="one", workspace="source")
+    second = store.store(content="two", workspace="source")
+    shared_view = client.post("/api/views", json={
+        "name": "Source view", "visibility": "workspace", "workspace": "source",
+        "filters": {"workspace": "source"},
+    }).json()["view"]
+    dry = client.post("/api/workspaces/source/remove", json={
+        "action": "reassign", "target": "target", "dry_run": True, "idempotency_key": "move-1",
+    })
+    assert dry.json()["summary"]["memories"] == 2
+    assert store._db.workspaces.find_one({"slug": "source"})["status"] == "active"
+
+    payload = {"action": "reassign", "target": "target", "idempotency_key": "move-1", "batch_size": 1}
+    page1 = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert page1["state"] == "running" and page1["has_more"] is True
+    page2 = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert page2["state"] == "complete" and page2["has_more"] is False
+    assert store.get(first["id"])["workspace_slug"] == "target"
+    assert store.get(second["id"])["workspace_slug"] == "target"
+    assert store._db.workspaces.find_one({"slug": "source"})["status"] == "archived"
+    moved_view = store._db.saved_views.find_one({"id": shared_view["id"]})
+    assert moved_view["workspace_slug"] == "target"
+    assert moved_view["filters"]["workspace"] == "target"
+    replay = client.post("/api/workspaces/source/remove", json=payload).json()["operation"]
+    assert replay["state"] == "complete"
 
 
 def test_own_token_only_sees_own_memories(authed_web_with_store) -> None:
@@ -1270,6 +1465,7 @@ def test_list_filters_by_tag_and_project(web_with_store) -> None:
     s.store(content="other task", title="t2", type="task", tags=["todo"], project="other")
     s.store(content="done task", title="t3", type="task", tags=["done"], project="memory")
     s.store(content="a note", title="n1", type="note", tags=["todo"], project="memory")
+    s.store(content="both labels", title="both", type="note", tags=["todo", "done"], project="elsewhere")
 
     r = client.get("/api/memories?tag=todo&type=task")
     data = r.json()
@@ -1297,6 +1493,10 @@ def test_list_filters_by_tag_and_project(web_with_store) -> None:
     r = client.get("/api/memories?tag=todo&tag=done&type=task")
     data = r.json()
     assert data["total"] == 3
+    all_tags = client.get("/api/memories?tag=todo&tag=done&tag_match=all")
+    assert all_tags.json()["total"] == 1
+    invalid_match = client.get("/api/memories?tag_match=none")
+    assert invalid_match.status_code == 400
 
 
 def test_list_invalid_filters_are_400(web_with_store) -> None:
@@ -1447,6 +1647,119 @@ def test_http_metadata_round_trip(web_with_store) -> None:
     assert bad.status_code == 422
 
 
+def test_user_workspace_access_enforced_from_live_user_grants(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.users import UserStore
+
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    UserStore().create(
+        username="workspace-editor", password="pw", role="editor",
+        workspace_access="selected", allowed_workspaces=["alpha"],
+    )
+    alpha = store.store(content="visible", project="alpha", owner="someone")
+    beta = store.store(content="hidden", project="beta", owner="someone")
+    login = client.post(
+        "/api/login", json={"username": "workspace-editor", "password": "pw"}
+    )
+    assert login.json()["ok"] is True
+
+    listed = client.get("/api/memories")
+    assert [row["id"] for row in listed.json()["rows"]] == [alpha["id"]]
+    assert client.get(f"/api/memories/{beta['id']}").status_code == 403
+    assert client.get("/api/memories", params={"project": "beta"}).status_code == 403
+    me = client.get("/api/me").json()
+    assert me["workspace_access"] == "selected"
+    assert me["allowed_workspaces"] == ["alpha"]
+
+
+def test_workspace_alias_http_queries_writes_and_conflicts(authed_web_with_store, monkeypatch) -> None:
+    client, store = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    store._db.workspaces.insert_one({"slug": "alpha", "aliases": ["Alpha Project"], "state": "active"})
+    assert client.post("/api/login", json={"username": "admin", "password": "test-admin-pw"}).json()["ok"]
+
+    created = client.post(
+        "/api/memories", json={"content": "workspace memory", "workspace": "Alpha Project"}
+    )
+    assert created.status_code == 200
+    memory = created.json()["memory"]
+    assert memory["project"] == "alpha"
+    assert memory["workspace_slug"] == "alpha"
+    listed = client.get("/api/memories", params={"workspace": "Alpha Project"})
+    assert [row["id"] for row in listed.json()["rows"]] == [memory["id"]]
+
+    conflict = client.get(
+        "/api/memories", params={"workspace": "alpha", "project": "beta"}
+    )
+    assert conflict.status_code == 400
+    bad_write = client.post(
+        "/api/memories",
+        json={"content": "conflicting", "workspace": "alpha", "project": "beta"},
+    )
+    assert bad_write.status_code == 400
+
+
+def test_tag_management_scope_is_an_alternative_to_memory_write(authed_web_with_store) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, store = authed_web_with_store
+    store.store(content="tagged", tags=["old"])
+    _rec, manager_token = TokenStore().create(
+        name="tag-manager", scopes=["memory:read", "tag:manage"],
+        memory_access="all",
+    )
+    headers = {"Authorization": f"Bearer {manager_token}"}
+    renamed = client.post(
+        "/api/tags/rename", headers=headers,
+        json={"from_tag": "old", "to_tag": "new"},
+    )
+    assert renamed.status_code == 200 and renamed.json()["count"] == 1
+    assert store.list_tags()[0]["tag"] == "new"
+
+    _reader, reader_token = TokenStore().create(
+        name="reader", scopes=["memory:read"], memory_access="all"
+    )
+    denied = client.post(
+        "/api/tags/delete", headers={"Authorization": f"Bearer {reader_token}"},
+        json={"tag": "new"},
+    )
+    assert denied.status_code == 403
+
+
+def test_workspace_limited_token_is_enforced_at_store_boundary(authed_web_with_store, monkeypatch) -> None:
+    from memory_mcp.web.api_tokens import TokenStore
+
+    client, s = authed_web_with_store
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    monkeypatch.setenv("MEMORY_ORG_AUTH", "1")
+    _rec, plaintext = TokenStore().create(
+        name="workspace-limited",
+        scopes=["memory:read", "memory:write", "memory:delete"],
+        memory_access="all",
+        workspace_access="selected",
+        allowed_workspaces=["alpha"],
+    )
+    alpha = s.store(content="visible", project="alpha", owner="another-owner")
+    beta = s.store(content="hidden", project="beta", owner="another-owner")
+    headers = {"Authorization": f"Bearer {plaintext}"}
+
+    listed = client.get("/api/memories", headers=headers)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["rows"]] == [alpha["id"]]
+    assert client.get(f"/api/memories/{beta['id']}", headers=headers).status_code == 403
+    assert client.get(
+        "/api/memories", headers=headers, params={"project": "beta"}
+    ).status_code == 403
+    denied_write = client.post(
+        "/api/memories", headers=headers,
+        json={"content": "not allowed", "project": "beta"},
+    )
+    assert denied_write.status_code == 403
+    assert client.get("/api/stats", headers=headers).json()["stats"]["active"] == 1
+
+
 def test_project_limited_token(authed_web_with_store) -> None:
     from memory_mcp.web.api_tokens import TokenStore
 
@@ -1512,13 +1825,16 @@ def test_empty_allowlist_keeps_own_and_all(authed_web_with_store) -> None:
 
     _all, all_pt = TokenStore().create(
         name="all-open",
-        scopes=["memory:read"],
+        scopes=["memory:read", "memory:write"],
         memory_access="all",
     )
-    all_rows = client.get(
-        "/api/memories", headers={"Authorization": f"Bearer {all_pt}"}
-    ).json()["rows"]
+    all_headers = {"Authorization": f"Bearer {all_pt}"}
+    all_rows = client.get("/api/memories", headers=all_headers).json()["rows"]
     assert {row["project"] for row in all_rows} == {"other", "memory"}
+    created = client.post(
+        "/api/memories", headers=all_headers, json={"content": "all access"}
+    ).json()["memory"]
+    assert created["owner"] == _all.id
 
 
 def test_tag_limited_token_matches_any_tag(authed_web_with_store) -> None:

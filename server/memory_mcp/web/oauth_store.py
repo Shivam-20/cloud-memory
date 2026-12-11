@@ -100,6 +100,10 @@ class OAuthCode:
     allowed_projects: List[str] = field(default_factory=list)
     allowed_tags: List[str] = field(default_factory=list)
     allowed_memory_scopes: List[str] = field(default_factory=list)
+    workspace_access: str = "all"
+    allowed_workspaces: List[str] = field(default_factory=list)
+    allowed_tag_slugs: List[str] = field(default_factory=list)
+    scope_acl: bool = False
 
 
 @dataclass
@@ -118,6 +122,10 @@ class OAuthToken:
     allowed_projects: List[str] = field(default_factory=list)
     allowed_tags: List[str] = field(default_factory=list)
     allowed_memory_scopes: List[str] = field(default_factory=list)
+    workspace_access: str = "all"
+    allowed_workspaces: List[str] = field(default_factory=list)
+    allowed_tag_slugs: List[str] = field(default_factory=list)
+    scope_acl: bool = False
 
 
 def _setup(db: Any) -> None:
@@ -138,13 +146,22 @@ def _grants(
     allowed_projects: Optional[Sequence[str]],
     allowed_tags: Optional[Sequence[str]],
     allowed_memory_scopes: Optional[Sequence[str]],
+    workspace_access: str = "all",
+    allowed_workspaces: Optional[Sequence[str]] = None,
+    allowed_tag_slugs: Optional[Sequence[str]] = None,
+    scope_acl: bool = False,
 ) -> Dict[str, Any]:
+    workspaces = list(allowed_workspaces if allowed_workspaces is not None else (allowed_projects or []))
     return {
         "source_token_id": source_token_id,
         "memory_access": memory_access,
-        "allowed_projects": list(allowed_projects or []),
+        "allowed_projects": workspaces,
         "allowed_tags": list(allowed_tags or []),
+        "allowed_tag_slugs": list(allowed_tag_slugs or []),
         "allowed_memory_scopes": list(allowed_memory_scopes or []),
+        "workspace_access": workspace_access,
+        "allowed_workspaces": workspaces if workspace_access != "all" else [],
+        "scope_acl": bool(scope_acl),
     }
 
 
@@ -276,6 +293,10 @@ class OAuthTokenStore:
         allowed_projects: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
+        workspace_access: str = "all",
+        allowed_workspaces: Optional[Sequence[str]] = None,
+        allowed_tag_slugs: Optional[Sequence[str]] = None,
+        scope_acl: bool = False,
     ) -> None:
         expires = _now() + max(1, int(ttl))
         self._codes().insert_one(
@@ -292,7 +313,8 @@ class OAuthTokenStore:
                 "used_at": None,
                 **_grants(
                     source_token_id, memory_access, allowed_projects, allowed_tags,
-                    allowed_memory_scopes,
+                    allowed_memory_scopes, workspace_access, allowed_workspaces,
+                    allowed_tag_slugs, scope_acl,
                 ),
             }
         )
@@ -335,6 +357,10 @@ class OAuthTokenStore:
             allowed_projects=_str_list(doc.get("allowed_projects")),
             allowed_tags=_str_list(doc.get("allowed_tags")),
             allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
+            workspace_access=doc.get("workspace_access") or "all",
+            allowed_workspaces=_str_list(doc.get("allowed_workspaces")) or _str_list(doc.get("allowed_projects")),
+            allowed_tag_slugs=_str_list(doc.get("allowed_tag_slugs")),
+            scope_acl=bool(doc.get("scope_acl", False)),
         )
 
     # ── tokens ─────────────────────────────────────────────────────────
@@ -353,13 +379,19 @@ class OAuthTokenStore:
         allowed_projects: Optional[Sequence[str]] = None,
         allowed_tags: Optional[Sequence[str]] = None,
         allowed_memory_scopes: Optional[Sequence[str]] = None,
+        workspace_access: str = "all",
+        allowed_workspaces: Optional[Sequence[str]] = None,
+        allowed_tag_slugs: Optional[Sequence[str]] = None,
+        scope_acl: bool = False,
     ) -> Dict[str, Any]:
         family = family_id or secrets.token_hex(16)
         access = _random(ACCESS_PREFIX)
         refresh = _random(REFRESH_PREFIX)
         now = _now()
         grants = _grants(
-            source_token_id, memory_access, allowed_projects, allowed_tags, allowed_memory_scopes
+            source_token_id, memory_access, allowed_projects, allowed_tags,
+            allowed_memory_scopes, workspace_access, allowed_workspaces,
+            allowed_tag_slugs, scope_acl,
         )
         docs = []
         for token, kind, ttl in ((access, "access", access_ttl), (refresh, "refresh", refresh_ttl)):
@@ -407,6 +439,10 @@ class OAuthTokenStore:
             allowed_projects=_str_list(doc.get("allowed_projects")),
             allowed_tags=_str_list(doc.get("allowed_tags")),
             allowed_memory_scopes=_str_list(doc.get("allowed_memory_scopes")),
+            workspace_access=doc.get("workspace_access") or "all",
+            allowed_workspaces=_str_list(doc.get("allowed_workspaces")) or _str_list(doc.get("allowed_projects")),
+            allowed_tag_slugs=_str_list(doc.get("allowed_tag_slugs")),
+            scope_acl=bool(doc.get("scope_acl", False)),
         )
 
     def _token(self, token: str, kind: str) -> Optional[OAuthToken]:
@@ -487,6 +523,10 @@ class OAuthTokenStore:
             allowed_projects=rec.allowed_projects,
             allowed_tags=rec.allowed_tags,
             allowed_memory_scopes=rec.allowed_memory_scopes,
+            workspace_access=rec.workspace_access,
+            allowed_workspaces=rec.allowed_workspaces,
+            allowed_tag_slugs=rec.allowed_tag_slugs,
+            scope_acl=rec.scope_acl,
         )
 
     def revoke(self, token: str) -> bool:

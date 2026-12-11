@@ -66,7 +66,7 @@ def import_dir(store: MemoryStore, src: Path) -> Dict[str, Any]:
                 scope=meta.get("scope"),
                 project=meta.get("project"),
                 agent=meta.get("agent"),
-                source=meta.get("source") or str(path),
+                source=meta.get("source"),
                 memory_id=mid if _looks_like_id(mid) else None,
             )
             imported.append(mid)

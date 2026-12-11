@@ -126,12 +126,23 @@ def _client_doc(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _grants(row: Dict[str, Any]) -> Dict[str, Any]:
+    projects = _list(row.get("allowed_projects"))
+    workspace_access = row.get("workspace_access")
+    if workspace_access not in {"all", "selected"}:
+        workspace_access = "selected" if projects else "all"
+    workspaces = _list(row.get("allowed_workspaces")) or projects
+    if workspace_access == "all":
+        workspaces = []
     return {
         "source_token_id": row.get("source_token_id"),
         "memory_access": row.get("memory_access") or "all",
-        "allowed_projects": _list(row.get("allowed_projects")),
+        "allowed_projects": workspaces,
         "allowed_tags": _list(row.get("allowed_tags")),
+        "allowed_tag_slugs": _list(row.get("allowed_tag_slugs")),
         "allowed_memory_scopes": _list(row.get("allowed_memory_scopes")),
+        "workspace_access": workspace_access,
+        "allowed_workspaces": workspaces,
+        "scope_acl": bool(row.get("scope_acl", False)),
     }
 
 

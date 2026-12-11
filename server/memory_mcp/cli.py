@@ -28,13 +28,14 @@ from rich.console import Console
 from rich.table import Table
 
 from .config import Config, ConfigError, config_path
-from . import mcp_install, mongo_db, sqlite_migration
+from . import mcp_install, mongo_db, organization_migration, sqlite_migration
 from .setup_wizard import run_setup, show_config
 from .store import MemoryStore, NotFound, StoreError
+from .organization_service import OrganizationService, OrganizationServiceError
 
 app = typer.Typer(
     name="memory",
-    help="Global, searchable memory for all LLMs (MongoDB Atlas + Cloudflare R2).",
+    help="Global, searchable memory for all LLMs (MongoDB Atlas + Cloudflare R2). Organization management requires MEMORY_ORG_API=1; local CLI operations use trusted local configuration.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -293,6 +294,42 @@ def _run(fn, *args, **kwargs):
         raise typer.Exit(code=1) from exc
 
 
+def _org_service() -> OrganizationService:
+    def audit_callback(**kwargs) -> None:
+        try:
+            from .web.audit import AuditEvent, AuditStore
+            AuditStore(Config.load(allow_partial=True)).record(
+                AuditEvent(actor_kind="system", actor_name="cli", **kwargs)
+            )
+        except Exception:  # noqa: BLE001 — best-effort audit must not break CLI operations
+            pass
+
+    return OrganizationService(_store(), audit=audit_callback)
+
+
+def _org_run(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except OrganizationServiceError as exc:
+        console.print(f"[red]Organization error: {exc}[/red]")
+        raise typer.Exit(code=2) from exc
+    except (ValueError, StoreError) as exc:
+        console.print(f"[red]Organization error: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+def _parse_json_object(value: Optional[str]) -> Optional[dict]:
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"invalid JSON object: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise typer.BadParameter("expected a JSON object")
+    return parsed
+
+
 def _parse_metadata(metadata_json: Optional[str]) -> Optional[dict]:
     """Parse --metadata JSON string, with clean error handling."""
     if not metadata_json:
@@ -318,7 +355,8 @@ def store(
     scope: Optional[str] = typer.Option(
         None, "--scope", help="global|project|agent|user"
     ),
-    project: Optional[str] = typer.Option(None, "--project"),
+    project: Optional[str] = typer.Option(None, "--project", help="Legacy workspace name; conflicts with --workspace if different."),
+    workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug or retained project alias."),
     agent: Optional[str] = typer.Option(None, "--agent"),
     source: Optional[str] = typer.Option(None, "--source"),
     metadata_json: Optional[str] = typer.Option(
@@ -334,7 +372,8 @@ def store(
         type=type,
         tags=tag or None,
         scope=scope,
-        project=project or _auto_project(),
+        project=project if project is not None else (_auto_project() if workspace is None else None),
+        workspace=workspace,
         agent=agent or _auto_agent(),
         source=source,
         metadata=metadata,
@@ -348,7 +387,9 @@ def search(
     query: str = typer.Argument("", help="Search query (empty = recent)."),
     tag: List[str] = typer.Option([], "--tag"),
     scope: Optional[str] = typer.Option(None, "--scope"),
-    project: Optional[str] = typer.Option(None, "--project"),
+    project: Optional[str] = typer.Option(None, "--project", help="Legacy workspace filter."),
+    workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug, alias, or __unassigned__."),
+    tag_match: str = typer.Option("any", "--tag-match", help="any (OR, default) or all (AND)."),
     type: Optional[str] = typer.Option(None, "--type"),
     limit: int = typer.Option(20, "--limit"),
     mode: str = typer.Option(
@@ -370,6 +411,8 @@ def search(
         tags=tag or None,
         scope=scope,
         project=project,
+        workspace=workspace,
+        tag_match=tag_match,
         type=type,
         limit=limit,
         mode=mode_v,
@@ -426,7 +469,8 @@ def update(
     type: Optional[str] = typer.Option(None, "--type"),
     tag: Optional[List[str]] = typer.Option(None, "--tag"),
     scope: Optional[str] = typer.Option(None, "--scope"),
-    project: Optional[str] = typer.Option(None, "--project"),
+    project: Optional[str] = typer.Option(None, "--project", help="Legacy workspace assignment."),
+    workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug or retained project alias."),
     agent: Optional[str] = typer.Option(None, "--agent"),
     source: Optional[str] = typer.Option(None, "--source"),
     metadata_json: Optional[str] = typer.Option(None, "--metadata"),
@@ -442,6 +486,7 @@ def update(
         tags=tag,
         scope=scope,
         project=project,
+        workspace=workspace,
         agent=agent,
         source=source,
         metadata=metadata,
@@ -535,6 +580,12 @@ def tag_rename(
     """Rename (or merge) a tag across all memories."""
     if not yes and not typer.confirm(f"Rename tag {old!r} → {new!r} across all memories?"):
         raise typer.Exit(code=0)
+    if OrganizationService.enabled():
+        console.print("[yellow]Deprecated alias: use tag-merge for registry-aware resumable behavior.[/yellow]")
+        result = _org_run(_org_service().remove_tag, old, action="merge", target_value=new,
+                          idempotency_key=f"cli-tag-rename:{old}:{new}")
+        _print_json(result)
+        return
     count = _run(_store().rename_tag, old, new)
     console.print(f"[green]Updated {count} memor{'y' if count == 1 else 'ies'}.[/green]")
 
@@ -547,8 +598,177 @@ def tag_delete(
     """Remove a tag from all memories."""
     if not yes and not typer.confirm(f"Remove tag {tag!r} from all memories?"):
         raise typer.Exit(code=0)
+    if OrganizationService.enabled():
+        console.print("[yellow]Deprecated alias: use tag-detach for registry-aware resumable behavior.[/yellow]")
+        result = _org_run(_org_service().remove_tag, tag, action="detach",
+                          idempotency_key=f"cli-tag-delete:{tag}")
+        _print_json(result)
+        return
     count = _run(_store().delete_tag, tag)
     console.print(f"[green]Updated {count} memor{'y' if count == 1 else 'ies'}.[/green]")
+
+
+# ── workspace organization management ───────────────────────────────────
+@app.command("workspaces")
+def workspaces_cmd(include_archived: bool = typer.Option(False, "--include-archived")) -> None:
+    """List registered workspaces visible to this local client."""
+    _print_json(_org_run(_org_service().list_workspaces, include_archived=include_archived))
+
+
+@app.command("workspace-create")
+def workspace_create_cmd(
+    slug: str = typer.Argument(...), name: str = typer.Option(..., "--name"),
+    description: str = typer.Option("", "--description"), color: Optional[str] = typer.Option(None, "--color"),
+    icon: Optional[str] = typer.Option(None, "--icon"), pin_tag: List[str] = typer.Option([], "--pin-tag"),
+    default_tag: List[str] = typer.Option([], "--default-tag"), default_scope: Optional[str] = typer.Option(None, "--default-scope"),
+) -> None:
+    """Create a workspace (slugs normalize to lowercase kebab form)."""
+    _print_json(_org_run(_org_service().create_workspace, slug, name, description=description, color=color,
+                         icon=icon, pinned_tags=pin_tag, default_tags=default_tag, default_scope=default_scope))
+
+
+@app.command("workspace-show")
+def workspace_show_cmd(slug: str = typer.Argument(...)) -> None:
+    """Show a workspace by canonical slug or retained project alias."""
+    _print_json(_org_run(_org_service().get_workspace, slug))
+
+
+@app.command("workspace-edit")
+def workspace_edit_cmd(
+    slug: str = typer.Argument(...), name: Optional[str] = typer.Option(None, "--name"),
+    description: Optional[str] = typer.Option(None, "--description"), color: Optional[str] = typer.Option(None, "--color"),
+    icon: Optional[str] = typer.Option(None, "--icon"), pin_tag: Optional[List[str]] = typer.Option(None, "--pin-tag"),
+    default_tag: Optional[List[str]] = typer.Option(None, "--default-tag"), default_scope: Optional[str] = typer.Option(None, "--default-scope"),
+) -> None:
+    """Edit workspace metadata and defaults; identifiers remain immutable."""
+    updates = {"name": name, "description": description, "color": color, "icon": icon,
+               "pinned_tags": pin_tag, "default_tags": default_tag, "default_scope": default_scope}
+    if not any(value is not None for value in updates.values()):
+        raise typer.BadParameter("provide at least one field to edit")
+    _print_json(_org_run(_org_service().update_workspace, slug, updates))
+
+
+@app.command("workspace-archive")
+def workspace_archive_cmd(slug: str = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Archive a workspace definition without changing memory lifecycle."""
+    if not yes and not typer.confirm(f"Archive workspace {slug!r}?"):
+        raise typer.Exit(code=0)
+    _print_json(_org_run(_org_service().set_workspace_archived, slug, True))
+
+
+@app.command("workspace-unarchive")
+def workspace_unarchive_cmd(slug: str = typer.Argument(...)) -> None:
+    """Restore an archived workspace definition."""
+    _print_json(_org_run(_org_service().set_workspace_archived, slug, False))
+
+
+@app.command("workspace-remove")
+def workspace_remove_cmd(
+    slug: str = typer.Argument(...), action: str = typer.Option(..., "--action", help="archive|reassign|unassign"),
+    target: Optional[str] = typer.Option(None, "--target"), dry_run: bool = typer.Option(False, "--dry-run"),
+    idempotency_key: str = typer.Option(..., "--key", help="Stable key reused to continue/retry this operation."),
+    batch_size: int = typer.Option(100, "--batch-size", min=1, max=250), yes: bool = typer.Option(False, "--yes", "-y"),
+) -> None:
+    """Dry-run or continue a resumable workspace archive/reassign/unassign operation."""
+    if not dry_run and not yes and not typer.confirm(f"Run workspace {action} operation for {slug!r}?"):
+        raise typer.Exit(code=0)
+    result = _org_run(_org_service().remove_workspace, slug, action=action, target=target, dry_run=dry_run,
+                      idempotency_key=idempotency_key, batch_size=batch_size)
+    _print_json(result)
+    if isinstance(result, dict) and result.get("has_more"):
+        console.print("[yellow]Batch incomplete; repeat this command with the same --key to resume.[/yellow]")
+
+
+@app.command("tag-registry")
+def tag_registry_cmd() -> None:
+    """List registered tags (the legacy `tags` command continues to show memory counts)."""
+    _print_json(_org_run(_org_service().list_tags))
+
+
+@app.command("tag-create")
+def tag_create_cmd(label: str = typer.Argument(...), slug: Optional[str] = typer.Option(None, "--slug"),
+                   description: str = typer.Option("", "--description"), color: Optional[str] = typer.Option(None, "--color")) -> None:
+    """Create a registry tag; its immutable slug is Unicode-normalized."""
+    _print_json(_org_run(_org_service().create_tag, label, slug=slug, description=description, color=color))
+
+
+@app.command("tag-edit")
+def tag_edit_cmd(slug: str = typer.Argument(...), label: Optional[str] = typer.Option(None, "--label"),
+                 description: Optional[str] = typer.Option(None, "--description"), color: Optional[str] = typer.Option(None, "--color")) -> None:
+    """Edit a tag's label, description, or color without changing its slug."""
+    updates = {"label": label, "description": description, "color": color}
+    if not any(value is not None for value in updates.values()):
+        raise typer.BadParameter("provide at least one field to edit")
+    _print_json(_org_run(_org_service().update_tag, slug, updates))
+
+
+@app.command("tag-archive")
+def tag_archive_cmd(slug: str = typer.Argument(...), dry_run: bool = typer.Option(False, "--dry-run"),
+                    yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Archive a registry tag (existing memory references remain intact)."""
+    if not dry_run and not yes and not typer.confirm(f"Archive tag {slug!r}?"):
+        raise typer.Exit(code=0)
+    _print_json(_org_run(_org_service().remove_tag, slug, action="archive", dry_run=dry_run))
+
+
+@app.command("tag-merge")
+def tag_merge_cmd(source: str = typer.Argument(...), target: str = typer.Argument(...),
+                  dry_run: bool = typer.Option(False, "--dry-run"), idempotency_key: str = typer.Option(..., "--key"),
+                  batch_size: int = typer.Option(100, "--batch-size", min=1, max=250),
+                  yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Dry-run or continue a resumable registry tag merge."""
+    if not dry_run and not yes and not typer.confirm(f"Merge tag {source!r} into {target!r}?"):
+        raise typer.Exit(code=0)
+    result = _org_run(_org_service().remove_tag, source, action="merge", target_value=target, dry_run=dry_run,
+                      idempotency_key=idempotency_key, batch_size=batch_size)
+    _print_json(result)
+    if isinstance(result, dict) and result.get("has_more"):
+        console.print("[yellow]Batch incomplete; repeat this command with the same --key to resume.[/yellow]")
+
+
+@app.command("tag-detach")
+def tag_detach_cmd(slug: str = typer.Argument(...), dry_run: bool = typer.Option(False, "--dry-run"),
+                   idempotency_key: str = typer.Option(..., "--key"), batch_size: int = typer.Option(100, "--batch-size", min=1, max=250),
+                   yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Dry-run or continue removing a tag from memories and organization references."""
+    if not dry_run and not yes and not typer.confirm(f"Detach tag {slug!r} everywhere?"):
+        raise typer.Exit(code=0)
+    result = _org_run(_org_service().remove_tag, slug, action="detach", dry_run=dry_run,
+                      idempotency_key=idempotency_key, batch_size=batch_size)
+    _print_json(result)
+    if isinstance(result, dict) and result.get("has_more"):
+        console.print("[yellow]Batch incomplete; repeat this command with the same --key to resume.[/yellow]")
+
+
+@app.command("views")
+def views_cmd() -> None:
+    """List private views you own and shared views in accessible workspaces."""
+    _print_json(_org_run(_org_service().list_views))
+
+
+@app.command("view-create")
+def view_create_cmd(name: str = typer.Argument(...), visibility: str = typer.Option("private", "--visibility"),
+                   workspace: Optional[str] = typer.Option(None, "--workspace"), filters_json: Optional[str] = typer.Option(None, "--filters", help="Validated filter JSON object.")) -> None:
+    """Create a private saved view or a workspace-shared view (requires workspace:manage)."""
+    _print_json(_org_run(_org_service().create_view, name, visibility=visibility, workspace=workspace,
+                         filters=_parse_json_object(filters_json)))
+
+
+@app.command("view-update")
+def view_update_cmd(view_id: str = typer.Argument(...), name: Optional[str] = typer.Option(None, "--name"),
+                   filters_json: Optional[str] = typer.Option(None, "--filters", help="Replacement validated filter JSON object.")) -> None:
+    """Update an owned private view; updating a shared view requires workspace:manage."""
+    if name is None and filters_json is None:
+        raise typer.BadParameter("provide --name and/or --filters")
+    _print_json(_org_run(_org_service().update_view, view_id, name=name, filters=_parse_json_object(filters_json)))
+
+
+@app.command("view-delete")
+def view_delete_cmd(view_id: str = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Delete an owned private view or a managed shared view."""
+    if not yes and not typer.confirm(f"Delete saved view {view_id!r}?"):
+        raise typer.Exit(code=0)
+    _print_json(_org_run(_org_service().delete_view, view_id))
 
 
 # ── list ────────────────────────────────────────────────────────────────
@@ -556,7 +776,9 @@ def tag_delete(
 def list_cmd(
     tag: List[str] = typer.Option([], "--tag"),
     scope: Optional[str] = typer.Option(None, "--scope"),
-    project: Optional[str] = typer.Option(None, "--project"),
+    project: Optional[str] = typer.Option(None, "--project", help="Legacy workspace filter."),
+    workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug, alias, or __unassigned__."),
+    tag_match: str = typer.Option("any", "--tag-match", help="any (OR, default) or all (AND)."),
     type: Optional[str] = typer.Option(None, "--type"),
     archived: bool = typer.Option(
         False, "--archived", help="List archived memories instead of active ones."
@@ -570,6 +792,8 @@ def list_cmd(
         tags=tag or None,
         scope=scope,
         project=project,
+        workspace=workspace,
+        tag_match=tag_match,
         type=type,
         limit=limit,
         status="archived" if archived else "active",
@@ -578,6 +802,35 @@ def list_cmd(
         _print_results_table(results)
     else:
         _print_json(results)
+
+
+@app.command("bulk")
+def bulk_cmd(
+    memory_ids: List[str] = typer.Argument(..., help="Explicit memory IDs to update (maximum 250)."),
+    add_tag: List[str] = typer.Option([], "--add-tag", help="Tag to add (repeatable)."),
+    remove_tag: List[str] = typer.Option([], "--remove-tag", help="Tag to remove (repeatable)."),
+    scope: Optional[str] = typer.Option(None, "--scope"),
+    project: Optional[str] = typer.Option(None, "--project", help="Legacy workspace assignment."),
+    workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug or retained project alias."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm the explicit ID batch."),
+) -> None:
+    """Add/remove tags or set scope/workspace on an explicit bounded ID batch."""
+    if not memory_ids or len(memory_ids) > 250:
+        raise typer.BadParameter("provide between 1 and 250 memory IDs")
+    if not (add_tag or remove_tag or scope or project or workspace):
+        raise typer.BadParameter("specify at least one tag, scope, project, or workspace change")
+    if not yes and not typer.confirm(f"Apply organization changes to {len(memory_ids)} memories?"):
+        raise typer.Exit(code=0)
+    result = _run(
+        _store().bulk_edit,
+        memory_ids,
+        add_tags=add_tag or None,
+        remove_tags=remove_tag or None,
+        scope=scope,
+        project=project,
+        workspace=workspace,
+    )
+    _print_json(result)
 
 
 # ── stats ───────────────────────────────────────────────────────────────
@@ -715,6 +968,75 @@ def migrate_sqlite_cmd(
             console.print(f"[green]Renamed[/green] {rep['path']} → {rep['renamed_to']}")
 
 
+# ── workspace organization migration ───────────────────────────────────
+@app.command("migrate-organization")
+def migrate_organization_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and emit a deterministic plan; write nothing."),
+    apply_plan: bool = typer.Option(False, "--apply", help="Apply one bounded batch from an approved plan."),
+    plan_hash: Optional[str] = typer.Option(None, "--plan-hash", help="Hash returned by the reviewed dry run."),
+    resume_job: Optional[str] = typer.Option(None, "--resume", help="Resume a migration by job ID."),
+    verify_job: Optional[str] = typer.Option(None, "--verify", help="Run canonical parity checks for a job ID."),
+    mapping_file: Optional[Path] = typer.Option(None, "--mapping", help="Reviewed JSON mapping file."),
+    batch_size: int = typer.Option(100, "--batch-size", min=1, max=1000, help="Maximum memories per apply batch."),
+) -> None:
+    """Dry-run, apply, resume, or verify the Mongo-only workspace/tag migration."""
+    actions = int(dry_run) + int(apply_plan) + int(resume_job is not None) + int(verify_job is not None)
+    if actions != 1:
+        raise typer.BadParameter("choose exactly one of --dry-run, --apply, --resume, or --verify")
+    if apply_plan and not plan_hash:
+        raise typer.BadParameter("--apply requires --plan-hash from a reviewed dry run")
+    if not apply_plan and plan_hash:
+        raise typer.BadParameter("--plan-hash is only valid with --apply")
+    if mapping_file and not mapping_file.is_file():
+        raise typer.BadParameter(f"mapping file does not exist: {mapping_file}")
+    mapping: Optional[dict] = None
+    if mapping_file:
+        try:
+            mapping = json.loads(mapping_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise typer.BadParameter(f"could not read JSON mapping: {exc}") from exc
+        if not isinstance(mapping, dict):
+            raise typer.BadParameter("mapping file must contain a JSON object")
+    try:
+        db = mongo_db.get_db()
+        memory_collection = Config.load(allow_partial=True).memory_collection
+        if dry_run:
+            result = organization_migration.dry_run(db, memory_collection, mapping)
+        elif apply_plan:
+            result = organization_migration.apply(
+                db, plan_hash or "", memory_collection, mapping, batch_size
+            )
+        elif resume_job:
+            if mapping_file:
+                raise typer.BadParameter("resume uses the mapping bound to the original plan; omit --mapping")
+            result = organization_migration.resume(db, resume_job, batch_size)
+        else:
+            if mapping_file:
+                raise typer.BadParameter("verify uses the mapping bound to the original plan; omit --mapping")
+            result = organization_migration.verify(db, verify_job or "")
+    except mongo_db.StoreUnavailable as exc:
+        console.print(f"[red]{exc}[/red] — run `memory setup` first.")
+        raise typer.Exit(code=1) from exc
+    except (ValueError, OSError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    try:
+        from .web.audit import AuditEvent, AuditStore
+
+        audit_action = "dry_run" if dry_run else "apply" if apply_plan else "resume" if resume_job else "verify"
+        AuditStore(Config.load(allow_partial=True)).record(AuditEvent(
+            actor_kind="system", actor_name="cli",
+            action=f"organization.migration.{audit_action}",
+            resource_type="organization_migration",
+            resource_id=(result.get("job_id") or result.get("plan_hash") or plan_hash),
+            details={"state": result.get("state"), "ready": result.get("ready"),
+                     "processed": result.get("processed"), "batch_size": batch_size},
+        ))
+    except Exception:  # noqa: BLE001 — auditing must not change migration outcome
+        pass
+    console.print_json(data=json.dumps(result, ensure_ascii=False, default=str))
+
+
 # ── embeddings ──────────────────────────────────────────────────────────
 @app.command("embed-backfill")
 def embed_backfill_cmd(
@@ -823,15 +1145,26 @@ def repair_cmd(
     dry_run: bool = typer.Option(
         True,
         "--dry-run/--apply",
-        help="Report only (default). --apply is not implemented.",
+        help="Report only (default); --apply permits journal recovery.",
+    ),
+    recover_mutations: bool = typer.Option(
+        False,
+        "--recover-mutations",
+        help="Resolve pending R2 update journals by matching recorded body hashes.",
     ),
 ) -> None:
-    """Report index/R2 inconsistencies without changing any data."""
-    if not dry_run:
+    """Report integrity or explicitly recover deterministic pending mutations."""
+    if recover_mutations and dry_run:
+        console.print("[red]Use --apply with --recover-mutations to change data.[/red]")
+        raise typer.Exit(code=2)
+    if not dry_run and not recover_mutations:
         console.print(
-            "[red]Destructive repair is not implemented; run with --dry-run.[/red]"
+            "[red]--apply requires --recover-mutations; other repairs are not implemented.[/red]"
         )
         raise typer.Exit(code=2)
+    if recover_mutations:
+        result = _run(_store().recover_mutations)
+        _print_json(result)
     report = _run(_store().repair_report)
     _print_json(report)
     if report["consistent"]:

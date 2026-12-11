@@ -53,6 +53,20 @@ SCOPES_DOC = [
             "POST /api/memories/purge-archived",
         ],
     },
+    {
+        "scope": "workspace:manage",
+        "opt_in": True,
+        "requires": ["memory:read"],
+        "allows": ["workspace CRUD/archive/removal", "workspace-shared saved views"],
+        "does_not_imply": ["memory:write", "access to unassigned or target workspaces"],
+    },
+    {
+        "scope": "tag:manage",
+        "opt_in": True,
+        "requires": ["memory:read"],
+        "allows": ["tag registry CRUD/archive/merge/detach"],
+        "does_not_imply": ["memory:write", "access to memories outside existing allowlists"],
+    },
 ]
 
 # Token "memory access" visibility (independent of read/write/delete scopes).
@@ -71,8 +85,10 @@ MEMORY_ACCESS_DOC = [
 
 # Extra allowlists on a token. Empty means no extra limit. They AND with memory_access.
 TOKEN_LIMITS_DOC = {
-    "allowed_projects": "Optional project names. The token only sees and writes those projects.",
-    "allowed_tags": "Optional tags. A memory matches if it has any listed tag (OR).",
+    "allowed_projects": "Legacy compatibility allowlist; canonical workspace allowlists use allowed_workspaces.",
+    "allowed_workspaces": "Optional canonical workspace slugs plus __unassigned__; restrictions are ANDed with memory ownership and scopes.",
+    "allowed_tags": "Legacy tag allowlist. Canonical tag restrictions use allowed_tag_slugs.",
+    "allowed_tag_slugs": "Optional canonical tag slugs; tag permissions do not bypass this access restriction.",
     "allowed_memory_scopes": "Optional memory scopes: global, project, agent, user.",
     "empty": "Omit or send [] for no extra limit. Admin cookie sessions are not limited.",
     "forbidden": (
@@ -93,12 +109,12 @@ MCP_SERVER = {
 MCP_TOOLS = [
     {
         "name": "memory_store",
-        "purpose": "Write a memory (markdown document + searchable index). Optional index-only `metadata` object.",
+        "purpose": "Write a memory (markdown document + searchable index). Accepts workspace/project compatibility inputs; new unknown tags require tag:manage.",
         "when": "User says remember/save, or you learn a durable fact/decision/preference.",
     },
     {
         "name": "memory_search",
-        "purpose": "Search by meaning (semantic), keyword, or hybrid (default). Optional type/scope/tag filters; returns previews.",
+        "purpose": "Search by meaning (semantic), keyword, or hybrid (default). Supports workspace, tags and tag_match=any|all filters; returns access-filtered previews.",
         "when": "Session start, recall questions, before storing duplicates. Use mode=semantic for natural language.",
     },
     {
@@ -128,7 +144,7 @@ MCP_TOOLS = [
     },
     {
         "name": "memory_list",
-        "purpose": "Browse/filter without full-text search.",
+        "purpose": "Browse/filter without full-text search; supports workspace and tag_match=any|all, with any as the compatibility default.",
         "when": "Empty query browse by type, scope, or tags.",
     },
     {
@@ -136,6 +152,14 @@ MCP_TOOLS = [
         "purpose": "Counts by type, scope, and project.",
         "when": "Health check or overview questions.",
     },
+    {"name": "memory_workspace_list", "purpose": "List accessible workspaces.", "when": "Resolve workspace slugs and aliases before filtering or writing."},
+    {"name": "memory_workspace_create", "purpose": "Create a normalized workspace.", "when": "Requires opt-in workspace:manage; does not grant memory write or access."},
+    {"name": "memory_workspace_remove", "purpose": "Resume bounded archive/reassign/unassign operations.", "when": "Requires workspace:manage; use a stable idempotency key and repeat while has_more is true."},
+    {"name": "memory_tag_list", "purpose": "List accessible tag definitions and counts.", "when": "Resolve registry slugs before assigning tags."},
+    {"name": "memory_tag_create", "purpose": "Create a normalized registry tag.", "when": "Requires opt-in tag:manage; does not grant memory write."},
+    {"name": "memory_tag_remove", "purpose": "Archive, merge, or detach a tag resumably.", "when": "Requires tag:manage; merge/detach require dual-write."},
+    {"name": "memory_views", "purpose": "List owned private and accessible shared views.", "when": "Browse reusable organization filters."},
+    {"name": "memory_view_create", "purpose": "Create a private or workspace-shared saved view.", "when": "Shared views require workspace:manage."},
     {
         "name": "memory_download",
         "purpose": "Download raw .md or a short-lived download URL.",
@@ -150,7 +174,7 @@ def _mcp_setup_block(base: str) -> Dict[str, Any]:
     return {
         "transport": "http",
         "url": mcp_url,
-        "auth": "Authorization: Bearer <token> (scopes: memory:read; write/delete tools need matching scopes)",
+        "auth": "Authorization: Bearer <token> (memory tools require memory scopes; organization mutations require opt-in workspace:manage or tag:manage; manager scopes require memory:read and do not imply memory:write)",
         "oauth": {
             "sign_in": "Clients with OAuth support can sign in with a browser instead of a Bearer token",
             "protected_resource_metadata": f"{base}/.well-known/oauth-protected-resource",
@@ -220,7 +244,7 @@ def _llm_quickstart_block(base: str) -> Dict[str, Any]:
             ],
         },
         "path_a_http_api": [
-            "Admin UI → API Tokens → Create token (memory:read / memory:write / memory:delete as needed)",
+            "Admin UI → API Tokens → Create token (memory scopes as needed; workspace:manage/tag:manage are optional grants and require memory:read)",
             f"export MEMORY_API_BASE={base}",
             "export MEMORY_API_TOKEN=mem_tok_…  # shown once",
             f'curl -H "Authorization: Bearer $MEMORY_API_TOKEN" "{base}/api/memories?limit=5"',
@@ -380,7 +404,7 @@ def _endpoints(base: str) -> List[Dict[str, Any]]:
         {
             "method": "POST",
             "path": "/api/mcp/",
-            "auth": "memory:read (tools/call may require memory:write or memory:delete)",
+            "auth": "memory:read; mutating memory tools require memory:write/delete; organization management tools require opt-in workspace:manage or tag:manage",
             "use": "Remote Streamable HTTP MCP. Prefer trailing slash. Tools: memory_search, memory_store, …",
             "request": {
                 "headers": {
@@ -895,7 +919,7 @@ Both modes talk to this hosted service. Do **not** document or configure self-ho
 
 ### Path A — HTTP API
 
-1. Admin UI → **API Tokens** → Create token (`memory:read`, `memory:write`, `memory:delete` as needed).
+1. Admin UI → **API Tokens** → Create a token with the needed memory scopes. `workspace:manage` and `tag:manage` are separate opt-in grants; each requires `memory:read` and neither implies `memory:write`.
 2. Set environment:
    ```bash
    export MEMORY_API_BASE="{base}"
@@ -991,7 +1015,7 @@ Default scope **`global`** unless clearly project-specific.
 ### 1. Search / list (`memory:read`)
 
 ```http
-GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&tag={{optional}}&project={{optional}}&agent={{optional}}&since={{ISO}}&limit=20
+GET {base}/api/memories?q={{query}}&mode=hybrid&type={{optional}}&scope={{optional}}&tag={{optional}}&workspace={{optional}}&tag_match=any|all&project={{legacy}}&agent={{optional}}&since={{ISO}}&limit=20
 Authorization: Bearer ${{{token_env}}}
 ```
 
@@ -1027,8 +1051,9 @@ Content-Type: application/json
   "title": "optional",
   "type": "note|fact|decision|task|preference|reference|code|conversation",
   "scope": "global|project|agent|user",
-  "tags": ["optional"],
-  "project": "optional",
+  "tags": ["optional registered tag slugs"],
+  "workspace": "optional canonical workspace slug (project remains compatible)",
+  "project": "optional legacy workspace name",
   "metadata": {{"source": "optional object, index-only"}}
 }}
 ```
@@ -1084,6 +1109,14 @@ POST {base}/api/tags/delete                      # body: {{"tag": "a"}}
 
 All accept `Authorization: Bearer ${{{token_env}}}`; POST bodies are JSON.
 `duplicates` needs an embedding provider; `merge` archives the merged memories.
+
+### Organization management
+
+Enable management routes with `MEMORY_ORG_API=1`. Workspace-definition operations require `workspace:manage`; tag-registry operations require `tag:manage`. Both scopes require `memory:read` and neither implies `memory:write`. Private saved views are principal-owned; creating/updating/deleting workspace-shared views requires `workspace:manage` for that workspace.
+
+Workspace removal (`POST /api/workspaces/{{slug}}/remove`) and tag merge/detach (`POST /api/tags/remove`) accept an idempotency key and process bounded batches. Review `dry_run` first, then repeat the same key while `has_more` is true. Memory-rewriting reassignment, tag merge, or detach requires `MEMORY_ORG_DUAL_WRITE=1` and installed organization indexes. `__unassigned__` is a filter/access sentinel, never a workspace to create or assign.
+
+OAuth advertises `workspace:manage` and `tag:manage` as supported opt-in scopes; default dynamic-client scopes remain `memory:read memory:write memory:delete`. User OAuth grants are intersected with the user's explicit management permissions, and API-token OAuth grants are intersected with the source token's scopes.
 
 ## Quick curl checks
 

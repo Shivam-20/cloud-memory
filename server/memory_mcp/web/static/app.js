@@ -45,13 +45,28 @@ const MAX_PREVIEW_HTML = 50000;
 const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "skill", "help"];
 let isRouting = false;
 
+const RouteState = window.MemoryRouteState;
+// Route-only Memories state with no production control yet (Phase 8 adds
+// them). Kept so bookmarked workspace/tag/sort/view state is applied to the
+// API where supported and survives every hash rewrite.
+let memRouteOnly = { workspace: "", tags: [], tag_match: "any", sort: "", view: "", extras: [] };
+// Context key of the last-requested result set; bulk selection is dropped
+// whenever it changes (workspace, filters, saved view, page, …).
+let memSelectionContext = null;
+const ORG_LAST_WS_PREFIX = "memory.org.last_workspace.";
+const ORG_DOTS = ["", "green", "amber", "violet"];
+let ORG = {
+  api: false,
+  ui: false,
+  caps: {},
+  bootstrap: { workspaces: [], tags: [], views: [], permissions: [], all_count: 0, unassigned_count: 0 },
+  dialogAction: null,
+  failedIds: [],
+};
+
 function parseHash() {
-  let h = window.location.hash.replace(/^#/, "");
-  if (h.startsWith("/")) h = h.slice(1);
-  const [path, query] = h.split("?");
-  const parts = path.split("/").filter(Boolean);
-  const params = Object.fromEntries(new URLSearchParams(query || ""));
-  return { tab: parts[0] || "dashboard", id: parts[1] || null, params };
+  // `search` keeps repeated keys (tags=a&tags=b); never flatten it for Memories.
+  return RouteState.splitHash(window.location.hash);
 }
 
 function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
@@ -65,20 +80,66 @@ function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
   else history.pushState(null, "", url);
 }
 
-function applyMemParams(params) {
-  const q = $("#mem-query"), t = $("#mem-type"), s = $("#mem-scope"),
-    d = $("#mem-days"), a = $("#mem-agent"), p = $("#mem-page-size");
-  if (q && params.q != null) q.value = params.q;
-  if (t && params.type) t.value = params.type;
-  if (s && params.scope) s.value = params.scope;
-  if (d && params.days) d.value = params.days;
-  if (a && params.agent) a.value = params.agent;
-  if (p && params.page_size) p.value = params.page_size;
+function setSelectValue(el, value, fallback) {
+  if (!el) return;
+  const want = String(value == null ? "" : value);
+  const has = Array.from(el.options || []).some((o) => o.value === want);
+  el.value = has ? want : fallback;
+}
+
+/** Current Memories route state from controls + route-only fields. */
+function readMemState() {
+  return RouteState.normalize({
+    ...memRouteOnly,
+    layout: memoriesView,
+    q: (($("#mem-query") || {}).value || "").trim(),
+    type: ($("#mem-type") || {}).value || "all",
+    scope: ($("#mem-scope") || {}).value || "all",
+    days: ($("#mem-days") || {}).value || "",
+    agent: (($("#mem-agent") || {}).value || "").trim(),
+    status: ($("#mem-status-filter") || {}).value || "active",
+    mode: ($("#mem-mode") || {}).value || "hybrid",
+    page: memPage,
+    page_size: ($("#mem-page-size") || {}).value || 20,
+  });
+}
+
+/** Apply a (parsed) route state to every Memories control. Absent = default. */
+function applyMemState(state) {
+  const s = RouteState.normalize(state);
+  memRouteOnly = {
+    workspace: s.workspace, tags: s.tags.slice(), tag_match: s.tag_match,
+    sort: s.sort, view: s.view, extras: s.extras.slice(),
+  };
+  const q = $("#mem-query");
+  if (q) q.value = s.q;
+  setSelectValue($("#mem-type"), s.type, "all");
+  setSelectValue($("#mem-scope"), s.scope, "all");
+  setSelectValue($("#mem-days"), s.days, "");
+  const a = $("#mem-agent");
+  if (a) a.value = s.agent;
+  setSelectValue($("#mem-status-filter"), s.status, "active");
+  setSelectValue($("#mem-mode"), s.mode, "hybrid");
+  setSelectValue($("#mem-page-size"), String(s.page_size), "20");
+  memPage = s.page;
+  syncMemStatusSeg();
+  if (s.layout !== memoriesView) setMemoriesView(s.layout);
+  syncOrgTagMatch();
+  syncOrgWorkspaceControls();
+}
+
+/** Write the current Memories state (+ open memory id) to the hash. */
+function syncMemRoute({ replace = false } = {}) {
+  if (currentTab !== "memories" || isRouting) return;
+  const url = RouteState.toHash(readMemState(), selectedMemoryId);
+  if (window.location.hash === url) return;
+  if (replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
 }
 
 function routeFromHash() {
   if (!AUTH.authenticated) return; // stay on the landing; boot() routes after login
-  const { tab, id, params } = parseHash();
+  const { tab, id, search: params } = parseHash();
   if (!VALID_TABS.includes(tab)) {
     activateTab("dashboard");
     return;
@@ -88,11 +149,20 @@ function routeFromHash() {
     activateTab("dashboard");
     return;
   }
-  if (tab === "memories") applyMemParams(params);
+  if (tab === "memories") {
+    // Hash is the source of truth: reset every control to the URL state so
+    // back/forward cannot leave stale filters behind.
+    applyMemState(RouteState.parse(params));
+    selectedMemoryId = id || null;
+  }
   isRouting = true;
   activateTab(tab);
   isRouting = false;
-  if (tab === "memories" && id) selectMemory(id);
+  if (tab === "memories") {
+    // Canonicalise (drop invalid values, normalise legacy keys) in place.
+    syncMemRoute({ replace: true });
+    if (id) selectMemory(id);
+  }
 }
 
 // ── Left sidebar menu + customization ───────────────────────────────────
@@ -748,6 +818,7 @@ async function checkAuth() {
     // count. A network error (status 0) or 401 clears the token.
     if (probe.status === 200 || probe.status === 403) {
       AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
+      await applyMeFlags();
       hideLogin();
       return true;
     }
@@ -760,8 +831,10 @@ async function checkAuth() {
       authenticated: !!data.authenticated,
       username: data.username,
       role: data.role || null,
-      kind: "admin",
+      kind: data.kind || "admin",
+      capabilities: data.capabilities || {},
     };
+    applyOrganizationFlags(data);
     if (AUTH.auth_enabled && !AUTH.authenticated) {
       showLanding();
     } else {
@@ -800,6 +873,7 @@ async function onLoginSubmit(e) {
       return;
     }
     AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
+    await applyMeFlags();
     $("#login-token").value = "";
     hideLogin();
     showToast("Signed in with token", "ok");
@@ -946,7 +1020,8 @@ function activateTab(name) {
   if (moreMenu) moreMenu.hidden = true;
   updateMenuActive(name);
   // Keep the URL in sync (don't re-route when we're already handling a hash).
-  if (!isRouting) setRoute(name, null, {}, { replace: false });
+  // Memories writes its own full-state hash from loadMemories().
+  if (!isRouting && name !== "memories") setRoute(name, null, {}, { replace: false });
 }
 
 // ── Skill prompt tab ─────────────────────────────────────────────────────
@@ -2028,9 +2103,20 @@ async function onAddUser(e) {
     return;
   }
   setUsersStatus("Creating…", "muted");
+  const userBody = { username, password: pw, role, email, full_name: fullName, note };
+  if (ORG.ui) {
+    const perms = [];
+    if ($("#user-create-workspace-manage")?.checked) perms.push("workspace:manage");
+    if ($("#user-create-tag-manage")?.checked) perms.push("tag:manage");
+    userBody.permissions = perms;
+    userBody.workspace_access = ($("#user-create-workspace-access") || {}).value || "all";
+    if (userBody.workspace_access === "selected") {
+      userBody.allowed_workspaces = parseNameList(( $("#user-create-allowed-workspaces") || {}).value);
+    }
+  }
   const { ok, error } = await api("/api/users", {
     method: "POST",
-    body: { username, password: pw, role, email, full_name: fullName, note },
+    body: userBody,
   });
   if (!ok) {
     setUsersStatus(`✗ ${error}`, "status-err");
@@ -2309,6 +2395,11 @@ async function onCreateToken(e) {
   if (tags.length) body.allowed_tags = tags;
   if (memScopes.length) body.allowed_memory_scopes = memScopes;
   if ($("#tok-scope-acl")?.checked) body.scope_acl = true;
+  if (ORG.ui) {
+    body.workspace_access = ($("#tok-workspace-access") || {}).value || "all";
+    const allowed = parseNameList(( $("#tok-allowed-workspaces") || {}).value);
+    if (body.workspace_access === "selected") body.allowed_workspaces = allowed;
+  }
   if (expVal === "custom") {
     const d = parseInt(($("#tok-expiry-days") || {}).value || "30", 10);
     if (d > 0) body.expires_in_days = d;
@@ -3104,6 +3195,9 @@ function updateEndpointHint() {
   const accountId = getFieldValue("r2_account_id");
   const endpoint = getFieldValue("r2_endpoint");
   const hint = $("#endpoint-hint");
+  // The hint element is optional; without this guard boot() threw for admin
+  // sessions before routeFromHash(), breaking bookmarked deep links.
+  if (!hint) return;
   if (endpoint.trim()) {
     hint.textContent = `Resolved endpoint: ${endpoint.trim().replace(/\/+$/, "")}`;
   } else if (accountId.trim()) {
@@ -3464,9 +3558,11 @@ async function loadDashboard() {
           })
         : Promise.resolve({ ok: false, data: null, status: 403 });
 
+  const dashWs = ORG.ui ? orgWorkspaceQuery() : "";
+  const dashQs = dashWs ? `?workspace=${encodeURIComponent(dashWs)}` : "";
   const [statsRes, memRes, cfgRes] = await Promise.all([
-    api("/api/stats"),
-    api("/api/memories?limit=5"),
+    api(`/api/stats${dashQs}`),
+    api(`/api/memories?limit=5${dashWs ? `&workspace=${encodeURIComponent(dashWs)}` : ""}`),
     cfgPromise,
   ]);
 
@@ -3648,13 +3744,14 @@ function renderDashboardStats(stats, err) {
 
 function memoryCardEl(r, { selected = false, bulk = true } = {}) {
   const useMemv = !!$("#mem-body")?.classList.contains("memv-pane");
-  const wrap = document.createElement(useMemv ? "button" : "div");
-  if (useMemv) wrap.type = "button";
-  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card") + (r.type || "note") +
+  // A non-interactive list item: the checkbox, the open button and the menu
+  // are sibling controls (never nested inside another button/option).
+  const wrap = document.createElement("div");
+  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card mem-card--") + (r.type || "note") +
     (selected ? (useMemv ? " memv-row--on" : " is-selected") : "");
   wrap.dataset.id = r.id || "";
-  wrap.setAttribute("role", "option");
-  wrap.setAttribute("aria-selected", selected ? "true" : "false");
+  wrap.setAttribute("role", "listitem");
+  const current = selected ? ` aria-current="true"` : "";
   const type = r.type || "note";
   const title = r.title || r.snippet || "(untitled)";
   const snippet = r.snippet && r.title ? r.snippet : "";
@@ -3667,12 +3764,14 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
     const sub = [type, tagStr, r.scope].filter(Boolean).join(" · ");
     wrap.innerHTML = `
       ${bulk ? `<input type="checkbox" class="mem-card-check memv-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
-      <span class="memv-dot" aria-hidden="true"></span>
-      <span class="memv-row-main">
-        <span class="memv-row-title">${highlightEscaped(title, q)}</span>
-        <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
-      </span>
-      <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      <button type="button" class="memv-row-open mem-row-open"${current}>
+        <span class="memv-dot" aria-hidden="true"></span>
+        <span class="memv-row-main">
+          <span class="memv-row-title">${highlightEscaped(title, q)}</span>
+          <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
+        </span>
+        <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
+      </button>
       <div class="mem-card-menu" role="menu" hidden>
         <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
         <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
@@ -3693,7 +3792,7 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
         <button type="button" class="mem-card-menu-btn" aria-haspopup="menu" aria-label="Memory actions" title="Actions">⋯</button>
       </span>
     </div>
-    <div class="mem-card-title">${highlightEscaped(title, q)}</div>
+    <button type="button" class="mem-card-title mem-row-open"${current}>${highlightEscaped(title, q)}</button>
     ${snippet ? `<div class="mem-card-snippet">${highlightEscaped(snippet, q)}</div>` : ""}
     <div class="mem-card-meta">
       ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
@@ -3798,6 +3897,7 @@ function updateBulkDeleteBtn() {
     btn.textContent = n ? `Delete selected (${n})` : "Delete selected";
   }
   if (editBtn) editBtn.disabled = n === 0;
+  updateOrgBulkBar();
 }
 
 function renderDashboardMemories(rows) {
@@ -3895,8 +3995,9 @@ function renderDashboardActivity(rows) {
 
 // ── Memories tab ─────────────────────────────────────────────────────────
 function populateMemoryFilters() {
-  const fill = (sel, values, defaultVal) => {
+  const fill = (sel, values, defaultVal, keep = false) => {
     if (!sel) return;
+    const prev = sel.value;
     sel.innerHTML = "";
     const all = document.createElement("option");
     all.value = "all";
@@ -3909,9 +4010,11 @@ function populateMemoryFilters() {
       sel.appendChild(o);
     });
     sel.value = defaultVal || "all";
+    // Keep a route-applied filter if the schema still offers it.
+    if (keep && prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   };
-  fill($("#mem-type"), SCHEMA.types, "all");
-  fill($("#mem-scope"), SCHEMA.scopes, "all");
+  fill($("#mem-type"), SCHEMA.types, "all", true);
+  fill($("#mem-scope"), SCHEMA.scopes, "all", true);
   fill($("#store-type"), SCHEMA.types, "note");
   fill($("#store-scope"), SCHEMA.scopes, SCHEMA.defaults.default_scope || "global");
 }
@@ -3933,6 +4036,12 @@ function updateFilterChips() {
   if (query.trim()) chips.push({ key: "q", label: `q: ${query.trim()}` });
   if (type && type !== "all") chips.push({ key: "type", label: `type: ${type}` });
   if (scope && scope !== "all") chips.push({ key: "scope", label: `scope: ${scope}` });
+  // Route-only filters (from a bookmarked URL) stay visible and clearable.
+  if (memRouteOnly.workspace) chips.push({ key: "workspace", label: `workspace: ${memRouteOnly.workspace}` });
+  if (memRouteOnly.tags.length) {
+    const joiner = memRouteOnly.tag_match === "all" ? " + " : " | ";
+    chips.push({ key: "tags", label: `tags: ${memRouteOnly.tags.join(joiner)}` });
+  }
   host.innerHTML = "";
   chips.forEach((c) => {
     const el = document.createElement("span");
@@ -3942,6 +4051,8 @@ function updateFilterChips() {
       if (c.key === "q") $("#mem-query").value = "";
       if (c.key === "type") $("#mem-type").value = "all";
       if (c.key === "scope") $("#mem-scope").value = "all";
+      if (c.key === "workspace") memRouteOnly.workspace = "";
+      if (c.key === "tags") { memRouteOnly.tags = []; memRouteOnly.tag_match = "any"; }
       memPage = 1;
       loadMemories();
     });
@@ -3977,21 +4088,24 @@ function goMemPage(page) {
     // still reload if empty cache
   }
   memPage = p;
-  loadMemories({ keepSelection: false });
+  loadMemories();
 }
 
 async function loadMemories(opts = {}) {
   if (currentTab !== "memories") return;
-  const query = $("#mem-query").value.trim();
-  const type = $("#mem-type").value;
-  const scope = $("#mem-scope").value;
-  const days = ($("#mem-days") || {}).value || "";
-  const agent = (($("#mem-agent") || {}).value || "").trim();
-  const statusFilter = (($("#mem-status-filter") || {}).value || "active");
-  const mode = (($("#mem-mode") || {}).value) || "hybrid";
-  const sizeEl = $("#mem-page-size");
-  memPageSize = parseInt((sizeEl && sizeEl.value) || "20", 10) || 20;
   if (memPage < 1) memPage = 1;
+  const state = readMemState();
+  memPageSize = state.page_size;
+  // Bulk selection is only valid for one result context. Any change of
+  // workspace / filters / saved view / page (incl. back/forward) drops it;
+  // a plain refresh or opening a memory keeps it.
+  const ctx = RouteState.contextKey(state);
+  if (memSelectionContext !== null && ctx !== memSelectionContext && selectedMemIds.size) {
+    selectedMemIds.clear();
+    updateBulkDeleteBtn();
+  }
+  memSelectionContext = ctx;
+  syncMemRoute({ replace: !!opts.replace });
 
   $("#mem-progress").classList.remove("hidden");
   $("#mem-refresh").disabled = true;
@@ -4003,18 +4117,10 @@ async function loadMemories(opts = {}) {
     list.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
   }
 
-  const params = new URLSearchParams();
-  if (query) params.set("q", query);
-  if (type && type !== "all") params.set("type", type);
-  if (scope && scope !== "all") params.set("scope", scope);
-  if (days) params.set("days", days);
-  if (agent) params.set("agent", agent);
-  if (statusFilter) params.set("status", statusFilter);
-  params.set("mode", mode);
-  params.set("limit", String(memPageSize));
-  params.set("page", String(memPage));
-
+  const params = RouteState.toApiParams(state);
   const { ok, data, error } = await api(`/api/memories?${params}`);
+  // A newer request (different context) superseded this one; drop it.
+  if (RouteState.contextKey(readMemState()) !== ctx) return;
   $("#mem-progress").classList.add("hidden");
   $("#mem-refresh").disabled = false;
 
@@ -4029,6 +4135,8 @@ async function loadMemories(opts = {}) {
   }
   memoryRowsCache = data.rows || [];
   memTotal = data.total != null ? data.total : memoryRowsCache.length;
+  const orgCount = $("#org-context-count");
+  if (orgCount) orgCount.textContent = `${Number(memTotal).toLocaleString()} memories`;
   memPage = data.page || memPage;
   memPageSize = data.page_size || memPageSize;
   memTotalPages = data.total_pages || Math.max(1, Math.ceil(memTotal / memPageSize) || 1);
@@ -4037,10 +4145,11 @@ async function loadMemories(opts = {}) {
   if (memPage > memTotalPages && memTotalPages >= 1) {
     memPage = memTotalPages;
     if (memTotal > 0) {
-      loadMemories(opts);
+      loadMemories({ ...opts, replace: true });
       return;
     }
   }
+  if (memPage !== state.page) syncMemRoute({ replace: true });
 
   renderMemoryRows(memoryRowsCache);
   updatePager();
@@ -4060,9 +4169,6 @@ async function loadMemories(opts = {}) {
     "info"
   );
   if (memoriesView === "graph") loadGraphPane();
-  if (!opts.keepSelection) {
-    // clear selection only when page changes intentionally — caller controls
-  }
 }
 
 function renderMemoryRows(rows) {
@@ -4073,7 +4179,8 @@ function renderMemoryRows(rows) {
     const q = (($("#mem-query") || {}).value || "").trim();
     const type = (($("#mem-type") || {}).value || "all");
     const scope = (($("#mem-scope") || {}).value || "all");
-    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all");
+    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all") ||
+      !!memRouteOnly.workspace || memRouteOnly.tags.length > 0;
     list.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories found</div>
       <div class="empty-state-desc">${hasFilters ? "No results match your current filters." : "Store your first memory to get started."}</div>
       <div class="empty-cta-row">
@@ -4086,6 +4193,7 @@ function renderMemoryRows(rows) {
         const qEl = $("#mem-query"); if (qEl) qEl.value = "";
         const tEl = $("#mem-type"); if (tEl) tEl.value = "all";
         const sEl = $("#mem-scope"); if (sEl) sEl.value = "all";
+        memRouteOnly = { ...memRouteOnly, workspace: "", tags: [], tag_match: "any" };
         memPage = 1;
         loadMemories();
       });
@@ -4097,8 +4205,12 @@ function renderMemoryRows(rows) {
   }
   rows.forEach((r) => {
     const card = memoryCardEl(r, { selected: r.id === selectedMemoryId });
+    // Pointer: anywhere on the row opens it. Keyboard: Enter/Space on the
+    // row's own open button (native button activation). Checkbox and menu
+    // controls are siblings that never trigger the row.
     card.addEventListener("click", (e) => {
-      if (e.target && e.target.classList && e.target.classList.contains("mem-card-check")) return;
+      const t = e.target;
+      if (t && t.closest && t.closest(".mem-card-check, .mem-card-menu, .mem-card-menu-btn")) return;
       selectMemory(r.id);
     });
     list.appendChild(card);
@@ -4111,7 +4223,7 @@ async function selectMemory(id) {
   selectedMemoryContent = "";
   selectedMemoryDoc = null;
   if (currentTab === "memories" && !isRouting) {
-    setRoute("memories", id, parseHash().params, { replace: false });
+    syncMemRoute({ replace: false });
   }
   ["mem-delete", "mem-edit", "mem-download", "mem-view-md"].forEach((sid) => {
     const el = $(`#${sid}`);
@@ -4122,7 +4234,11 @@ async function selectMemory(id) {
     const on = c.dataset.id === id;
     c.classList.toggle("is-selected", on);
     c.classList.toggle("memv-row--on", on);
-    c.setAttribute("aria-selected", on ? "true" : "false");
+    const open = c.querySelector(".mem-row-open");
+    if (open) {
+      if (on) open.setAttribute("aria-current", "true");
+      else open.removeAttribute("aria-current");
+    }
   });
 
   const detail = $("#mem-detail");
@@ -4427,6 +4543,10 @@ async function onStoreSubmit(e) {
     agent: (($("#store-agent") || {}).value || "").trim() || null,
     tags,
   };
+  if (ORG.ui) {
+    const ws = (($("#store-workspace") || {}).value || "").trim();
+    if (ws) body.workspace = ws;
+  }
   const submit = $("#store-submit");
   submit.disabled = true;
   const { ok, data, error } = editId
@@ -4799,6 +4919,496 @@ function setDupesStatus(text, cls = "muted") {
   el.textContent = text || "";
 }
 
+// ── Organization UI (Phase 8) ────────────────────────────────────────────
+function orgWorkspaceQuery() {
+  return (memRouteOnly.workspace || "").trim();
+}
+
+function orgCan(scope) {
+  if (AUTH.kind === "admin" || AUTH.role === "admin") return true;
+  return !!(ORG.caps && ORG.caps[scope]);
+}
+
+function orgPrincipalKey() {
+  return `${AUTH.kind || "anon"}:${AUTH.username || "local"}`;
+}
+
+function applyOrganizationFlags(data) {
+  ORG.api = !!(data && data.organization_api);
+  ORG.ui = !!(data && data.organization_ui && data.organization_api);
+  ORG.caps = (data && data.capabilities) || {};
+  document.body.classList.toggle("org-ui-on", ORG.ui);
+  $$(".org-ui").forEach((el) => {
+    if (el.id === "org-bulk-bar" || el.id === "org-dialog") return;
+    el.hidden = !ORG.ui;
+  });
+}
+
+async function applyMeFlags() {
+  const { ok, data } = await api("/api/me");
+  if (ok && data) {
+    AUTH.capabilities = data.capabilities || AUTH.capabilities;
+    AUTH.kind = data.kind || AUTH.kind;
+    applyOrganizationFlags(data);
+  }
+}
+
+function orgDotClass(i) {
+  const key = ORG_DOTS[i % ORG_DOTS.length];
+  return key ? `org-color-dot org-color-dot--${key}` : "org-color-dot";
+}
+
+function fillOrgWorkspaceSelects() {
+  const spaces = ORG.bootstrap.workspaces || [];
+  const current = memRouteOnly.workspace || "";
+  $$(".org-workspace-select").forEach((sel) => {
+    const keepEmpty = sel.id === "store-workspace" || sel.id === "bulk-workspace";
+    const first = keepEmpty
+      ? (sel.id === "bulk-workspace" ? "Keep unchanged" : "Unassigned")
+      : "All workspaces";
+    const opts = [`<option value="">${first}</option>`];
+    if (sel.id !== "store-workspace" && sel.id !== "bulk-workspace") {
+      opts.push(`<option value="__unassigned__">Unassigned</option>`);
+    }
+    spaces.forEach((ws) => {
+      opts.push(`<option value="${escapeHtml(ws.slug)}">${escapeHtml(ws.name || ws.slug)}</option>`);
+    });
+    sel.innerHTML = opts.join("");
+    const want = sel.id === "store-workspace" || sel.id === "bulk-workspace" ? "" : current;
+    setSelectValue(sel, want, "");
+  });
+}
+
+function syncOrgWorkspaceControls() {
+  const current = memRouteOnly.workspace || "";
+  $$("#org-current-workspace, #org-dashboard-workspace, #org-graph-workspace").forEach((sel) => {
+    if (sel) setSelectValue(sel, current, "");
+  });
+  $$("#org-nav-locations .org-nav-item, #org-nav-workspaces .org-nav-item").forEach((btn) => {
+    const active = (btn.dataset.workspace || "") === current;
+    btn.classList.toggle("is-active", active);
+    btn.classList.toggle("is-current", active && current && current !== "__unassigned__");
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+}
+
+function syncOrgTagMatch() {
+  const mode = memRouteOnly.tag_match === "all" ? "all" : "any";
+  $$("[data-tag-match]").forEach((btn) => {
+    const on = btn.dataset.tagMatch === mode;
+    btn.classList.toggle("is-selected", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function renderOrgLibrary() {
+  if (!ORG.ui) return;
+  const boot = ORG.bootstrap;
+  const loc = $("#org-nav-locations");
+  if (loc) {
+    loc.innerHTML =
+      `<button type="button" class="org-nav-item" data-workspace=""><span aria-hidden="true">▦</span> All memories <span class="org-nav-count">${Number(boot.all_count || 0).toLocaleString()}</span></button>` +
+      `<button type="button" class="org-nav-item" data-workspace="__unassigned__"><span aria-hidden="true">○</span> Unassigned <span class="org-nav-count">${Number(boot.unassigned_count || 0).toLocaleString()}</span></button>`;
+  }
+  const nav = $("#org-nav-workspaces");
+  if (nav) {
+    nav.innerHTML = (boot.workspaces || []).map((ws, i) =>
+      `<button type="button" class="org-nav-item" data-workspace="${escapeHtml(ws.slug)}"><span class="${orgDotClass(i)}"></span> ${escapeHtml(ws.name || ws.slug)} <span class="org-nav-count">${Number(ws.count || 0).toLocaleString()}</span></button>`
+    ).join("") || `<p class="muted small">No workspaces yet</p>`;
+  }
+  const views = $("#org-nav-views");
+  if (views) {
+    views.innerHTML = (boot.views || []).map((v) =>
+      `<button type="button" class="org-nav-item" data-view-id="${escapeHtml(v.id)}"><span aria-hidden="true">◷</span> ${escapeHtml(v.name || v.id)}</button>`
+    ).join("") || `<p class="muted small">No saved views</p>`;
+  }
+  const pins = $("#org-pinned-tags");
+  if (pins) {
+    const pinned = [];
+    (boot.workspaces || []).forEach((ws) => (ws.pinned_tags || []).forEach((t) => {
+      if (!pinned.includes(t)) pinned.push(t);
+    }));
+    pins.innerHTML = pinned.map((t) =>
+      `<button type="button" class="org-tag" data-org-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`
+    ).join("");
+  }
+  const canWs = orgCan("workspace:manage");
+  ["#org-workspace-create", "#org-workspace-manage", "#org-view-create"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.disabled = id === "#org-view-create" ? false : !canWs;
+    if (id !== "#org-view-create") el.title = canWs ? "" : "You can view this workspace but cannot manage it";
+  });
+  fillOrgWorkspaceSelects();
+  syncOrgWorkspaceControls();
+  syncOrgTagMatch();
+  updateOrgPreviewCopy();
+}
+
+function updateOrgPreviewCopy() {
+  const tok = $("#tok-org-preview");
+  if (tok) {
+    const access = ($("#tok-workspace-access") || {}).value || "all";
+    const manage = $$(".tok-scope-check").filter((c) => c.checked && (c.value === "workspace:manage" || c.value === "tag:manage")).map((c) => c.value);
+    tok.textContent = `Effective: ${access} workspaces${manage.length ? ", " + manage.join(" + ") : ", no management scopes"}.`;
+  }
+  const user = $("#user-create-org-preview");
+  if (user) {
+    const access = ($("#user-create-workspace-access") || {}).value || "all";
+    const bits = [];
+    if ($("#user-create-workspace-manage")?.checked) bits.push("workspace:manage");
+    if ($("#user-create-tag-manage")?.checked) bits.push("tag:manage");
+    user.textContent = `Effective: ${access} workspaces${bits.length ? ", " + bits.join(" + ") : ""}.`;
+  }
+}
+
+function rememberOrgWorkspace(slug) {
+  try { sessionStorage.setItem(ORG_LAST_WS_PREFIX + orgPrincipalKey(), slug || ""); } catch (_) {}
+}
+
+function restoreOrgWorkspaceFallback() {
+  if (memRouteOnly.workspace) return;
+  let saved = "";
+  try { saved = sessionStorage.getItem(ORG_LAST_WS_PREFIX + orgPrincipalKey()) || ""; } catch (_) {}
+  if (!saved) return;
+  const known = (ORG.bootstrap.workspaces || []).some((ws) => ws.slug === saved);
+  if (saved === "__unassigned__" || known) memRouteOnly.workspace = saved;
+}
+
+function setOrgWorkspace(slug, { load = true } = {}) {
+  memRouteOnly.workspace = slug || "";
+  memRouteOnly.view = "";
+  rememberOrgWorkspace(memRouteOnly.workspace);
+  memPage = 1;
+  syncOrgWorkspaceControls();
+  if (load) {
+    loadMemories();
+    if (currentTab === "dashboard") loadDashboard();
+    if (memoriesView === "graph") loadGraphPane();
+  }
+}
+
+function applyOrgView(view) {
+  const filters = view.filters || {};
+  memRouteOnly.view = view.id || "";
+  memRouteOnly.workspace = filters.workspace || "";
+  memRouteOnly.tags = Array.isArray(filters.tags) ? filters.tags.slice() : [];
+  memRouteOnly.tag_match = filters.tag_match === "all" ? "all" : "any";
+  memPage = 1;
+  syncOrgTagMatch();
+  syncOrgWorkspaceControls();
+  loadMemories();
+}
+
+function updateOrgBulkBar() {
+  const bar = $("#org-bulk-bar");
+  if (!bar) return;
+  const n = selectedMemIds.size;
+  const show = ORG.ui && n > 0;
+  bar.hidden = !show;
+  const count = $("#org-bulk-count");
+  if (count) count.textContent = `${n} memor${n === 1 ? "y" : "ies"} selected`;
+  const err = $("#org-bulk-errors");
+  if (err && !ORG.failedIds.length) { err.hidden = true; err.textContent = ""; }
+}
+
+function openOrgLibrary() {
+  document.body.classList.add("org-library-open");
+  const lib = $("#org-library");
+  if (lib) {
+    lib.setAttribute("role", "dialog");
+    lib.setAttribute("aria-modal", "true");
+  }
+  $("#org-library-open")?.setAttribute("aria-expanded", "true");
+  $("#org-library-close")?.focus();
+}
+
+function closeOrgLibrary() {
+  const wasOpen = document.body.classList.contains("org-library-open");
+  document.body.classList.remove("org-library-open");
+  const lib = $("#org-library");
+  if (lib) {
+    lib.removeAttribute("role");
+    lib.removeAttribute("aria-modal");
+  }
+  $("#org-library-open")?.setAttribute("aria-expanded", "false");
+  if (wasOpen) $("#org-library-open")?.focus();
+}
+
+function openOrgDialog(action, title, html, submitLabel) {
+  ORG.dialogAction = action;
+  $("#org-dialog-title").textContent = title;
+  $("#org-dialog-body").innerHTML = html;
+  $("#org-dialog-status").textContent = "";
+  $("#org-dialog-submit").textContent = submitLabel || "Continue";
+  const dlg = $("#org-dialog");
+  if (dlg) { dlg.hidden = false; dlg.classList.remove("hidden"); }
+}
+
+function closeOrgDialog() {
+  ORG.dialogAction = null;
+  const dlg = $("#org-dialog");
+  if (dlg) { dlg.hidden = true; dlg.classList.add("hidden"); }
+}
+
+function orgWorkspaceOptions(selected) {
+  return (ORG.bootstrap.workspaces || []).map((ws) =>
+    `<option value="${escapeHtml(ws.slug)}"${ws.slug === selected ? " selected" : ""}>${escapeHtml(ws.name || ws.slug)}</option>`
+  ).join("");
+}
+
+async function onOrgDialogSubmit() {
+  const action = ORG.dialogAction;
+  const st = $("#org-dialog-status");
+  const bodyEl = $("#org-dialog-body");
+  if (!action) return;
+  const val = (sel) => (bodyEl.querySelector(sel) || {}).value || "";
+  if (action === "workspace-create") {
+    const name = val("#org-ws-name").trim();
+    const slug = val("#org-ws-slug").trim() || name;
+    if (!name) { st.textContent = "Name is required."; return; }
+    const { ok, error } = await api("/api/workspaces", { method: "POST", body: { slug, name } });
+    if (!ok) { st.textContent = error; return; }
+    showToast("Workspace created", "ok");
+    closeOrgDialog();
+    await refreshOrganization();
+    return;
+  }
+  if (action === "view-create") {
+    const name = val("#org-view-name").trim();
+    const visibility = val("input[name=org-view-vis]:checked") || "private";
+    if (!name) { st.textContent = "Name is required."; return; }
+    const payload = {
+      name, visibility,
+      workspace: visibility === "workspace" ? (memRouteOnly.workspace || null) : null,
+      filters: { workspace: memRouteOnly.workspace || undefined, tags: memRouteOnly.tags, tag_match: memRouteOnly.tag_match },
+    };
+    const { ok, error } = await api("/api/views", { method: "POST", body: payload });
+    if (!ok) { st.textContent = error; return; }
+    showToast("View saved", "ok");
+    closeOrgDialog();
+    await refreshOrganization();
+    return;
+  }
+  if (action === "workspace-remove") {
+    const slug = val("#org-remove-slug");
+    const choice = val("input[name=org-remove-choice]:checked") || "archive";
+    const target = val("#org-remove-target");
+    const payload = { action: choice, dry_run: false, idempotency_key: `ui-${Date.now()}` };
+    if (choice === "reassign") payload.target = target;
+    const { ok, error } = await api(`/api/workspaces/${encodeURIComponent(slug)}/remove`, { method: "POST", body: payload });
+    if (!ok) { st.textContent = error; return; }
+    showToast("Workspace removal started", "ok");
+    closeOrgDialog();
+    await refreshOrganization();
+    return;
+  }
+  if (action === "bulk-move") {
+    const workspace = val("#org-bulk-target");
+    if (!workspace) { st.textContent = "Pick a workspace."; return; }
+    closeOrgDialog();
+    await runOrgBulkEdit({ workspace });
+    return;
+  }
+  if (action === "bulk-tags") {
+    const add = _splitTagList(val("#org-bulk-add-tags"));
+    closeOrgDialog();
+    await runOrgBulkEdit({ add_tags: add });
+  }
+}
+
+function startOrgAction(action, extra) {
+  if (action === "workspace-create") {
+    openOrgDialog(action, "Create workspace",
+      `<label class="org-dialog-field">Name<input class="input" id="org-ws-name" /></label>
+       <label class="org-dialog-field">Slug<input class="input" id="org-ws-slug" placeholder="optional kebab-case" /></label>`,
+      "Create workspace");
+    return;
+  }
+  if (action === "view-create") {
+    openOrgDialog(action, "Save current view",
+      `<label class="org-dialog-field">Name<input class="input" id="org-view-name" placeholder="e.g. Decisions to review" /></label>
+       <fieldset class="org-dialog-field"><legend>Visibility</legend>
+         <label><input type="radio" name="org-view-vis" value="private" checked /> Private to me</label>
+         <label><input type="radio" name="org-view-vis" value="workspace" /> Shared with workspace</label>
+       </fieldset>`,
+      "Save view");
+    return;
+  }
+  if (action === "workspace-manage") {
+    const rows = (ORG.bootstrap.workspaces || []).map((ws) =>
+      `<div><strong>${escapeHtml(ws.name || ws.slug)}</strong><span>${Number(ws.count || 0)} memories · ${escapeHtml(ws.status || "active")}</span>
+       <button type="button" data-org-action="workspace-remove" data-org-slug="${escapeHtml(ws.slug)}">Remove…</button></div>`
+    ).join("") || "<p class=\"muted small\">No workspaces</p>";
+    openOrgDialog(action, "Manage workspaces", `<div class="org-manage-list">${rows}</div>`, "Done");
+    $("#org-dialog-submit").textContent = "Close";
+    return;
+  }
+  if (action === "workspace-remove") {
+    const slug = extra || "";
+    openOrgDialog(action, `Remove ${slug}`,
+      `<input type="hidden" id="org-remove-slug" value="${escapeHtml(slug)}" />
+       <fieldset class="org-dialog-field"><legend>Memories</legend>
+         <label><input type="radio" name="org-remove-choice" value="reassign" checked /> Move to another workspace</label>
+         <label><input type="radio" name="org-remove-choice" value="unassign" /> Move to Unassigned</label>
+         <label><input type="radio" name="org-remove-choice" value="archive" /> Archive the workspace definition</label>
+       </fieldset>
+       <label class="org-dialog-field">Destination<select class="select" id="org-remove-target">${orgWorkspaceOptions("")}</select></label>`,
+      "Review and remove");
+    return;
+  }
+  if (action === "bulk-move") {
+    openOrgDialog(action, `Move ${selectedMemIds.size} memories`,
+      `<label class="org-dialog-field">Destination workspace<select class="select" id="org-bulk-target">${orgWorkspaceOptions("")}</select></label>`,
+      "Move");
+    return;
+  }
+  if (action === "bulk-tags") {
+    openOrgDialog(action, "Add tags",
+      `<label class="org-dialog-field">Tags<input class="input" id="org-bulk-add-tags" placeholder="comma, separated" /></label>`,
+      "Add tags");
+    return;
+  }
+  if (action === "bulk-unassign") runOrgBulkEdit({ unassign_workspace: true });
+  if (action === "bulk-archive") runOrgBulkLifecycle("bulk-archive");
+  if (action === "bulk-unarchive") runOrgBulkLifecycle("bulk-unarchive");
+  if (action === "bulk-more") openBulkEditModal();
+}
+
+async function runOrgBulkEdit(bodyExtra) {
+  const ids = ORG.failedIds.length ? ORG.failedIds.slice() : Array.from(selectedMemIds);
+  if (!ids.length) return;
+  const { ok, data, error } = await api("/api/memories/bulk-edit", {
+    method: "POST", body: { ids, ...bodyExtra },
+  });
+  showOrgBulkResult(ok, data, error);
+}
+
+async function runOrgBulkLifecycle(path) {
+  const ids = ORG.failedIds.length ? ORG.failedIds.slice() : Array.from(selectedMemIds);
+  if (!ids.length) return;
+  const { ok, data, error } = await api(`/api/memories/${path}`, { method: "POST", body: { ids } });
+  showOrgBulkResult(ok, data, error);
+}
+
+function showOrgBulkResult(ok, data, error) {
+  const errBox = $("#org-bulk-errors");
+  if (!ok) {
+    showToast(error || "Bulk update failed", "err");
+    return;
+  }
+  const errors = (data && data.errors) || [];
+  ORG.failedIds = errors.map((e) => e.id).filter(Boolean);
+  if (errBox) {
+    if (ORG.failedIds.length) {
+      errBox.hidden = false;
+      errBox.innerHTML = `${ORG.failedIds.length} failed. <button type="button" data-org-action="bulk-retry">Retry failed</button>`;
+    } else {
+      errBox.hidden = true;
+      errBox.textContent = "";
+    }
+  }
+  showToast(`Updated ${data.count || 0} memories`, "ok");
+  if (!ORG.failedIds.length) selectedMemIds.clear();
+  updateOrgBulkBar();
+  loadMemories();
+  refreshOrganization();
+}
+
+async function refreshOrganization() {
+  if (!ORG.api) {
+    applyOrganizationFlags({ organization_api: false, organization_ui: false, capabilities: ORG.caps });
+    return;
+  }
+  const { ok, data } = await api("/api/organization");
+  if (!ok || !data) {
+    applyOrganizationFlags({ organization_api: ORG.api, organization_ui: false, capabilities: ORG.caps });
+    return;
+  }
+  ORG.bootstrap = data;
+  applyOrganizationFlags({
+    organization_api: true,
+    organization_ui: !!(data.ui_enabled),
+    capabilities: ORG.caps,
+  });
+  restoreOrgWorkspaceFallback();
+  renderOrgLibrary();
+  const count = $("#org-context-count");
+  if (count) count.textContent = memTotal ? `${Number(memTotal).toLocaleString()} memories` : "";
+}
+
+function bindOrganizationUi() {
+  $("#org-library-open")?.addEventListener("click", openOrgLibrary);
+  $("#org-library-close")?.addEventListener("click", closeOrgLibrary);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("org-library-open")) {
+      e.preventDefault();
+      closeOrgLibrary();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (!document.body.classList.contains("org-library-open")) return;
+    if (e.target.closest && !e.target.closest("#org-library, #org-library-open")) closeOrgLibrary();
+  });
+  ["#org-current-workspace", "#org-dashboard-workspace", "#org-graph-workspace"].forEach((id) => {
+    $(id)?.addEventListener("change", (ev) => setOrgWorkspace(ev.target.value));
+  });
+  $$("[data-tag-match]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      memRouteOnly.tag_match = btn.dataset.tagMatch === "all" ? "all" : "any";
+      memPage = 1;
+      syncOrgTagMatch();
+      loadMemories();
+    });
+  });
+  ["#org-nav-locations", "#org-nav-workspaces", "#org-nav-views", "#org-pinned-tags", "#org-bulk-bar", "#org-library"].forEach((id) => {
+    $(id)?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-workspace], [data-view-id], [data-org-tag], [data-org-action]");
+      if (!btn) return;
+      if (btn.dataset.workspace !== undefined && btn.dataset.orgAction === undefined) {
+        closeOrgLibrary();
+        setOrgWorkspace(btn.dataset.workspace);
+        return;
+      }
+      if (btn.dataset.viewId) {
+        const view = (ORG.bootstrap.views || []).find((v) => v.id === btn.dataset.viewId);
+        closeOrgLibrary();
+        if (view) applyOrgView(view);
+        return;
+      }
+      if (btn.dataset.orgTag) {
+        const tag = btn.dataset.orgTag;
+        if (!memRouteOnly.tags.includes(tag)) memRouteOnly.tags = memRouteOnly.tags.concat(tag);
+        memPage = 1;
+        loadMemories();
+        return;
+      }
+      if (btn.dataset.orgAction) {
+        if (btn.dataset.orgAction === "bulk-retry") {
+          runOrgBulkEdit({ workspace: memRouteOnly.workspace || undefined });
+          return;
+        }
+        startOrgAction(btn.dataset.orgAction, btn.dataset.orgSlug);
+      }
+    });
+  });
+  $("#org-dialog-submit")?.addEventListener("click", () => {
+    if (ORG.dialogAction === "workspace-manage") { closeOrgDialog(); return; }
+    onOrgDialogSubmit();
+  });
+  $$("[data-close-org-dialog]").forEach((el) => el.addEventListener("click", closeOrgDialog));
+  $("#org-dialog-body")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-org-action]");
+    if (btn) startOrgAction(btn.dataset.orgAction, btn.dataset.orgSlug);
+  });
+  $("#tok-workspace-access")?.addEventListener("change", updateOrgPreviewCopy);
+  $("#tok-custom")?.addEventListener("change", updateOrgPreviewCopy);
+  $("#user-create-workspace-access")?.addEventListener("change", updateOrgPreviewCopy);
+  $("#user-create-workspace-manage")?.addEventListener("change", updateOrgPreviewCopy);
+  $("#user-create-tag-manage")?.addEventListener("change", updateOrgPreviewCopy);
+}
+
 // ── Bulk edit ────────────────────────────────────────────────────────────
 function openBulkEditModal() {
   const n = selectedMemIds.size;
@@ -4830,13 +5440,15 @@ async function onApplyBulkEdit() {
   const remove = _splitTagList($("#bulk-remove-tags")?.value);
   const scope = ($("#bulk-scope") || {}).value || "";
   const project = (($("#bulk-project") || {}).value || "").trim();
-  if (!add.length && !remove.length && !scope && !project) {
+  const workspace = (($("#bulk-workspace") || {}).value || "").trim();
+  if (!add.length && !remove.length && !scope && !project && !workspace) {
     showToast("Nothing to change", "warn");
     return;
   }
   const body = { ids, add_tags: add, remove_tags: remove };
   if (scope) body.scope = scope;
   if (project) body.project = project;
+  if (workspace) body.workspace = workspace;
   const st = $("#bulk-edit-status");
   if (st) {
     st.textContent = "Applying…";
@@ -5033,7 +5645,10 @@ async function loadGraphPane() {
   const st = $("#mem-graph-status");
   if (host) host.innerHTML = `<p class="muted small">Loading graph…</p>`;
   const status = (($("#mem-status-filter") || {}).value || "active");
-  const { ok, data, error } = await api(`/api/graph?status=${encodeURIComponent(status)}`);
+  const ws = orgWorkspaceQuery();
+  const qs = new URLSearchParams({ status });
+  if (ws) qs.set("workspace", ws);
+  const { ok, data, error } = await api(`/api/graph?${qs.toString()}`);
   if (!ok) {
     if (host) host.innerHTML = "";
     if (st) st.textContent = error || "Could not load graph";
@@ -5242,10 +5857,12 @@ async function boot() {
   });
 
   // Memories interactions.
-  const resetAndLoad = () => {
+  // Filter changes reset to page 1; loadMemories() drops bulk selection on
+  // the context change and pushes the new route (typing replaces instead).
+  // (Also used directly as an event listener, so ignore non-option args.)
+  const resetAndLoad = (opts) => {
     memPage = 1;
-    selectedMemIds.clear();
-    loadMemories();
+    loadMemories({ replace: !!(opts && opts.replace === true) });
   };
   $("#mem-refresh").addEventListener("click", () => loadMemories());
   const filtersToggle = $("#mem-filters-toggle");
@@ -5259,7 +5876,7 @@ async function boot() {
       filtersToggle.textContent = open ? "Hide filters" : "Filters";
     });
   }
-  $("#mem-query").addEventListener("input", debounce(resetAndLoad, 400));
+  $("#mem-query").addEventListener("input", debounce(() => resetAndLoad({ replace: true }), 400));
   $("#mem-query").addEventListener("keydown", (e) => {
     if (e.key === "Enter") resetAndLoad();
   });
@@ -5310,6 +5927,7 @@ async function boot() {
       const btn = e.target.closest("[data-view]");
       if (!btn) return;
       setMemoriesView(btn.dataset.view);
+      syncMemRoute({ replace: true });
     });
   }
   if ($("#mem-link-add")) $("#mem-link-add").addEventListener("click", onAddLinkMemory);
@@ -5749,6 +6367,9 @@ async function boot() {
       }
     }
   });
+
+  bindOrganizationUi();
+  await refreshOrganization();
 
   // Populate current values + global status, then honour the URL hash
   // (auto-loads the Memories first page, a memory id, filters, etc.).

@@ -4,7 +4,8 @@ The hosted memory web UI can issue **Bearer API tokens** so LLMs and scripts
 call the HTTP API without the admin password or browser session.
 
 Admin login (cookie) is still used for Configure, connection tests, and token
-management. Tokens only access **memory** endpoints, according to their scopes.
+management. Bearer tokens access memory and explicitly granted organization
+management endpoints according to their independent scopes.
 
 For MCP clients that support OAuth, no token is needed: sign in with a browser
 and the client gets a scoped OAuth token automatically. See
@@ -71,6 +72,8 @@ curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
 | `memory:read` | `GET /api/memories`, `GET /api/memories/{id}`, `GET /api/stats` |
 | `memory:write` | `POST /api/memories`, `PATCH /api/memories/{id}` |
 | `memory:delete` | `DELETE /api/memories/{id}`, `POST /api/memories/bulk-delete` |
+| `workspace:manage` | Workspace definitions and removal; requires `memory:read`; does not imply `memory:write` or grant workspace access |
+| `tag:manage` | Tag registry management; requires `memory:read`; does not imply `memory:write` or bypass tag/memory allowlists |
 | `admin` | Reserved; **config and token admin still require the admin cookie** |
 
 ### UI presets
@@ -82,7 +85,7 @@ curl -sS -H "Authorization: Bearer $MEMORY_API_TOKEN" \
 | Read + write | `memory:read`, `memory:write` |
 | Full memory | read + write + delete |
 
-Missing scope → HTTP **403**. Expired / revoked / bad token → **401**.
+Missing scope → HTTP **403**. Expired / revoked / bad token → **401**. Organization management scopes are opt-in, never included in default presets, and also available as optional OAuth scopes only when the live user/token grant permits them. Set `MEMORY_ORG_API=1` to enable management routes; reassign/merge/detach operations that rewrite memories additionally require `MEMORY_ORG_DUAL_WRITE=1` and installed organization indexes.
 
 ## Optional IP allowlist
 

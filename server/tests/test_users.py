@@ -51,6 +51,61 @@ def test_update_disable_delete(tmp_path, monkeypatch):
     assert s.get("carol") is None
 
 
+def test_user_management_grants_and_workspace_access_defaults():
+    store = UserStore()
+    viewer = store.create(username="viewer", password="pw")
+    assert viewer.permissions == []
+    assert viewer.workspace_access == "selected"
+    assert viewer.allowed_workspaces == []
+
+    granted = store.create(
+        username="granted", password="pw", role="editor",
+        permissions=["tag:manage"], workspace_access="selected",
+        allowed_workspaces=["alpha", " alpha ", "__unassigned__"],
+    )
+    assert granted.permissions == ["tag:manage"]
+    assert granted.workspace_access == "selected"
+    assert granted.allowed_workspaces == ["alpha", "__unassigned__"]
+
+    admin = store.create(username="admin-user", password="pw", role="admin")
+    assert set(admin.permissions) == {"workspace:manage", "tag:manage"}
+    assert admin.workspace_access == "all"
+    assert admin.allowed_workspaces == []
+
+
+def test_user_grant_validation_and_update():
+    store = UserStore()
+    store.create(username="editor", password="pw", role="editor")
+    with pytest.raises(ValueError, match="invalid management permission"):
+        store.update("editor", permissions=["memory:write"])
+    with pytest.raises(ValueError, match="workspace_access"):
+        store.update("editor", workspace_access="some")
+
+    updated = store.update(
+        "editor", permissions=["workspace:manage"],
+        workspace_access="selected", allowed_workspaces=["alpha"],
+    )
+    assert updated.permissions == ["workspace:manage"]
+    assert updated.workspace_access == "selected"
+    assert updated.allowed_workspaces == ["alpha"]
+    all_access = store.update("editor", workspace_access="all", allowed_workspaces=["alpha"])
+    assert all_access.workspace_access == "all"
+    assert all_access.allowed_workspaces == []
+
+
+def test_legacy_user_defaults_to_all_workspaces():
+    from memory_mcp.mongo_db import get_db
+
+    get_db()["users"].insert_one({
+        "_id": "legacy-user", "username": "legacy-user", "role": "viewer",
+        "password_hash": hash_password("pw"), "created_at": 1, "disabled": 0,
+    })
+    legacy = UserStore().get("legacy-user")
+    assert legacy.workspace_access == "all"
+    assert legacy.allowed_workspaces == []
+    assert legacy.permissions == []
+
+
 def test_normalize_role():
     assert normalize_role("ADMIN") == "admin"
     with pytest.raises(ValueError):
