@@ -667,6 +667,8 @@ def test_me_reports_auth_disabled(client) -> None:
     assert data["workspace_access"] == "all"
     assert set(data["permissions"]) == {"tag:manage", "workspace:manage"}
     assert data["capabilities"]["memory:write"] is True
+    assert data["organization_api"] is False
+    assert data["organization_ui"] is False
 
 
 def test_protected_routes_401_when_auth_enabled(tmp_path, monkeypatch) -> None:
@@ -1065,7 +1067,13 @@ def test_organization_management_crud_bootstrap_and_permissions(authed_web_with_
     assert saved.status_code == 200
     assert client.get("/api/views").json()["views"][0]["id"] == saved.json()["view"]["id"]
     assert client.get(f"/api/views/{saved.json()['view']['id']}").json()["view"]["id"] == saved.json()["view"]["id"]
-    assert client.get("/api/organization").json()["workspaces"][0]["slug"] == "project-alpha"
+    org = client.get("/api/organization").json()
+    assert org["workspaces"][0]["slug"] == "project-alpha"
+    assert org["ui_enabled"] is False
+    monkeypatch.setenv("MEMORY_ORG_UI", "1")
+    assert client.get("/api/organization").json()["ui_enabled"] is True
+    me = client.get("/api/me").json()
+    assert me["organization_api"] is True and me["organization_ui"] is True
     assert client.get("/api/admin/organization/diagnostics").json()["ok"] is True
     assert client.post("/api/admin/mutations/recover", json={}).json()["ok"] is True
     audit_actions = [row["action"] for row in app_mod._audit().list(limit=100)["rows"]]

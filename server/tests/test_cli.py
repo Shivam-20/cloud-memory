@@ -6,14 +6,23 @@ These exercise argument wiring and error handling; they do not hit Mongo/R2.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from memory_mcp.cli import app
 
 runner = CliRunner()
+
+
+def _plain_help(result) -> str:
+    """Help text independent of Rich wrapping on an 80-col CI pty."""
+    raw = f"{result.stdout or ''}{result.output or ''}"
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+    return plain.replace("-\n", "-").replace("\n", " ")
 
 
 def test_help_lists_commands():
@@ -36,11 +45,19 @@ def test_help_lists_commands():
     assert "any" in search_help.stdout and "all" in search_help.stdout
 
 
-def test_organization_migration_cli_documents_reviewed_hash_flow():
+def test_organization_migration_cli_documents_reviewed_hash_flow(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setenv("NO_COLOR", "1")
+    command = get_command(app).get_command(None, "migrate-organization")
+    flags = {opt for param in command.params for opt in (param.opts or [])}
+    for option in ("--dry-run", "--apply", "--plan-hash", "--resume", "--verify", "--mapping"):
+        assert option in flags
     result = runner.invoke(app, ["migrate-organization", "--help"])
     assert result.exit_code == 0
+    help_text = _plain_help(result)
     for option in ("--dry-run", "--apply", "--plan-hash", "--resume", "--verify", "--mapping"):
-        assert option in result.stdout
+        assert option in help_text
 
 
 def test_cli_workspace_and_tag_match_options_pass_through(monkeypatch):

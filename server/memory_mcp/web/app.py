@@ -934,6 +934,7 @@ def me(request: Request) -> Dict[str, Any]:
                 "memory:delete": False, "workspace:manage": False,
                 "tag:manage": False,
             },
+            organization_api=_org_api_on(), organization_ui=_org_ui_on(),
         )
 
     kind = identity.kind
@@ -972,6 +973,7 @@ def me(request: Request) -> Dict[str, Any]:
         permissions=permissions, workspace_access=workspace_access,
         allowed_workspaces=allowed_workspaces,
         memory_access=identity.memory_access, capabilities=capabilities,
+        organization_api=_org_api_on(), organization_ui=_org_ui_on(),
     )
 
 
@@ -2734,8 +2736,16 @@ def memory_graph(
 
 
 # ── Workspace / tag / saved-view management ───────────────────────────────
+def _env_flag(name: str) -> bool:
+    return (os.environ.get(name, "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _org_api_on() -> bool:
-    return (os.environ.get("MEMORY_ORG_API", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return _env_flag("MEMORY_ORG_API")
+
+
+def _org_ui_on() -> bool:
+    return _env_flag("MEMORY_ORG_UI")
 
 
 def _org_permission(request: Request, permission: str) -> Optional[JSONResponse]:
@@ -3739,10 +3749,13 @@ def organization_bootstrap(request: Request) -> Any:
             state = db.schema_migrations.find_one({}, {"_id": 0, "plan_hash": 1, "state": 1, "phase": 1, "updated_at": 1}, sort=[("updated_at", -1)])
             if state:
                 migration_state = state
+        unassigned_count = store.count(workspace="__unassigned__", access=_access_context(request))
+        all_count = store.count(access=_access_context(request))
         return _ok(workspaces=workspaces, tags=tags, views=views_data,
                    permissions=(getattr(identity, "permissions", None) or getattr(identity, "scopes", None) or []),
                    workspace_access=getattr(identity, "workspace_access", "all") if identity else "all",
-                   migration_state=migration_state)
+                   migration_state=migration_state, ui_enabled=_org_ui_on(),
+                   unassigned_count=unassigned_count, all_count=all_count)
     except Exception as exc:  # noqa: BLE001
         return _err(f"{_type(exc).__name__}: {exc}")
 
@@ -3864,8 +3877,8 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
                 add_tags=body.add_tags,
                 remove_tags=body.remove_tags,
                 scope=new_scope,
-                project=body.project,
-                workspace=body.workspace,
+                project=new_project,
+                workspace=new_workspace,
                 unassign_workspace=body.unassign_workspace,
                 owner=_owner_filter(request),
                 access=_access_context(request),

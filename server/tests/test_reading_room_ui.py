@@ -244,3 +244,29 @@ def test_register_modals_exist() -> None:
     html = _index()
     for mid in ("arv-confirm", "arv-person", "arv-reset", "arv-cred", "arv-signup"):
         assert f'id="{mid}"' in html
+
+
+def test_org_library_is_memories_local_not_app_menu() -> None:
+    html = _index()
+    # Integrated release (local master): library is #mem-library inside the
+    # Memories panel; workspace selectors use *-org-context ids. The origin
+    # branch's org-library/org-*-workspace naming was superseded by the merge.
+    assert 'id="mem-library"' in html
+    assert 'id="mem-org-context-select"' in html
+    assert 'id="dash-org-context"' in html
+    assert 'id="graph-org-context"' in html
+    assert 'id="store-org-workspace"' in html
+    assert 'id="mem-org-bulkbar"' in html
+    assert 'id="tok-org-access"' in html
+    assert 'value="workspace:manage"' in html
+    lib_at = html.index('id="mem-library"')
+    memories_at = html.index('id="tab-memories"')
+    menu_at = html.find('id="app-menu"')
+    assert memories_at < lib_at
+    assert menu_at == -1 or lib_at != menu_at
+    css = _css()
+    assert "#tab-memories .mem-library" in css
+    assert "data-memory-org-ui" in html
+    js = _app_js()
+    assert "await loadOrganizationUI();" in js
+    assert 'id === "app-menu"' not in js

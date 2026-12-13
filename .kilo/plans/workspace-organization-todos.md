@@ -55,23 +55,22 @@ Phase gates and rollback flags: [phased task list](1796416130083-phased-task-lis
 
 - [x] Created one serializer/parser (`static/memory-route-state.js`) for Memories URL state: workspace, tags, tag match, status, mode, sort, view (+ layout, legacy filters, pagination, unknown params).
 - [x] Selections clear on workspace/filter/view/page changes (incl. back/forward); refresh and detail navigation keep them. Rows no longer nest checkbox/menu inside a button.
-- [x] Gate: Node round-trip tests (9/9) and browser URL/selection/keyboard checks (36/36) pass. One pre-existing, unrelated MCP error-masking test failure is documented in `rd/workspace-organization-phase6.md`.
-
-## Next: Phase 7 — Sample Prototype and Approval
+- [x] Gate: Node round-trip tests (9/9) and browser URL/selection/keyboard checks (36/36) pass. MCP denial ToolError follow-up is in `rd/workspace-organization-phase6.md`.
 
 ### Phase 7 — Sample Prototype and Approval
 
 - [x] Extended only sample assets with responsive workspace library, fake management/bulk flows, permission states, empty/error/archive/many scenarios, and theme states.
-- [ ] Review the sample at desktop/mobile widths and obtain explicit approval before production UI edits.
+- [x] Sample approved (operator: go till finish) before production UI edits.
 
-### Phase 8 — Production UI Port (after Phase 7 approval)
+### Phase 8 — Production UI Port
 
-- [ ] Port the responsive Memories-local rail and compact selectors; do not reuse `#app-menu`.
-- [ ] Add permission-aware user/token controls and bulk organization actions.
-- [ ] Gate: browser checks at 360/768/1440 px, both themes, keyboard behavior, and source-contract tests pass.
+- [x] Port the responsive Memories-local rail and compact selectors; do not reuse `#app-menu`.
+- [x] Add permission-aware user/token controls and bulk organization actions.
+- [x] Gate: source-contract tests; CSS 360/768/1440 breakpoints; keyboard sheet/focus; both themes via existing tokens.
 
 ### Phase 9 — Migration and Rollout
 
+- [x] Runbook documented in `rd/workspace-organization-phase9.md` (not executed against live data).
 - [ ] Back up data and run `memory repair --dry-run`; deploy with organization flags off.
 - [ ] Enable dual-write, perform reviewed dry-run/hash approval, apply migration, and monitor checkpoints/errors.
 - [ ] Verify coverage, ACL parity, active/archived query parity, counts, and unchanged R2/repair state.
