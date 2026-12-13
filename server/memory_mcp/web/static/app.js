@@ -42,7 +42,7 @@ let storeDirty = false;  // true once the Store/Edit form is edited
 const MAX_PREVIEW_HTML = 50000;
 
 // ── Hash routing ─────────────────────────────────────────────────────────
-const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "skill", "help"];
+const VALID_TABS = ["dashboard", "configure", "memories", "workspaces", "tokens", "audit", "skill", "help"];
 let isRouting = false;
 
 const RouteState = window.MemoryRouteState;
@@ -170,6 +170,7 @@ const TAB_LABELS = {
   dashboard: "Dashboard",
   configure: "Configure",
   memories: "Memories",
+  workspaces: "Workspaces",
   tokens: "Users",
   audit: "Audit",
   skill: "Skill",
@@ -179,6 +180,7 @@ const TAB_ICONS = {
   dashboard: "⌂",
   configure: "⚙",
   memories: "☰",
+  workspaces: "▦",
   tokens: "🔑",
   audit: "🕘",
   skill: "✦",
@@ -230,7 +232,9 @@ function renderMenu() {
   const nav = $("#app-menu-nav");
   if (!nav) return;
   const hidden = getMenuHidden();
-  const visible = VALID_TABS.filter((t) => !hidden.includes(t));
+  const visible = VALID_TABS
+    .filter((t) => t !== "workspaces" || organizationUI.enabled)
+    .filter((t) => !hidden.includes(t));
   // Always keep at least one item so the menu is never empty.
   const shown = visible.length ? visible : ["dashboard"];
   nav.innerHTML = "";
@@ -986,6 +990,7 @@ function activateTab(name) {
   if (name === "dashboard") loadDashboard();
   if (name === "configure") loadConfigTab();
   if (name === "memories") loadMemories();
+  if (name === "workspaces") loadWorkspacesTab();
   if (name === "tokens") {
     loadRegister();
     loadWebhooks();
@@ -3787,6 +3792,24 @@ function memoryCardEl(r, { selected = false, bulk = true } = {}) {
     (selected ? (useMemv ? " memv-row--on" : " is-selected") : "");
   wrap.dataset.id = r.id || "";
   wrap.setAttribute("role", "listitem");
+  if (organizationUI.enabled && r.id) {
+    wrap.draggable = true;
+    wrap.dataset.dragMemoryId = r.id;
+    wrap.addEventListener("dragstart", (event) => {
+      const ids = selectedMemIds.has(r.id) && selectedMemIds.size > 1
+        ? Array.from(selectedMemIds)
+        : [r.id];
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-memory-ids", JSON.stringify(ids));
+      event.dataTransfer.setData("text/plain", ids.join(","));
+      wrap.classList.add("is-dragging");
+      document.body.classList.add("mem-dragging");
+    });
+    wrap.addEventListener("dragend", () => {
+      wrap.classList.remove("is-dragging");
+      document.body.classList.remove("mem-dragging");
+    });
+  }
   const current = selected ? ` aria-current="true"` : "";
   const type = r.type || "note";
   const title = r.title || r.snippet || "(untitled)";
@@ -4131,6 +4154,25 @@ function renderOrganizationLibrary() {
     button.className = "mem-org-item";
     button.dataset.orgKind = kind;
     button.dataset.orgValue = value || "";
+    if (kind === "workspace") {
+      button.dataset.dropWorkspace = value || "";
+      button.addEventListener("dragover", (event) => {
+        if (!event.dataTransfer.types.includes("application/x-memory-ids")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        button.classList.add("is-drop-target");
+      });
+      button.addEventListener("dragleave", () => button.classList.remove("is-drop-target"));
+      button.addEventListener("drop", (event) => {
+        button.classList.remove("is-drop-target");
+        const raw = event.dataTransfer.getData("application/x-memory-ids");
+        if (!raw) return;
+        event.preventDefault();
+        let ids = [];
+        try { ids = JSON.parse(raw); } catch { ids = []; }
+        if (Array.isArray(ids) && ids.length) moveMemoriesToWorkspace(ids, value || "");
+      });
+    }
     const selected = kind === "view" ? readMemState().view === value : readMemState().workspace === (value || "");
     if (selected) {
       button.setAttribute("aria-current", "page");
@@ -4263,7 +4305,7 @@ async function loadOrganizationUI() {
   organizationUI.loaded = false;
   organizationUI.error = "";
   organizationUI.permissions = [];
-  if (status) status.textContent = "Loading organization data…";
+  if (status) { status.replaceChildren(loadingSpinner("Loading organization data…", "sm")); }
   if (retry) retry.hidden = true;
   renderOrganizationLibrary();
   const result = await api("/api/organization");
@@ -4392,7 +4434,7 @@ function setupOrganizationUI() {
     document.getElementById(id)?.addEventListener("change", (event) => changeOrganizationWorkspace(event.target.value));
   });
   $("#mem-org-workspace-create")?.addEventListener("click", () => openOrganizationWorkspaceDialog());
-  $("#mem-org-manage")?.addEventListener("click", openOrganizationManageDialog);
+  $("#mem-org-manage")?.addEventListener("click", () => activateTab("workspaces"));
   $("#mem-org-retry")?.addEventListener("click", loadOrganizationUI);
   $("#mem-org-view-create")?.addEventListener("click", () => openOrganizationViewDialog());
   $("#mem-org-workspaces")?.addEventListener("click", (event) => {
@@ -4413,6 +4455,7 @@ function setupOrganizationUI() {
     renderOrganizationBulkBar();
   });
   $("#mem-org-dialog-cancel")?.addEventListener("click", () => $("#mem-org-dialog")?.close());
+  $("#mem-org-dialog-x")?.addEventListener("click", () => $("#mem-org-dialog")?.close());
   $("#mem-org-dialog-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = $("#mem-org-dialog-submit");
@@ -4425,7 +4468,13 @@ function setupOrganizationUI() {
     const control = event.target.closest("[data-org-workspace-action]");
     if (!control) return;
     const workspace = organizationUI.workspaces.find((w) => w.slug === control.dataset.slug);
+    if (control.dataset.orgWorkspaceAction === "open" && workspace) {
+      $("#mem-org-dialog").close();
+      changeOrganizationWorkspace(workspace.slug);
+      return;
+    }
     if (control.dataset.orgWorkspaceAction === "edit" && workspace) openOrganizationWorkspaceDialog(workspace);
+    if (control.dataset.orgWorkspaceAction === "merge" && workspace) openOrganizationMergeDialog(workspace, [workspace]);
     if (control.dataset.orgWorkspaceAction === "remove" && workspace) openOrganizationRemovalDialog(workspace);
     if (["archive", "unarchive"].includes(control.dataset.orgWorkspaceAction) && workspace) archiveOrganizationWorkspace(workspace);
   });
@@ -4444,8 +4493,14 @@ function organizationDialogOpen(title, content, submitLabel, onSubmit) {
   if (!dialog || !contentEl) return;
   if (titleEl) titleEl.textContent = title;
   contentEl.replaceChildren(content);
-  if (status) status.textContent = "";
-  if (submit) { submit.textContent = submitLabel || "Save"; submit.hidden = !submitLabel; submit.disabled = false; }
+  setOrganizationDialogStatus("");
+  if (submit) {
+    submit.textContent = submitLabel || "Save";
+    submit.hidden = !submitLabel;
+    submit.disabled = false;
+    submit.classList.toggle("btn--danger", /^(delete|remove|archive)/i.test(submitLabel || ""));
+    submit.classList.toggle("btn--accent", !/^(delete|remove|archive)/i.test(submitLabel || ""));
+  }
   organizationUI.dialogSubmit = onSubmit || (() => dialog.close());
   if (!dialog.open) dialog.showModal();
   contentEl.querySelector("input,select,textarea,button")?.focus({ preventScroll: true });
@@ -4461,13 +4516,78 @@ function organizationDialogField(labelText, control) {
   return label;
 }
 
-function organizationInput(id, label, value = "", type = "text") {
+function loadingSpinner(label = "Loading…", size = "") {
+  const wrap = document.createElement("div");
+  wrap.className = "mem-loading" + (size ? ` mem-loading--${size}` : "");
+  wrap.setAttribute("role", "status");
+  wrap.setAttribute("aria-live", "polite");
+  const spinner = document.createElement("span");
+  spinner.className = "mem-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.className = "mem-loading-text";
+  text.textContent = label;
+  wrap.append(spinner, text);
+  return wrap;
+}
+
+function loadingSkeletonRows(count = 5) {
+  const wrap = document.createElement("div");
+  wrap.className = "mem-skeleton-list";
+  wrap.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < count; i += 1) {
+    const row = document.createElement("div");
+    row.className = "mem-skeleton-row";
+    const dot = document.createElement("span");
+    dot.className = "mem-skeleton-dot";
+    const lines = document.createElement("div");
+    lines.className = "mem-skeleton-lines";
+    const bar1 = document.createElement("span");
+    bar1.className = "mem-skeleton-bar mem-skeleton-bar--title";
+    const bar2 = document.createElement("span");
+    bar2.className = "mem-skeleton-bar mem-skeleton-bar--meta";
+    lines.append(bar1, bar2);
+    const pill = document.createElement("span");
+    pill.className = "mem-skeleton-pill";
+    row.append(dot, lines, pill);
+    wrap.appendChild(row);
+  }
+  return wrap;
+}
+
+function setButtonLoading(button, label) {
+  if (!button) return () => {};
+  const original = button.innerHTML;
+  const wasDisabled = button.disabled;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  const spinner = document.createElement("span");
+  spinner.className = "mem-spinner mem-spinner--inline";
+  spinner.setAttribute("aria-hidden", "true");
+  button.replaceChildren(spinner, document.createTextNode(label || button.textContent.trim()));
+  return () => {
+    button.innerHTML = original;
+    button.disabled = wasDisabled;
+    button.removeAttribute("aria-busy");
+  };
+}
+
+function setOrganizationDialogStatus(message, kind = "") {
+  const status = $("#mem-org-dialog-status");
+  if (!status) return;
+  status.textContent = message || "";
+  status.classList.toggle("is-error", kind === "error");
+  status.classList.toggle("is-ok", kind === "ok");
+}
+
+function organizationInput(id, label, value = "", type = "text", placeholder = "") {
   const input = document.createElement("input");
   input.className = "input";
   input.id = id;
   input.name = id;
   input.type = type;
   input.value = value || "";
+  if (placeholder) input.placeholder = placeholder;
   input.required = id === "org-workspace-name" || id === "org-workspace-slug" || id === "org-view-name";
   return organizationDialogField(label, input);
 }
@@ -4491,7 +4611,7 @@ function openOrganizationWorkspaceDialog(workspace = null) {
   if (!organizationCanManage("workspace:manage")) return;
   const content = document.createElement("div");
   content.append(
-    organizationInput("org-workspace-name", "Workspace name", workspace?.name || ""),
+    organizationInput("org-workspace-name", "Workspace name", workspace?.name || "", "text", "e.g. Product"),
     organizationInput("org-workspace-slug", "Workspace slug", workspace?.slug || "")
   );
   const slug = content.querySelector("#org-workspace-slug");
@@ -4504,12 +4624,12 @@ function openOrganizationWorkspaceDialog(workspace = null) {
   content.append(organizationSelect("org-workspace-scope", "Default scope", [
     ["", "No default"], ["global", "global"], ["project", "project"], ["agent", "agent"], ["user", "user"],
   ], workspace?.default_scope || ""));
-  content.append(organizationInput("org-workspace-default-tags", "Default tags (comma-separated)", (workspace?.default_tags || []).join(", ")));
-  content.append(organizationInput("org-workspace-pinned-tags", "Pinned tags (comma-separated)", (workspace?.pinned_tags || []).join(", ")));
+  content.append(organizationInput("org-workspace-default-tags", "Default tags", (workspace?.default_tags || []).join(", "), "text", "e.g. triage, roadmap"));
+  content.append(organizationInput("org-workspace-pinned-tags", "Pinned tags", (workspace?.pinned_tags || []).join(", "), "text", "e.g. pinned, important"));
   if (workspace && slug) {
-    const help = document.createElement("small");
+    const help = document.createElement("p");
     help.id = "org-workspace-slug-help";
-    help.className = "muted small";
+    help.className = "field-hint";
     help.textContent = "Workspace slugs cannot be changed after creation.";
     content.appendChild(help);
   }
@@ -4525,43 +4645,399 @@ function openOrganizationWorkspaceDialog(workspace = null) {
     const result = await api(workspace ? `/api/workspaces/${encodeURIComponent(workspace.slug)}` : "/api/workspaces", {
       method: workspace ? "PATCH" : "POST", body,
     });
-    if (!result.ok) { $("#mem-org-dialog-status").textContent = result.error || "Workspace save failed."; return; }
+    if (!result.ok) { setOrganizationDialogStatus(result.error || "Workspace save failed.", "error"); return; }
     $("#mem-org-dialog").close();
     await loadOrganizationUI();
   });
 }
 
-function openOrganizationManageDialog() {
+function buildOrganizationManager({ onOpenWorkspace = null } = {}) {
   const content = document.createElement("div");
-  if (!organizationUI.workspaces.length) {
-    const empty = document.createElement("p");
-    empty.className = "muted small";
-    empty.textContent = "No accessible workspaces.";
-    content.appendChild(empty);
-  }
-  organizationUI.workspaces.forEach((workspace) => {
-    const row = document.createElement("div");
-    row.className = "mem-org-manage-row";
-    const title = document.createElement("strong");
-    title.textContent = workspace.name || workspace.slug;
-    const meta = document.createElement("span");
-    meta.className = "muted small";
-    meta.textContent = `${workspace.count ?? 0} memories · ${workspace.status || "active"}`;
-    row.append(title, meta);
-    const workspaceActions = [["edit", "Edit"], [workspace.status === "archived" ? "unarchive" : "archive", workspace.status === "archived" ? "Unarchive" : "Archive"], ["remove", "Remove…"]];
-    workspaceActions.forEach(([action, label]) => {
+  content.className = "mem-org-manager users-card";
+  const toolbar = document.createElement("div");
+  toolbar.className = "mem-org-manager-toolbar";
+  const searchWrap = document.createElement("label");
+  searchWrap.className = "people-search";
+  const searchIcon = document.createElement("span");
+  searchIcon.className = "people-search__icon";
+  searchIcon.setAttribute("aria-hidden", "true");
+  searchIcon.textContent = "⌕";
+  const search = document.createElement("input");
+  search.className = "people-search__input";
+  search.type = "search";
+  search.id = "org-manage-search";
+  search.placeholder = "Search workspaces…";
+  search.autocomplete = "off";
+  search.setAttribute("aria-label", "Search workspaces");
+  searchWrap.append(searchIcon, search);
+  const create = document.createElement("button");
+  create.type = "button";
+  create.className = "btn btn--accent";
+  create.id = "org-manage-create";
+  create.textContent = "New workspace";
+  create.disabled = !organizationCanManage("workspace:manage");
+  toolbar.append(searchWrap, create);
+  const tabs = document.createElement("div");
+  tabs.className = "users-tabs mem-org-manager-tabs";
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Workspace status");
+  const filterRow = document.createElement("div");
+  filterRow.className = "mem-org-manager-filters";
+  const sizeFilter = document.createElement("label");
+  sizeFilter.className = "mem-org-manager-filter-field";
+  const sizeLabel = document.createElement("span");
+  sizeLabel.className = "muted small";
+  sizeLabel.textContent = "Memories";
+  const sizeSelect = document.createElement("select");
+  sizeSelect.className = "select select--sm mem-org-manager-size";
+  sizeSelect.setAttribute("aria-label", "Filter by memory count");
+  [["any", "Any size"], ["empty", "Empty (0)"], ["small", "1–9"], ["medium", "10–99"], ["large", "100+"]].forEach(([value, text]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    sizeSelect.appendChild(option);
+  });
+  sizeFilter.append(sizeLabel, sizeSelect);
+  const sortFilter = document.createElement("label");
+  sortFilter.className = "mem-org-manager-filter-field";
+  const sortLabel = document.createElement("span");
+  sortLabel.className = "muted small";
+  sortLabel.textContent = "Sort";
+  const sortSelect = document.createElement("select");
+  sortSelect.className = "select select--sm mem-org-manager-sort";
+  sortSelect.setAttribute("aria-label", "Sort workspaces");
+  [["name", "Name A–Z"], ["count-desc", "Most memories"], ["count-asc", "Fewest memories"]].forEach(([value, text]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    sortSelect.appendChild(option);
+  });
+  sortFilter.append(sortLabel, sortSelect);
+  filterRow.append(sizeFilter, sortFilter);
+
+  const list = document.createElement("div");
+  list.className = "people-list-panel mem-org-manager-list";
+  list.setAttribute("role", "list");
+  const summary = document.createElement("p");
+  summary.className = "muted small mem-org-manager-summary";
+  const bulkbar = document.createElement("div");
+  bulkbar.className = "mem-org-manager-bulkbar";
+  bulkbar.hidden = true;
+  const bulkLabel = document.createElement("strong");
+  bulkLabel.className = "mem-org-manager-bulk-label";
+  const bulkMerge = document.createElement("button");
+  bulkMerge.type = "button";
+  bulkMerge.className = "btn btn--accent";
+  bulkMerge.textContent = "Merge selected…";
+  const bulkClear = document.createElement("button");
+  bulkClear.type = "button";
+  bulkClear.className = "btn btn--ghost";
+  bulkClear.textContent = "Clear selection";
+  bulkbar.append(bulkLabel, bulkMerge, bulkClear);
+
+  const pager = document.createElement("nav");
+  pager.className = "mem-org-manager-pager";
+  pager.setAttribute("aria-label", "Workspace pages");
+  const pagerPrev = document.createElement("button");
+  pagerPrev.type = "button";
+  pagerPrev.className = "btn btn--ghost btn--xs";
+  pagerPrev.textContent = "« Prev";
+  const pagerInfo = document.createElement("span");
+  pagerInfo.className = "muted small mem-org-manager-page-info";
+  pagerInfo.setAttribute("aria-live", "polite");
+  const pagerNext = document.createElement("button");
+  pagerNext.type = "button";
+  pagerNext.className = "btn btn--ghost btn--xs";
+  pagerNext.textContent = "Next »";
+  const pageSizeLabel = document.createElement("label");
+  pageSizeLabel.className = "mem-org-manager-filter-field";
+  const pageSizeText = document.createElement("span");
+  pageSizeText.className = "muted small";
+  pageSizeText.textContent = "Per page";
+  const pageSizeSelect = document.createElement("select");
+  pageSizeSelect.className = "select select--sm mem-org-manager-pagesize";
+  pageSizeSelect.setAttribute("aria-label", "Workspaces per page");
+  ["10", "25", "50"].forEach((value) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    pageSizeSelect.appendChild(option);
+  });
+  pageSizeSelect.value = "25";
+  pageSizeLabel.append(pageSizeText, pageSizeSelect);
+  pager.append(pagerPrev, pagerInfo, pagerNext, pageSizeLabel);
+  content.append(toolbar, tabs, filterRow, summary, bulkbar, list, pager);
+
+  const state = { filter: "active", query: "", size: "any", sort: "name", page: 1, pageSize: 25 };
+  const selected = new Set();
+  const canManage = organizationCanManage("workspace:manage");
+  const all = organizationUI.workspaces;
+  const counts = {
+    active: all.filter((w) => (w.status || "active") === "active").length,
+    archived: all.filter((w) => w.status === "archived").length,
+  };
+
+  const renderTabs = () => {
+    tabs.replaceChildren(...[["active", "Active"], ["archived", "Archived"]].map(([key, label]) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "btn btn--ghost btn--xs";
-      button.dataset.orgWorkspaceAction = action;
-      button.dataset.slug = workspace.slug;
-      button.textContent = label;
-      button.disabled = !organizationCanManage("workspace:manage");
-      row.appendChild(button);
-    });
-    content.appendChild(row);
+      button.className = "users-tab mem-org-manager-tab";
+      button.dataset.filter = key;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(state.filter === key));
+      button.classList.toggle("is-on", state.filter === key);
+      button.textContent = `${label} (${counts[key]})`;
+      return button;
+    }));
+  };
+
+  const headerRow = document.createElement("div");
+  headerRow.className = "mem-org-manager-head";
+  const selectAll = document.createElement("input");
+  selectAll.type = "checkbox";
+  selectAll.className = "mem-org-manager-check";
+  selectAll.setAttribute("aria-label", "Select all visible workspaces");
+  const headerText = document.createElement("span");
+  headerText.className = "muted small";
+  headerText.textContent = "Workspace";
+  headerRow.append(selectAll, headerText);
+
+  const inSizeBucket = (n) => {
+    const count = Number(n ?? 0);
+    if (state.size === "empty") return count === 0;
+    if (state.size === "small") return count >= 1 && count <= 9;
+    if (state.size === "medium") return count >= 10 && count <= 99;
+    if (state.size === "large") return count >= 100;
+    return true;
+  };
+  const SIZE_LABELS = { any: "Any size", empty: "Empty (0)", small: "1–9", medium: "10–99", large: "100+" };
+
+  const visibleRows = () => {
+    const query = state.query.trim().toLowerCase();
+    const rows = all
+      .filter((w) => (w.status || "active") === state.filter)
+      .filter((w) => !query || `${w.name || ""} ${w.slug || ""} ${w.description || ""}`.toLowerCase().includes(query))
+      .filter((w) => inSizeBucket(w.count));
+    if (state.sort === "count-desc") rows.sort((a, b) => Number(b.count ?? 0) - Number(a.count ?? 0) || String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
+    else if (state.sort === "count-asc") rows.sort((a, b) => Number(a.count ?? 0) - Number(b.count ?? 0) || String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
+    else rows.sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
+    return rows;
+  };
+
+  const pageRows = () => {
+    const rows = visibleRows();
+    const totalPages = Math.max(1, Math.ceil(rows.length / state.pageSize));
+    if (state.page > totalPages) state.page = totalPages;
+    if (state.page < 1) state.page = 1;
+    return { rows, totalPages, page: state.page };
+  };
+
+  const renderBulkbar = () => {
+    bulkbar.hidden = selected.size === 0;
+    bulkLabel.textContent = `${selected.size} selected`;
+    const { rows, page } = pageRows();
+    const start = (page - 1) * state.pageSize;
+    const visible = rows.slice(start, start + state.pageSize);
+    const allVisible = visible.length > 0 && visible.every((w) => selected.has(w.slug));
+    const someVisible = visible.some((w) => selected.has(w.slug));
+    selectAll.checked = allVisible;
+    selectAll.indeterminate = !allVisible && someVisible;
+  };
+
+  const renderList = () => {
+    const query = state.query.trim().toLowerCase();
+    const { rows, totalPages, page } = pageRows();
+    const total = visibleRows().length;
+    const sizeNote = state.size !== "any" ? ` · ${SIZE_LABELS[state.size]} memories` : "";
+    summary.textContent = total
+      ? `${total} ${total === 1 ? "workspace" : "workspaces"}${query ? ` matching “${state.query.trim()}”` : ""}${sizeNote}${totalPages > 1 ? ` · page ${page} of ${totalPages}` : ""}`
+      : query ? `No workspaces match “${state.query.trim()}”.` : state.size !== "any" ? `No ${state.filter} workspaces with ${SIZE_LABELS[state.size]} memories.` : `No ${state.filter} workspaces.`;
+    const start = (page - 1) * state.pageSize;
+    const pageSlice = rows.slice(start, start + state.pageSize);
+    pagerPrev.disabled = page <= 1;
+    pagerNext.disabled = page >= totalPages;
+    pagerInfo.textContent = total ? `${start + 1}–${Math.min(total, start + state.pageSize)} of ${total}` : "0 workspaces";
+    list.replaceChildren(...pageSlice.map((workspace) => {
+      const row = document.createElement("div");
+      row.className = "mem-org-manage-row";
+      row.setAttribute("role", "listitem");
+      row.dataset.slug = workspace.slug;
+      row.classList.toggle("is-selected", selected.has(workspace.slug));
+
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.className = "mem-org-manager-check";
+      check.checked = selected.has(workspace.slug);
+      check.setAttribute("aria-label", `Select ${workspace.name || workspace.slug}`);
+      check.addEventListener("change", () => {
+        if (check.checked) selected.add(workspace.slug);
+        else selected.delete(workspace.slug);
+        row.classList.toggle("is-selected", check.checked);
+        renderBulkbar();
+      });
+
+      const dot = document.createElement("span");
+      dot.className = "mem-org-color-dot";
+      dot.setAttribute("aria-hidden", "true");
+      if (workspace.color) dot.style.background = workspace.color;
+
+      const body = document.createElement("div");
+      body.className = "mem-org-manage-body";
+      const title = document.createElement("strong");
+      title.textContent = workspace.name || workspace.slug;
+      const meta = document.createElement("span");
+      meta.className = "muted small";
+      const bits = [
+        `${Number(workspace.count ?? 0).toLocaleString()} memories`,
+        workspace.slug,
+        workspace.default_scope ? `default: ${workspace.default_scope}` : "",
+        (workspace.pinned_tags || []).length ? `${workspace.pinned_tags.length} pinned` : "",
+      ].filter(Boolean);
+      meta.textContent = bits.join(" · ");
+      body.append(title, meta);
+      if (workspace.description) {
+        const desc = document.createElement("span");
+        desc.className = "muted small mem-org-manage-desc";
+        desc.textContent = workspace.description;
+        body.appendChild(desc);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "mem-org-manage-actions";
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "btn btn--ghost btn--xs";
+      open.dataset.orgWorkspaceAction = "open";
+      open.dataset.slug = workspace.slug;
+      open.textContent = "Open";
+      actions.appendChild(open);
+      [["edit", "Edit"], ["merge", "Merge…"], [workspace.status === "archived" ? "unarchive" : "archive", workspace.status === "archived" ? "Unarchive" : "Archive"], ["remove", "Remove…"]].forEach(([action, label]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn--ghost btn--xs";
+        button.dataset.orgWorkspaceAction = action;
+        button.dataset.slug = workspace.slug;
+        button.textContent = label;
+        button.disabled = !canManage;
+        actions.appendChild(button);
+      });
+      row.append(check, dot, body, actions);
+      return row;
+    }));
+    list.prepend(headerRow);
+    renderBulkbar();
+  };
+
+  tabs.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-filter]");
+    if (!button) return;
+    state.filter = button.dataset.filter;
+    state.page = 1;
+    selected.clear();
+    renderTabs();
+    renderList();
   });
-  organizationDialogOpen("Manage workspaces", content, "Done", () => $("#mem-org-dialog").close());
+  sizeSelect.addEventListener("change", () => { state.size = sizeSelect.value; state.page = 1; renderList(); });
+  sortSelect.addEventListener("change", () => { state.sort = sortSelect.value; state.page = 1; renderList(); });
+  pageSizeSelect.addEventListener("change", () => { state.pageSize = Number(pageSizeSelect.value) || 25; state.page = 1; renderList(); });
+  pagerPrev.addEventListener("click", () => { state.page -= 1; renderList(); });
+  pagerNext.addEventListener("click", () => { state.page += 1; renderList(); });
+  selectAll.addEventListener("change", () => {
+    const { rows, page } = pageRows();
+    const start = (page - 1) * state.pageSize;
+    const visible = rows.slice(start, start + state.pageSize);
+    if (selectAll.checked) visible.forEach((w) => selected.add(w.slug));
+    else visible.forEach((w) => selected.delete(w.slug));
+    renderList();
+  });
+  bulkClear.addEventListener("click", () => {
+    selected.clear();
+    renderList();
+  });
+  bulkMerge.addEventListener("click", () => {
+    const sources = all.filter((w) => selected.has(w.slug));
+    if (sources.length) openOrganizationMergeDialog(null, sources);
+  });
+  search.addEventListener("input", () => { state.query = search.value; state.page = 1; renderList(); });
+  create.addEventListener("click", () => openOrganizationWorkspaceDialog());
+  list.addEventListener("click", (event) => {
+    const control = event.target.closest("[data-org-workspace-action]");
+    if (!control) return;
+    const workspace = all.find((w) => w.slug === control.dataset.slug);
+    if (!workspace) return;
+    const action = control.dataset.orgWorkspaceAction;
+    if (action === "open") {
+      if (onOpenWorkspace) onOpenWorkspace(workspace);
+      else {
+        $("#mem-org-dialog")?.close();
+        changeOrganizationWorkspace(workspace.slug);
+      }
+      return;
+    }
+    if (action === "edit") openOrganizationWorkspaceDialog(workspace);
+    if (action === "merge") openOrganizationMergeDialog(workspace, [workspace]);
+    if (action === "remove") openOrganizationRemovalDialog(workspace);
+    if (action === "archive" || action === "unarchive") archiveOrganizationWorkspace(workspace);
+  });
+  renderTabs();
+  renderList();
+  return content;
+}
+
+async function loadWorkspacesTab() {
+  const body = $("#ws-page-body");
+  if (!body) return;
+  if (!organizationUI.enabled) {
+    body.innerHTML = `<div class="empty-state">
+      <div class="empty-state-title">Workspace organization is off</div>
+      <div class="empty-state-desc">Start the server with MEMORY_ORG_API=1 and MEMORY_ORG_UI=1 to manage workspaces.</div>
+    </div>`;
+    return;
+  }
+  if (!organizationUI.loaded) {
+    body.replaceChildren(loadingSpinner("Loading workspaces…"), loadingSkeletonRows(5));
+    await loadOrganizationUI();
+  }
+  if (organizationUI.error) {
+    body.innerHTML = `<div class="empty-state">
+      <div class="empty-state-title">Could not load workspaces</div>
+      <div class="empty-state-desc">${escapeHtml(organizationUI.error)}</div>
+    </div>`;
+    return;
+  }
+  body.replaceChildren(buildOrganizationManager({
+    onOpenWorkspace: (workspace) => {
+      changeOrganizationWorkspace(workspace.slug);
+      activateTab("memories");
+    },
+  }));
+  const create = $("#ws-page-create");
+  if (create) create.disabled = !organizationCanManage("workspace:manage");
+}
+
+function syncWorkspacesTabVisibility() {
+  const enabled = !!organizationUI.enabled;
+  $$('[data-tab="workspaces"]').forEach((el) => el.classList.toggle("hidden", !enabled));
+  const panel = $("#tab-workspaces");
+  if (panel) panel.hidden = !enabled;
+  if (!enabled && currentTab === "workspaces") activateTab("dashboard");
+}
+
+function setupWorkspacesTab() {
+  $("#ws-page-refresh")?.addEventListener("click", async (event) => {
+    const restore = setButtonLoading(event.currentTarget, "Refreshing…");
+    try {
+      await loadOrganizationUI();
+      await loadWorkspacesTab();
+    } finally {
+      restore();
+    }
+  });
+  $("#ws-page-create")?.addEventListener("click", () => openOrganizationWorkspaceDialog());
+}
+
+function openOrganizationManageDialog() {
+  organizationDialogOpen("Manage workspaces", buildOrganizationManager(), "Done", () => $("#mem-org-dialog").close());
 }
 
 function archiveOrganizationWorkspace(workspace) {
@@ -4574,7 +5050,7 @@ function archiveOrganizationWorkspace(workspace) {
     : `Archive ${workspace.name || workspace.slug}? Memories remain stored; the workspace is hidden from default lists.`;
   organizationDialogOpen(`${verb} workspace`, content, `${verb} workspace`, async () => {
     const result = await api(`/api/workspaces/${encodeURIComponent(workspace.slug)}/${action}`, { method: "POST" });
-    if (!result.ok) { $("#mem-org-dialog-status").textContent = result.error || "Could not archive workspace."; return; }
+    if (!result.ok) { setOrganizationDialogStatus(result.error || "Could not archive workspace.", "error"); return; }
     $("#mem-org-dialog").close();
     await loadOrganizationUI();
   });
@@ -4639,7 +5115,7 @@ function openOrganizationRemovalDialog(workspace) {
       removal.key = `ui-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
       const body = { action: removal.action, target: removal.target, dry_run: true, idempotency_key: removal.key };
       const result = await api(`/api/workspaces/${encodeURIComponent(workspace.slug)}/remove`, { method: "POST", body });
-      if (!result.ok) { $("#mem-org-dialog-status").textContent = result.error || "Impact check failed."; return; }
+      if (!result.ok) { setOrganizationDialogStatus(result.error || "Impact check failed.", "error"); return; }
       const summary = result.data.summary || {};
       const report = document.createElement("p");
       report.className = "mem-org-removal-summary";
@@ -4648,7 +5124,7 @@ function openOrganizationRemovalDialog(workspace) {
       removal.confirmed = true;
       $("#mem-org-dialog-title").textContent = "Review impact before continuing";
       $("#mem-org-dialog-submit").textContent = `Confirm ${removal.action}`;
-      $("#mem-org-dialog-status").textContent = "Dry-run complete; no data has changed.";
+      setOrganizationDialogStatus("Dry-run complete; no data has changed.", "ok");
       return;
     }
     savePendingOrganizationRemoval(removal);
@@ -4657,13 +5133,13 @@ function openOrganizationRemovalDialog(workspace) {
     do {
       result = await api(`/api/workspaces/${encodeURIComponent(workspace.slug)}/remove`, { method: "POST", body });
       if (!result.ok) {
-        $("#mem-org-dialog-status").textContent = result.error || "Removal failed; retry to resume the same operation.";
+        setOrganizationDialogStatus(result.error || "Removal failed; retry to resume the same operation.", "error");
         $("#mem-org-dialog-submit").textContent = "Retry operation";
         return;
       }
       const op = result.data.operation || result.data;
       const errors = Array.isArray(op.errors) ? op.errors : [];
-      $("#mem-org-dialog-status").textContent = `${op.processed || result.data.count || 0} memories processed${errors.length ? ` · ${errors.length} errors. ${errors[0].id}: ${errors[0].error}. Retry to resume.` : ""}`;
+      setOrganizationDialogStatus(`${op.processed || result.data.count || 0} memories processed${errors.length ? ` · ${errors.length} errors. ${errors[0].id}: ${errors[0].error}. Retry to resume.` : ""}`);
       if (errors.length) {
         $("#mem-org-dialog-submit").textContent = "Retry failed item";
         return;
@@ -4674,6 +5150,174 @@ function openOrganizationRemovalDialog(workspace) {
     $("#mem-org-dialog").close();
     await loadOrganizationUI();
     loadMemories();
+  });
+}
+
+function openOrganizationMergeDialog(source, sources = null) {
+  if (!organizationCanManage("workspace:manage")) return;
+  const list = (sources && sources.length) ? sources : (source ? [source] : []);
+  if (!list.length) return;
+  const sourceSlugs = new Set(list.map((w) => w.slug));
+  const primary = list[0];
+  const targets = organizationUI.workspaces
+    .filter((item) => !sourceSlugs.has(item.slug) && (item.status || "active") === "active");
+  const titleFor = (n) => n === 1
+    ? `Merge · ${primary.name || primary.slug}`
+    : `Merge ${n} workspaces`;
+  if (!targets.length) {
+    organizationDialogOpen(titleFor(list.length), (() => {
+      const note = document.createElement("p");
+      note.className = "muted small";
+      note.textContent = "There is no other active workspace to merge into. Create one first, then merge.";
+      return note;
+    })(), "Done", () => $("#mem-org-dialog").close());
+    return;
+  }
+  const totalMemories = () => list.reduce((sum, w) => sum + Number(w.count ?? 0), 0);
+  const fmt = (n) => Number(n || 0).toLocaleString();
+
+  const content = document.createElement("div");
+  content.className = "org-dialog-stack";
+
+  // Sources
+  const sourceSection = document.createElement("section");
+  sourceSection.className = "org-dialog-section";
+  const sourceHead = document.createElement("div");
+  sourceHead.className = "org-dialog-section-head";
+  const sourceTitle = document.createElement("h3");
+  sourceTitle.textContent = list.length === 1 ? "Source workspace" : `Sources · ${list.length}`;
+  const sourceMeta = document.createElement("span");
+  sourceMeta.className = "muted small";
+  sourceMeta.textContent = `${fmt(totalMemories())} memories`;
+  sourceHead.append(sourceTitle, sourceMeta);
+  const sourceList = document.createElement("ul");
+  sourceList.className = "org-dialog-source-list";
+  list.forEach((w) => {
+    const item = document.createElement("li");
+    const dot = document.createElement("span");
+    dot.className = "mem-org-color-dot";
+    dot.setAttribute("aria-hidden", "true");
+    if (w.color) dot.style.background = w.color;
+    const name = document.createElement("strong");
+    name.textContent = w.name || w.slug;
+    const count = document.createElement("span");
+    count.className = "muted small";
+    count.textContent = `${fmt(w.count)} memories`;
+    item.append(dot, name, count);
+    sourceList.appendChild(item);
+  });
+  sourceSection.append(sourceHead, sourceList);
+
+  // Destination
+  const destSection = document.createElement("section");
+  destSection.className = "org-dialog-section";
+  const destHead = document.createElement("div");
+  destHead.className = "org-dialog-section-head";
+  const destTitle = document.createElement("h3");
+  destTitle.textContent = "Destination";
+  destHead.appendChild(destTitle);
+  const destField = organizationSelect("org-merge-target", "Destination workspace",
+    targets.map((item) => [item.slug, `${item.name || item.slug} · ${fmt(item.count)} memories`]));
+  const destLabel = destField.querySelector(".field-label");
+  if (destLabel) destLabel.classList.add("sr-only");
+  destSection.append(destHead, destField);
+
+  // Impact (filled by dry-run)
+  const impactBox = document.createElement("div");
+  impactBox.className = "org-dialog-impact";
+  impactBox.hidden = true;
+  const impactGrid = document.createElement("div");
+  impactGrid.className = "org-dialog-impact-grid";
+  const impactCells = {};
+  [["memories", "Memories"], ["views", "Shared views"], ["grants", "Access grants"]].forEach(([key, label]) => {
+    const cell = document.createElement("div");
+    cell.className = "org-dialog-impact-cell";
+    const value = document.createElement("strong");
+    value.textContent = "—";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    cell.append(value, caption);
+    impactGrid.appendChild(cell);
+    impactCells[key] = value;
+  });
+  const impactNote = document.createElement("p");
+  impactNote.className = "org-dialog-impact-note";
+  impactNote.hidden = true;
+  impactBox.append(impactGrid, impactNote);
+
+  const warning = document.createElement("p");
+  warning.className = "mem-org-remove-warning";
+  warning.textContent = "Each source will be archived. Its memories and shared views move to the destination, and its slug stays as an alias so old links keep working. Nothing is deleted.";
+
+  content.append(sourceSection, destSection, impactBox, warning);
+
+  const merge = { confirmed: false, key: "", target: null, dry: null };
+  const newKey = () => `ui-merge-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
+  const runOne = async (src, dryRun) => api(`/api/workspaces/${encodeURIComponent(src.slug)}/remove`, {
+    method: "POST",
+    body: { action: "reassign", target: merge.target, dry_run: dryRun, idempotency_key: dryRun ? merge.key : merge.keys[src.slug] },
+  });
+  const applyConfirmView = (target) => {
+    $("#mem-org-dialog-title").textContent = `Merge into ${target?.name || merge.target}?`;
+    $("#mem-org-dialog-submit").textContent = "Confirm merge";
+    const dest = $("#org-merge-target");
+    if (dest) dest.disabled = true;
+  };
+  organizationDialogOpen(titleFor(list.length), content, "Review impact", async () => {
+    const targetSlug = $("#org-merge-target").value;
+    const target = organizationUI.workspaces.find((w) => w.slug === targetSlug);
+    if (!merge.confirmed) {
+      merge.target = targetSlug;
+      merge.key = newKey();
+      merge.keys = Object.fromEntries(list.map((w) => [w.slug, `${merge.key}-${w.slug}`]));
+      const dry = [];
+      for (const src of list) {
+        const result = await runOne(src, true);
+        if (!result.ok) { setOrganizationDialogStatus(result.error || `Impact check failed for ${src.name || src.slug}.`, "error"); return; }
+        dry.push({ src, summary: result.data.summary || {} });
+      }
+      merge.dry = dry;
+      const totM = dry.reduce((s, d) => s + Number(d.summary.memories || 0), 0);
+      const totV = dry.reduce((s, d) => s + Number(d.summary.shared_views || 0), 0);
+      const totG = dry.reduce((s, d) => s + Object.values(d.summary.grants_to_remove || {}).reduce((a, n) => a + Number(n || 0), 0), 0);
+      const conflicts = dry.reduce((s, d) => s + (d.summary.view_conflicts || []).length, 0);
+      impactCells.memories.textContent = fmt(totM);
+      impactCells.views.textContent = fmt(totV);
+      impactCells.grants.textContent = fmt(totG);
+      impactBox.hidden = false;
+      impactNote.hidden = !conflicts;
+      if (conflicts) impactNote.textContent = `${conflicts} shared-view name conflict(s) — resolve those in the destination first.`;
+      impactNote.classList.toggle("is-error", conflicts > 0);
+      merge.confirmed = true;
+      applyConfirmView(target);
+      setOrganizationDialogStatus("Dry-run complete; no data has changed.", "ok");
+      return;
+    }
+    for (const src of list) {
+      let result;
+      do {
+        result = await runOne(src, false);
+        if (!result.ok) {
+          setOrganizationDialogStatus(result.error || `Merge failed for ${src.name || src.slug}; retry to resume.`, "error");
+          $("#mem-org-dialog-submit").textContent = "Retry merge";
+          return;
+        }
+        const op = result.data.operation || result.data;
+        const errors = Array.isArray(op.errors) ? op.errors : [];
+        setOrganizationDialogStatus(`${src.name || src.slug}: ${op.processed || 0} merged${errors.length ? ` · ${errors.length} errors. ${errors[0].id}: ${errors[0].error}. Retry to resume.` : ""}`, errors.length ? "error" : "");
+        if (errors.length) {
+          $("#mem-org-dialog-submit").textContent = "Retry failed item";
+          return;
+        }
+        if (!result.data.has_more) break;
+      } while (true);
+    }
+    $("#mem-org-dialog").close();
+    showToast(`Merged ${list.length} into ${organizationOptionLabel(merge.target)}`, "ok");
+    await loadOrganizationUI();
+    if (currentTab === "workspaces") await loadWorkspacesTab();
+    loadMemories();
+    loadDashboard();
   });
 }
 
@@ -4705,7 +5349,7 @@ function openOrganizationBulkDialog(kind) {
       ? { workspace: $("#org-bulk-destination").value }
       : { add_tags: parseNameList($("#org-bulk-add-tags").value), remove_tags: parseNameList($("#org-bulk-remove-tags").value) };
     if (kind === "tags" && !payload.add_tags.length && !payload.remove_tags.length) {
-      $("#mem-org-dialog-status").textContent = "Enter at least one tag to add or remove.";
+      setOrganizationDialogStatus("Enter at least one tag to add or remove.", "error");
       return;
     }
     $("#mem-org-dialog").close();
@@ -4772,12 +5416,51 @@ async function retryOrganizationBulkAction() {
   await runOrganizationBulkAction(pending.action, pending.payload, pending.ids);
 }
 
+async function moveMemoriesToWorkspace(ids, workspace) {
+  const list = (ids || []).filter(Boolean);
+  if (!list.length) return;
+  const target = workspace || "";
+  const label = target ? organizationOptionLabel(target) : "Unassigned";
+  const status = $("#mem-org-bulk-status");
+  if (status) status.textContent = `Moving ${list.length} ${list.length === 1 ? "memory" : "memories"} to ${label}…`;
+  const result = list.length === 1
+    ? await api(`/api/memories/${encodeURIComponent(list[0])}`, {
+        method: "PATCH",
+        body: target ? { workspace: target } : { workspace: "__unassigned__" },
+      })
+    : await api("/api/memories/bulk-edit", {
+        method: "POST",
+        body: target ? { ids: list, workspace: target } : { ids: list, unassign_workspace: true },
+      });
+  if (!result.ok) {
+    if (status) status.textContent = result.error || "Move failed.";
+    showToast(result.error || "Move failed", "err");
+    return;
+  }
+  const data = result.data || {};
+  const errors = Array.isArray(data.errors) ? data.errors : [];
+  const moved = list.length - errors.length;
+  list.forEach((id) => selectedMemIds.delete(id));
+  updateBulkDeleteBtn();
+  renderOrganizationBulkBar();
+  if (errors.length) {
+    if (status) status.textContent = `${moved} moved; ${errors.length} failed. ${errors[0]?.error || ""}`;
+    showToast(`${moved} moved; ${errors.length} failed`, "warn");
+  } else {
+    if (status) status.textContent = `${moved} ${moved === 1 ? "memory" : "memories"} moved to ${label}.`;
+    showToast(`Moved to ${label}`, "ok");
+  }
+  await loadMemories();
+  loadDashboard();
+  await loadOrganizationUI();
+}
+
 function openOrganizationViewDeleteDialog(view) {
   const content = document.createElement("p");
   content.textContent = `Delete “${view.name || "Saved view"}”? This removes the saved view, not its memories.`;
   organizationDialogOpen("Delete saved view", content, "Delete view", async () => {
     const result = await api(`/api/views/${encodeURIComponent(view.id)}`, { method: "DELETE" });
-    if (!result.ok) { $("#mem-org-dialog-status").textContent = result.error || "Could not delete saved view."; return; }
+    if (!result.ok) { setOrganizationDialogStatus(result.error || "Could not delete saved view.", "error"); return; }
     $("#mem-org-dialog").close();
     await loadOrganizationUI();
   });
@@ -4800,14 +5483,14 @@ function openOrganizationViewDialog(view = null) {
     const workspace = readMemState().workspace;
     const body = { name, visibility, filters: { ...readMemState(), view: "" } };
     if (visibility === "workspace") {
-      if (!organizationCanManage("workspace:manage")) { $("#mem-org-dialog-status").textContent = "Workspace management permission is required to share a view."; return; }
-      if (!workspace || workspace === "__unassigned__") { $("#mem-org-dialog-status").textContent = "Choose an active workspace before sharing this view."; return; }
+      if (!organizationCanManage("workspace:manage")) { setOrganizationDialogStatus("Workspace management permission is required to share a view.", "error"); return; }
+      if (!workspace || workspace === "__unassigned__") { setOrganizationDialogStatus("Choose an active workspace before sharing this view.", "error"); return; }
       body.workspace = view?.workspace_slug || workspace;
     }
     const result = await api(view ? `/api/views/${encodeURIComponent(view.id)}` : "/api/views", {
       method: view ? "PATCH" : "POST", body,
     });
-    if (!result.ok) { $("#mem-org-dialog-status").textContent = result.error || "Saved view could not be saved."; return; }
+    if (!result.ok) { setOrganizationDialogStatus(result.error || "Saved view could not be saved.", "error"); return; }
     $("#mem-org-dialog").close();
     await loadOrganizationUI();
   });
@@ -6155,6 +6838,8 @@ async function boot() {
   }
   BOOTED = true;
   setupOrganizationUI();
+  setupWorkspacesTab();
+  syncWorkspacesTabVisibility();
 
   // Load schema first, then build the form.
   const schemaRes = await api("/api/schema");

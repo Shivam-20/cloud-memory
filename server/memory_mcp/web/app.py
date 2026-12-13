@@ -3152,6 +3152,13 @@ def remove_workspace(slug: str, body: WorkspaceRemoveBody, request: Request) -> 
                         if filters.get("workspace") == source:
                             filters["workspace"] = target
                         db.saved_views.update_one({"id": view.get("id")}, {"$set": {"workspace_slug": target, "filters": filters, "updated_at": now}})
+                if action == "reassign" and target:
+                    # Merge: keep the source slug as an alias of the target so
+                    # old links/bookmarks and legacy project filters still resolve.
+                    db.workspaces.update_one(
+                        {"slug": target},
+                        {"$addToSet": {"aliases": {"$each": [source, *aliases]}}},
+                    )
                 db.workspaces.update_one({"slug": source}, {"$unset": {"default_view_id": ""}})
                 db.saved_views.update_many({"visibility": "private", "filters.workspace": source}, {"$set": {"stale": True, "updated_at": now}})
             db.organization_operations.update_one(

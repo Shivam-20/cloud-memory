@@ -164,6 +164,10 @@
       <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l8 4.5-8 4.5-8-4.5 8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5"/><path d="M4 17l8 4.5 8-4.5"/></svg></span>
       <span class="tab-label">Memories</span><span class="tab-label-sm" aria-hidden="true">Mem</span>
     </button>
+    <button class="tab stamp" role="tab" aria-selected="false" data-tab="workspaces" id="tab-btn-workspaces" hidden>
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="7" height="6" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="6" rx="1.4"/><rect x="3.5" y="13.5" width="7" height="6" rx="1.4"/><rect x="13.5" y="13.5" width="7" height="6" rx="1.4"/></svg></span>
+      <span class="tab-label">Workspaces</span><span class="tab-label-sm" aria-hidden="true">WS</span>
+    </button>
     <button class="tab stamp" role="tab" aria-selected="false" data-tab="tokens">
       <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="12" r="3.5"/><path d="M11 12h9"/><path d="M17 12v3.5"/><path d="M20 12v2.5"/></svg></span>
       <span class="tab-label">Users</span><span class="tab-label-sm" aria-hidden="true">Users</span>
@@ -579,7 +583,23 @@
     </div>
   </div>
 
-  <!-- Users (route id tab-tokens) -->
+  <!-- Workspaces -->
+  <div class="panel app-page" id="tab-workspaces">
+    <div class="wsv app-page__body">
+      <header class="app-page__header">
+        <div class="app-page__lead">
+          <h2 class="app-page__title">Workspaces</h2>
+          <p class="app-page__subtitle">Group memories by project or team. Drag a memory onto a workspace in the Memories library to move it.</p>
+        </div>
+        <div class="app-page__actions">
+          <button type="button" class="btn btn--ghost app-page__secondary" id="ws-page-refresh">Refresh</button>
+          <button type="button" class="btn btn--accent app-page__secondary" id="ws-page-create">New workspace</button>
+        </div>
+      </header>
+      <div id="ws-page-body" class="ws-page-body"></div>
+    </div>
+  </div>
+
   <div class="panel users-page app-page" id="tab-tokens">
     <div class="tokv users-page__body">
       <header class="users-page__header">
@@ -1553,9 +1573,12 @@
   <script src="/static/app.js?v=20261006" defer></script>
   <dialog class="mem-org-dialog" id="mem-org-dialog" aria-labelledby="mem-org-dialog-title">
     <form method="dialog" class="mem-org-dialog-form" id="mem-org-dialog-form">
-      <h2 id="mem-org-dialog-title">Organization</h2>
-      <div id="mem-org-dialog-content"></div>
-      <p id="mem-org-dialog-status" class="muted small" role="status" aria-live="polite"></p>
+      <div class="mem-org-dialog-head">
+        <h2 id="mem-org-dialog-title">Organization</h2>
+        <button type="button" class="mem-org-dialog-close" id="mem-org-dialog-x" aria-label="Close">✕</button>
+      </div>
+      <div id="mem-org-dialog-content" class="mem-org-dialog-content"></div>
+      <p id="mem-org-dialog-status" class="mem-org-dialog-status" role="status" aria-live="polite"></p>
       <div class="mem-org-dialog-actions">
         <button type="button" class="btn btn--ghost" id="mem-org-dialog-cancel">Cancel</button>
         <button type="submit" class="btn btn--accent" id="mem-org-dialog-submit">Save</button>
