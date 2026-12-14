@@ -69,85 +69,157 @@
   </header>
 
   <!-- Public landing: shown instead of the app while signed out (body.lp-gated). -->
+  <div class="lp-aurora" aria-hidden="true">
+    <span class="lp-blob lp-blob--a"></span>
+    <span class="lp-blob lp-blob--b"></span>
+    <span class="lp-blob lp-blob--c"></span>
+  </div>
   <section id="landing" class="lp hidden" aria-label="About Memex">
     <header class="lp-mast">
       <span class="lp-brand">
         <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10 1.5l7.5 4.25v8.5L10 18.5l-7.5-4.25v-8.5L10 1.5zm0 2.3L4.5 6.94v6.12L10 16.2l5.5-3.14V6.94L10 3.8z"/></svg>
         Memex
       </span>
+      <nav class="lp-mast-nav" aria-label="Landing">
+        <a href="#lp-flow">How it works</a>
+        <a href="#lp-workspaces">Workspaces</a>
+        <a href="#lp-private">Private by design</a>
+      </nav>
+      <div class="lp-mast-actions">
+        <button type="button" class="btn btn--ghost" id="landing-getstarted">Get started</button>
+      </div>
     </header>
 
     <div class="lp">
-      <section class="lp-hero" id="lp-signin">
-        <p class="helpv-eyebrow">Hosted memory service</p>
-        <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
-        <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
-        <div class="lp-cta-row">
-          <button type="button" class="btn btn--accent lp-cta" id="landing-signin">Sign in</button>
-          <button type="button" class="btn btn--ghost lp-cta" id="landing-signup">Request access</button>
-          <span class="lp-cta-note muted small">Admin password or API token</span>
+      <section class="lp-hero lp-hero--editorial" id="lp-signin" data-reveal>
+        <div class="lp-hero-copy">
+          <p class="lp-eyebrow">Hosted memory service</p>
+          <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
+          <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
+          <div class="lp-cta-row">
+            <button type="button" class="btn btn--accent lp-cta" id="landing-signin">Sign in</button>
+            <button type="button" class="btn btn--ghost lp-cta" id="landing-signup">Request access</button>
+            <span class="lp-cta-note muted small">Admin password or API token</span>
+          </div>
+          <p class="lp-proofline muted small">Your memory, as real <code>.md</code> files — MCP, HTTP &amp; web UI.</p>
+        </div>
+        <div class="lp-terminal" aria-label="Agent session demo">
+          <div class="lp-term-head">
+            <span class="lp-term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="lp-term-tabs" role="tablist" aria-label="Agent session">
+              <button type="button" role="tab" aria-selected="true" data-term-tab="claude" class="is-on">Claude Code</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="codex">Codex</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="copilot">Copilot CLI</button>
+            </div>
+            <button type="button" class="btn btn--ghost btn--xs lp-term-replay" id="term-replay" aria-label="Replay session">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.8 1.8v3h-3"/></svg>
+              Replay
+            </button>
+          </div>
+          <div class="lp-term-body" id="term-body" aria-hidden="true"></div>
+          <p class="sr-only" id="term-summary">Demo transcript: one agent stores a decision about JWT authentication. A new session in a different tool searches for it and recalls the decision with its rationale — no re-explaining needed.</p>
         </div>
       </section>
 
-      <nav class="helpv-index" aria-label="Page contents">
-        <a class="helpv-index-item" href="#lp-about">
-          <span class="helpv-index-kind">About</span>
-          <span class="helpv-index-label">What it is</span>
-          <span class="helpv-index-desc">One store, every tool</span>
-        </a>
-        <a class="helpv-index-item" href="#lp-useful">
-          <span class="helpv-index-kind">Payoff</span>
-          <span class="helpv-index-label">Why it helps</span>
-          <span class="helpv-index-desc">The everyday payoff</span>
-        </a>
-        <a class="helpv-index-item" href="#lp-private">
-          <span class="helpv-index-kind">Trust</span>
-          <span class="helpv-index-label">Private by design</span>
-          <span class="helpv-index-desc">Storage &amp; tokens</span>
-        </a>
-      </nav>
-
-      <section class="helpv-card" id="lp-about" aria-labelledby="lp-about-title">
-        <h2 class="helpv-card-title" id="lp-about-title">What it is</h2>
+      <section class="lp-section" id="lp-flow" aria-labelledby="lp-about-title" data-reveal>
+        <p class="lp-eyebrow">How it works</p>
+        <h2 class="lp-section-title" id="lp-about-title">Capture once. Every agent recalls it.</h2>
         <p class="lp-lede">Agent context is ephemeral — chats end, threads scroll away. Memex gives you a durable, searchable knowledge base that every tool can read and write: decisions with their rationale, verified facts, preferences, tasks, and references.</p>
-        <div class="lp-features">
-          <div class="lp-feature">
-            <span class="lp-feature-name">Cross-tool</span>
-            <span class="lp-feature-desc muted small">MCP server + HTTP API — works with the major agent CLIs and IDE assistants.</span>
-          </div>
-          <div class="lp-feature">
-            <span class="lp-feature-name">Portable</span>
-            <span class="lp-feature-desc muted small">Every memory is a real <code>.md</code> file in private object storage — downloadable, shareable, yours.</span>
-          </div>
-          <div class="lp-feature">
-            <span class="lp-feature-name">Fast, scoped search</span>
-            <span class="lp-feature-desc muted small">Full-text search with filters for type, tags, scope, and project.</span>
-          </div>
+        <div class="lp-flow-steps">
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">1</span>
+            <h3>Store in any tool</h3>
+            <p>An agent (or you, in the web UI) stores a decision with its rationale — title, type, tags, scope, and workspace.</p>
+            <pre class="lp-code">memory_store(
+  title="Use JWT RS256",
+  type="decision",
+  workspace="product"
+)</pre>
+          </article>
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">2</span>
+            <h3>It becomes a real file</h3>
+            <p>Content lands in private object storage as a Markdown file; the index makes it searchable in milliseconds.</p>
+            <pre class="lp-code">memories/9f2c…e1.md
+# Use JWT RS256
+RS256 with rotating keys…</pre>
+          </article>
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">3</span>
+            <h3>Every agent recalls it</h3>
+            <p>A new session in any tool starts warm — search returns the decision, its context, and its rationale.</p>
+            <pre class="lp-code">memory_search("jwt signing")
+→ Use JWT RS256 (decision)</pre>
+          </article>
         </div>
       </section>
 
-      <section class="helpv-card" id="lp-useful" aria-labelledby="lp-useful-title">
-        <h2 class="helpv-card-title" id="lp-useful-title">Why it helps</h2>
-        <div class="lp-benefits">
-          <div class="lp-benefit"><span>No more re-explaining</span><span class="muted small">New sessions start warm — agents recall the decisions, preferences, and project context you already recorded.</span></div>
-          <div class="lp-benefit"><span>Continuity across tools</span><span class="muted small">A decision captured by one agent is visible to every other agent — no more contradicting answers.</span></div>
-          <div class="lp-benefit"><span>Team memory, not private silos</span><span class="muted small">Everyone's agents share one searchable knowledge base, organized by project, agent, and visibility scope.</span></div>
-          <div class="lp-benefit"><span>Instant recall</span><span class="muted small">Search finds the right memory even when you forget the exact words it was stored under.</span></div>
+      <section class="lp-section" id="lp-workspaces" aria-labelledby="ws-title" data-reveal>
+        <p class="lp-eyebrow">Organization</p>
+        <h2 class="lp-section-title" id="ws-title">Workspaces keep teams from tripping over each other</h2>
+        <div class="lp-ws-stats" aria-label="Workspace capabilities">
+          <span class="chip chip-idle"><strong>Filter</strong> by size</span>
+          <span class="chip chip-idle"><strong>Merge</strong> with aliases</span>
+          <span class="chip chip-idle"><strong>Drag</strong> to move</span>
         </div>
-        <p class="lp-lede muted small">Setup guides, the API reference, and MCP setup live in the in-app Help tab once you sign in.</p>
+        <div class="lp-ws-grid">
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#5479c8" aria-hidden="true"></span>
+              <h3>Product</h3>
+            </div>
+            <p>Decisions, specs, and launch notes for the product team — scoped so other teams don't see them.</p>
+          </article>
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#39876c" aria-hidden="true"></span>
+              <h3>Research</h3>
+            </div>
+            <p>Findings and references, visible only to the agents and tokens you allow.</p>
+          </article>
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#bd7931" aria-hidden="true"></span>
+              <h3>Personal</h3>
+            </div>
+            <p>Your own preferences and notes — never mixed into team memory by accident.</p>
+          </article>
+        </div>
       </section>
 
-      <section class="helpv-card" id="lp-private" aria-labelledby="lp-private-title">
-        <h2 class="helpv-card-title" id="lp-private-title">Private by design</h2>
-        <div class="lp-security">
-          <div class="lp-security-row"><span>Private storage</span><span class="muted small">Content stays in a private bucket; downloads use short-lived presigned URLs.</span></div>
-          <div class="lp-security-row"><span>Scoped tokens</span><span class="muted small">API tokens are PBKDF2-hashed and scoped — read-only or read-write, with optional IP allowlists.</span></div>
-          <div class="lp-security-row"><span>Audit trail</span><span class="muted small">Every store, search, and delete is written to an audit log.</span></div>
-          <div class="lp-security-row"><span>Fail closed</span><span class="muted small">Unauthenticated requests are denied by default; admin routes need the admin session.</span></div>
+      <section class="lp-section" id="lp-private" aria-labelledby="lp-private-title" data-reveal>
+        <p class="lp-eyebrow">Trust</p>
+        <h2 class="lp-section-title" id="lp-private-title">Private by design</h2>
+        <div class="lp-security-grid">
+          <article class="lp-sec-card">
+            <h3>Private storage</h3>
+            <p>Content stays in a private bucket; downloads use short-lived presigned URLs.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Scoped tokens</h3>
+            <p>API tokens are hashed and scoped — read-only or read-write, with optional IP allowlists and workspace limits.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Audit trail</h3>
+            <p>Every store, search, and delete is written to an audit log.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Fail closed</h3>
+            <p>Unauthenticated requests are denied by default; admin routes need the admin session.</p>
+          </article>
         </div>
       </section>
 
-      <p class="helpv-foot muted small">Memex — one shared memory for every AI coding agent. Sign in to configure backends, manage tokens, and browse memories.</p>
+      <section class="lp-access-cta" aria-labelledby="lp-access-title" data-reveal>
+        <h2 class="lp-section-title" id="lp-access-title">Start with one shared memory</h2>
+        <p class="lp-lede">Sign in to configure backends, manage tokens and workspaces, and browse memories — or request access and an admin will review it.</p>
+        <div class="lp-cta-row">
+          <button type="button" class="btn btn--accent lp-cta" id="landing-signin-2">Sign in</button>
+          <button type="button" class="btn btn--ghost lp-cta" id="landing-signup-2">Request access</button>
+        </div>
+      </section>
+
+      <p class="lp-foot muted small">Memex — one shared memory for every AI coding agent.</p>
     </div>
   </section>
 
@@ -1372,37 +1444,62 @@
   <!-- Login gate: visible by default (first paint is the lock screen).
        Hidden only after /api/me confirms open mode or a valid session. -->
   <div class="login hidden" id="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-title">
-    <div class="login-card">
+    <div class="lp-aurora" aria-hidden="true">
+      <span class="lp-blob lp-blob--a"></span>
+      <span class="lp-blob lp-blob--b"></span>
+      <span class="lp-blob lp-blob--c"></span>
+    </div>
+    <div class="login-card login-card--split">
       <button type="button" class="login-dismiss" id="login-dismiss" title="Back to overview" aria-label="Back to overview">✕</button>
-      <div class="login-brand">
-        <span class="brand-mark" aria-hidden="true">
-          <img src="/static/logo.svg" width="44" height="44" alt="" class="brand-logo brand-logo--login" />
-        </span>
-        <div class="brand-text">
-          <h1 class="brand-title">Memex</h1>
-          <p id="login-title">Admin sign in</p>
-          <p class="login-hint muted small">Production requires your MEMORY_ADMIN_PASSWORD.</p>
-        </div>
+      <div class="login-story">
+        <p class="lp-eyebrow">Memex</p>
+        <h2 class="login-story-title">Your agents remember everything.</h2>
+        <pre class="login-term" aria-hidden="true">$ codex — fresh session
+memory_search("jwt signing")
+→ Use JWT RS256 (decision)
+  RS256 with rotating keys…</pre>
+        <p class="muted small">Decisions, facts &amp; preferences — searchable from every tool, stored as real <code>.md</code> files.</p>
       </div>
-      <form id="login-form" class="login-form">
-        <label class="login-field">
-          <span>Username</span>
-          <input id="login-username" type="text" autocomplete="username" placeholder="admin" />
-        </label>
-        <label class="login-field">
-          <span>Password</span>
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
-        </label>
-        <label class="login-field hidden" id="login-token-field">
-          <span>API token</span>
-          <input id="login-token" type="text" autocomplete="off" placeholder="mem_…" />
-        </label>
-        <label class="login-toggle muted small">
-          <input type="checkbox" id="login-use-token" /> Sign in with an API token instead
-        </label>
-        <div id="login-error" class="status-err hidden"></div>
-        <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
-      </form>
+      <div class="login-main">
+        <div class="login-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <img src="/static/logo.svg" width="40" height="40" alt="" class="brand-logo brand-logo--login" />
+          </span>
+          <div class="brand-text">
+            <h1 class="brand-title" id="login-title">Agent Memory</h1>
+            <p>One sign-in for every tool.</p>
+          </div>
+        </div>
+        <div class="users-tabs login-mode-tabs" role="tablist" aria-label="Sign-in method">
+          <button type="button" class="users-tab is-on" id="login-tab-password" data-login-mode="password" role="tab" aria-selected="true" aria-controls="login-panel-password">Password</button>
+          <button type="button" class="users-tab" id="login-tab-token" data-login-mode="token" role="tab" aria-selected="false" aria-controls="login-panel-token">Agent token</button>
+        </div>
+        <form id="login-form" class="login-form">
+          <div id="login-panel-password" role="tabpanel" aria-labelledby="login-tab-password">
+            <label class="login-field">
+              <span>Username</span>
+              <input id="login-username" type="text" autocomplete="username" placeholder="admin" />
+            </label>
+            <label class="login-field">
+              <span>Password</span>
+              <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+            </label>
+          </div>
+          <div id="login-panel-token" role="tabpanel" aria-labelledby="login-tab-token" hidden>
+            <label class="login-field">
+              <span>API token</span>
+              <input id="login-token" type="text" autocomplete="off" placeholder="mem_…" />
+            </label>
+            <p class="login-hint muted small">Scoped token from Users → Tokens. Access stays limited to its scopes.</p>
+          </div>
+          <label class="login-toggle muted small">
+            <input type="checkbox" id="login-use-token" class="sr-only" tabindex="-1" aria-hidden="true" /> Sign in with an API token instead
+          </label>
+          <div id="login-error" class="status-err hidden"></div>
+          <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
+        </form>
+        <p class="login-foot muted small">Admin password or API token · HttpOnly session</p>
+      </div>
     </div>
   </div>
 

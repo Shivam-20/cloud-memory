@@ -739,12 +739,118 @@ function renderAuthGate() {
   }
 }
 
+const LANDING_TERMINAL = {
+  claude: [
+    ["cmd", "$ claude — new session in product repo"],
+    ["dim", "Agent: storing today's decision…"],
+    ["cmd", 'memory_store(title="Use JWT RS256", type="decision", workspace="product")'],
+    ["dim", "✓ stored · memories/9f2c…e1.md"],
+    ["dim", "— session ends; context would be lost without Memex —"],
+    ["cmd", "$ codex — fresh session, same repo"],
+    ["cmd", 'memory_search("jwt signing")'],
+    ["dim", "→ Use JWT RS256 (decision, product)"],
+    ["dim", "  RS256 with rotating keys; HMAC rejected for public APIs."],
+    ["cmd", "Agent: applying the recorded decision — no re-briefing needed."],
+  ],
+  codex: [
+    ["cmd", "$ codex — new session in product repo"],
+    ["cmd", 'memory_search("deploy cadence")'],
+    ["dim", "→ Deploy Fridays after 4pm (preference, personal)"],
+    ["dim", "  Friday deploys wait until Monday unless urgent."],
+    ["cmd", "Agent: scheduling around the recorded preference."],
+    ["cmd", 'memory_store(title="Kafka partition plan", type="decision", workspace="product")'],
+    ["dim", "✓ stored · memories/41ab…77c.md"],
+  ],
+  copilot: [
+    ["cmd", "$ copilot — new session in product repo"],
+    ["cmd", 'memory_search("onboarding checklist")'],
+    ["dim", "→ Onboarding checklist v3 (reference, product)"],
+    ["dim", "  Accounts, keys, first PR within week one."],
+    ["cmd", "Agent: following the stored checklist step by step."],
+  ],
+};
+let landingTermTimers = [];
+let landingTermAgent = "claude";
+let landingRevealsWired = false;
+
+function landingTermClear() { landingTermTimers.forEach(clearTimeout); landingTermTimers = []; }
+function landingTermRenderFinal(agent) {
+  const body = $("#term-body");
+  if (!body) return;
+  body.replaceChildren(...LANDING_TERMINAL[agent].map(([kind, text]) => {
+    const line = document.createElement("span");
+    line.className = `lp-term-line lp-term-line--${kind}`;
+    line.textContent = text;
+    return line;
+  }));
+}
+function runLandingTerminal(agent) {
+  const body = $("#term-body");
+  if (!body) return;
+  landingTermAgent = agent;
+  landingTermClear();
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { landingTermRenderFinal(agent); return; }
+  body.replaceChildren();
+  let delay = 350;
+  LANDING_TERMINAL[agent].forEach(([kind, text]) => {
+    const line = document.createElement("span");
+    line.className = `lp-term-line lp-term-line--${kind} lp-term-caret`;
+    body.appendChild(line);
+    const step = kind === "cmd" ? 14 : 5;
+    for (let i = 1; i <= text.length; i += 1) {
+      landingTermTimers.push(setTimeout(() => { line.textContent = text.slice(0, i); }, delay));
+      delay += step;
+    }
+    landingTermTimers.push(setTimeout(() => line.classList.remove("lp-term-caret"), delay));
+    delay += kind === "cmd" ? 650 : 320;
+  });
+}
+function initLandingBehaviors() {
+  if (landingRevealsWired) return;
+  landingRevealsWired = true;
+  $$("[data-term-tab]").forEach((tab) => tab.addEventListener("click", () => {
+    $$("[data-term-tab]").forEach((t) => {
+      const on = t === tab;
+      t.classList.toggle("is-on", on);
+      t.setAttribute("aria-selected", String(on));
+    });
+    runLandingTerminal(tab.dataset.termTab);
+  }));
+  $("#term-replay")?.addEventListener("click", () => runLandingTerminal(landingTermAgent));
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) {
+    landingTermRenderFinal(landingTermAgent);
+    $$("[data-reveal]").forEach((el) => el.classList.add("is-revealed"));
+    return;
+  }
+  document.documentElement.classList.add("js-reveal");
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      entry.target.classList.add("is-revealed");
+      if (entry.target.querySelector?.("#term-body") && !$("#term-body")?.children.length) runLandingTerminal(landingTermAgent);
+      io.unobserve(entry.target);
+    });
+  }, { threshold: 0.12, rootMargin: "0px 0px -8% 0px" });
+  $$("[data-reveal]").forEach((el, i) => {
+    el.style.setProperty("--reveal-delay", `${Math.min(i * 60, 240)}ms`);
+    io.observe(el);
+  });
+  const termEl = $("#term-body");
+  if (termEl) new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting && !termEl.children.length) runLandingTerminal(landingTermAgent);
+      if (!entry.isIntersecting && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) landingTermClear();
+    });
+  }, { threshold: 0.25 }).observe(termEl);
+}
+
 function showLanding() {
   // Public front porch: hide the app chrome while signed out. Token-session
   // users and cookie users both converge here via showLogin()/hideLogin().
   const landing = $("#landing");
   if (landing) landing.classList.remove("hidden");
   document.body.classList.add("lp-gated");
+  initLandingBehaviors();
 }
 
 function hideLanding() {
@@ -6805,25 +6911,38 @@ async function init() {
   // Auth.
   $("#login-form").addEventListener("submit", onLoginSubmit);
   const useTokenToggle = $("#login-use-token");
-  if (useTokenToggle) {
-    useTokenToggle.addEventListener("change", () => {
-      const on = useTokenToggle.checked;
-      const tf = $("#login-token-field");
-      if (tf) tf.classList.toggle("hidden", !on);
-      const pass = $("#login-password");
-      if (pass && pass.closest(".login-field")) {
-        pass.closest(".login-field").classList.toggle("hidden", on);
-      }
-      const uname = $("#login-username");
-      if (uname && uname.closest(".login-field")) {
-        uname.closest(".login-field").classList.toggle("hidden", on);
-      }
-      const focusEl = on ? $("#login-token") : $("#login-username");
-      if (focusEl) focusEl.focus();
+  const setLoginMode = (mode, focus = true) => {
+    const on = mode === "token";
+    if (useTokenToggle) useTokenToggle.checked = on;
+    $$("[data-login-mode]").forEach((t) => {
+      const active = t.dataset.loginMode === mode;
+      t.classList.toggle("is-on", active);
+      t.setAttribute("aria-selected", String(active));
     });
+    const pwPanel = $("#login-panel-password");
+    const tkPanel = $("#login-panel-token");
+    if (pwPanel) pwPanel.hidden = on;
+    if (tkPanel) tkPanel.hidden = !on;
+    if (focus) (on ? $("#login-token") : $("#login-username"))?.focus();
+  };
+  $$("[data-login-mode]").forEach((tab, i, tabs) => {
+    tab.addEventListener("click", () => setLoginMode(tab.dataset.loginMode));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      setLoginMode(next.dataset.loginMode);
+      next.focus();
+    });
+  });
+  if (useTokenToggle) {
+    useTokenToggle.addEventListener("change", () => setLoginMode(useTokenToggle.checked ? "token" : "password"));
   }
   $("#logout-btn").addEventListener("click", onLogout);
   $("#landing-signin")?.addEventListener("click", () => showLogin());
+  $("#landing-signin-2")?.addEventListener("click", () => showLogin());
+  $("#landing-getstarted")?.addEventListener("click", () => showLogin());
+  $("#landing-signup-2")?.addEventListener("click", () => openSignupModal());
   $("#login-dismiss")?.addEventListener("click", () => dismissLogin());
   const authed = await checkAuth();
   if (!authed) return;

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Memex — Agent Memory login samples</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="reading-room.css" />
+  <link rel="stylesheet" href="sample-login.css" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+</head>
+<body class="sl-page">
+  <div class="sample-banner" role="status">
+    <span><strong>Design preview</strong> — Agent Memory login options A/B/C. Fake forms, nothing is sent. Production login: <a href="/">/</a> → Sign in.</span>
+    <button type="button" class="btn btn--ghost btn--xs" id="demo-theme">Toggle theme</button>
+  </div>
+
+  <header class="sl-head">
+    <h1>Agent Memory login</h1>
+    <p>Same real flows in every option — <strong>password</strong> for humans, <strong>agent token</strong> for tools. Pick a direction (or mix).</p>
+  </header>
+
+  <main class="sl-grid">
+    <!-- A: Aurora glass -->
+    <section class="sl-variant" aria-labelledby="sl-a-title">
+      <div class="sl-variant-head">
+        <span class="sl-badge">A</span>
+        <div>
+          <h2 id="sl-a-title">Aurora glass <span class="muted">(recommended)</span></h2>
+          <p>Floating card over drifting blur. Product-first copy, segmented Password / Agent token tabs.</p>
+        </div>
+      </div>
+      <div class="sl-stage sl-stage--aurora">
+        <span class="sl-blob sl-blob--a" aria-hidden="true"></span>
+        <span class="sl-blob sl-blob--b" aria-hidden="true"></span>
+        <div class="sl-card sl-card--glass">
+          <div class="sl-brand">
+            <img src="logo.svg" width="40" height="40" alt="" />
+            <div>
+              <h3>Agent Memory</h3>
+              <p>One sign-in for every tool.</p>
+            </div>
+          </div>
+          <div class="users-tabs sl-tabs" role="tablist" aria-label="Sign-in method A">
+            <button type="button" class="users-tab is-on" data-mode="password" role="tab" aria-selected="true">Password</button>
+            <button type="button" class="users-tab" data-mode="token" role="tab" aria-selected="false">Agent token</button>
+          </div>
+          <form class="sl-form" data-sl-form>
+            <div data-panel="password">
+              <label class="sl-field"><span>Username</span><input class="input" type="text" placeholder="admin" autocomplete="username" /></label>
+              <label class="sl-field"><span>Password</span><input class="input" type="password" placeholder="••••••••" autocomplete="current-password" /></label>
+            </div>
+            <div data-panel="token" hidden>
+              <label class="sl-field"><span>API token</span><input class="input" type="text" placeholder="mem_…" autocomplete="off" /></label>
+              <p class="muted small">Scoped token from Users → Tokens. Memory access stays limited to its scopes.</p>
+            </div>
+            <button type="submit" class="btn btn--accent sl-submit">Sign in</button>
+            <p class="muted small sl-status" role="status" aria-live="polite"></p>
+          </form>
+          <p class="sl-foot muted small">Admin password or API token · HttpOnly session</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- B: Split screen -->
+    <section class="sl-variant" aria-labelledby="sl-b-title">
+      <div class="sl-variant-head">
+        <span class="sl-badge">B</span>
+        <div>
+          <h2 id="sl-b-title">Split screen</h2>
+          <p>Story on the left (live-feeling terminal), form on the right. Strongest first impression, widest layout.</p>
+        </div>
+      </div>
+      <div class="sl-stage sl-stage--split">
+        <div class="sl-split-story">
+          <p class="sl-eyebrow">Memex</p>
+          <h3>Your agents remember everything.</h3>
+          <pre class="sl-term" aria-hidden="true">$ codex — fresh session
+memory_search("jwt signing")
+→ Use JWT RS256 (decision)
+  RS256 with rotating keys…</pre>
+          <p class="muted small">Decisions, facts &amp; preferences — searchable from every tool.</p>
+        </div>
+        <div class="sl-split-form">
+          <div class="sl-brand sl-brand--sm">
+            <img src="logo.svg" width="32" height="32" alt="" />
+            <h3>Agent Memory</h3>
+          </div>
+          <div class="users-tabs sl-tabs" role="tablist" aria-label="Sign-in method B">
+            <button type="button" class="users-tab is-on" data-mode="password" role="tab" aria-selected="true">Password</button>
+            <button type="button" class="users-tab" data-mode="token" role="tab" aria-selected="false">Agent token</button>
+          </div>
+          <form class="sl-form" data-sl-form>
+            <div data-panel="password">
+              <label class="sl-field"><span>Username</span><input class="input" type="text" placeholder="admin" autocomplete="username" /></label>
+              <label class="sl-field"><span>Password</span><input class="input" type="password" placeholder="••••••••" autocomplete="current-password" /></label>
+            </div>
+            <div data-panel="token" hidden>
+              <label class="sl-field"><span>API token</span><input class="input" type="text" placeholder="mem_…" autocomplete="off" /></label>
+            </div>
+            <button type="submit" class="btn btn--accent sl-submit">Sign in</button>
+            <p class="muted small sl-status" role="status" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- C: Minimal polish -->
+    <section class="sl-variant" aria-labelledby="sl-c-title">
+      <div class="sl-variant-head">
+        <span class="sl-badge">C</span>
+        <div>
+          <h2 id="sl-c-title">Minimal polish</h2>
+          <p>Current card, upgraded tokens/spacing/copy. Keeps the token checkbox pattern. Safest port.</p>
+        </div>
+      </div>
+      <div class="sl-stage sl-stage--plain">
+        <div class="sl-card sl-card--plain">
+          <div class="sl-brand">
+            <img src="logo.svg" width="40" height="40" alt="" />
+            <div>
+              <h3>Memex</h3>
+              <p>Agent Memory sign in</p>
+            </div>
+          </div>
+          <form class="sl-form" data-sl-form>
+            <div data-panel="password">
+              <label class="sl-field"><span>Username</span><input class="input" type="text" placeholder="admin" autocomplete="username" /></label>
+              <label class="sl-field"><span>Password</span><input class="input" type="password" placeholder="••••••••" autocomplete="current-password" /></label>
+            </div>
+            <div data-panel="token" hidden>
+              <label class="sl-field"><span>API token</span><input class="input" type="text" placeholder="mem_…" autocomplete="off" /></label>
+            </div>
+            <label class="sl-check muted small"><input type="checkbox" data-token-check /> Sign in with an API token instead</label>
+            <button type="submit" class="btn btn--accent sl-submit">Sign in</button>
+            <p class="muted small sl-status" role="status" aria-live="polite"></p>
+          </form>
+          <p class="sl-foot muted small">Admin password or API token</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <p class="sl-note muted small">Review note: all three keep the real `/api/login` contract (username+password → HttpOnly cookie; Bearer token → localStorage session). Say <strong>A</strong>, <strong>B</strong>, <strong>C</strong>, or a mix — then I port it to production `#login-screen`.</p>
+
+  <script>
+    const $ = (s, r = document) => r.querySelector(s);
+    const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+    $("#demo-theme").addEventListener("click", () => {
+      const html = document.documentElement;
+      html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+    });
+    // Segmented tabs (A/B)
+    $$(".sl-variant").forEach((variant) => {
+      const tabs = $$("[data-mode]", variant);
+      tabs.forEach((tab, i) => {
+        tab.addEventListener("click", () => setMode(variant, tab.dataset.mode));
+        tab.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          e.preventDefault();
+          const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+          next.focus(); next.click();
+        });
+      });
+      const check = $("[data-token-check]", variant);
+      if (check) check.addEventListener("change", () => setMode(variant, check.checked ? "token" : "password", true));
+      function setMode(root, mode, fromCheck) {
+        $$("[data-mode]", root).forEach((t) => {
+          const on = t.dataset.mode === mode;
+          t.classList.toggle("is-on", on);
+          t.setAttribute("aria-selected", String(on));
+        });
+        $$("[data-panel]", root).forEach((p) => { p.hidden = p.dataset.panel !== mode; });
+        const c = $("[data-token-check]", root);
+        if (c && !fromCheck) c.checked = mode === "token";
+      }
+    });
+    // Fake submit (demo only)
+    $$("[data-sl-form]").forEach((form) => form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const status = $(".sl-status", form);
+      if (status) status.textContent = "Demo only — production signs in via /api/login.";
+    }));
+  </script>
+</body>
+</html>

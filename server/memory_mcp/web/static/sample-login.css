@@ -1,0 +1,94 @@
+/* sample-login.css — Agent Memory login samples A/B/C (demo only). */
+body.sl-page { margin: 0; background: var(--bg, #171512); color: var(--fg); }
+.sl-page .sample-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 16px; border-bottom: 1px solid var(--border);
+  background: var(--panel-2); font-size: 12px; color: var(--muted);
+}
+.sl-page .sample-banner a { color: var(--accent); }
+.sl-head { max-width: 1080px; margin: 0 auto; padding: 32px 20px 4px; }
+.sl-head h1 { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; }
+.sl-head p { margin: 0; color: var(--muted); max-width: 70ch; line-height: 1.6; }
+.sl-grid {
+  max-width: 1080px; margin: 0 auto; padding: 24px 20px 8px;
+  display: grid; grid-template-columns: 1fr; gap: 40px;
+}
+.sl-variant-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
+.sl-variant-head h2 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+.sl-variant-head p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; max-width: 62ch; }
+.sl-badge {
+  flex: 0 0 auto; width: 32px; height: 32px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--accent-fg, #fff); font-weight: 700; font-size: 14px;
+}
+.sl-stage {
+  position: relative; overflow: hidden; border-radius: 20px;
+  border: 1px solid var(--border); padding: 40px 20px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--panel-2);
+}
+.sl-stage--aurora { background: var(--bg, #171512); }
+.sl-blob { position: absolute; border-radius: 50%; filter: blur(70px); pointer-events: none; }
+.sl-blob--a {
+  width: 380px; height: 380px; top: -120px; left: -60px;
+  background: radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--accent) 55%, transparent), transparent 70%);
+  opacity: .55; animation: sl-drift 24s ease-in-out infinite alternate;
+}
+.sl-blob--b {
+  width: 420px; height: 420px; right: -120px; bottom: -160px;
+  background: radial-gradient(circle at 60% 40%, color-mix(in srgb, #6442d6 45%, transparent), transparent 70%);
+  opacity: .4; animation: sl-drift 30s ease-in-out infinite alternate-reverse;
+}
+@keyframes sl-drift { from { transform: translate3d(0,0,0) scale(1); } to { transform: translate3d(60px,40px,0) scale(1.1); } }
+.sl-card {
+  position: relative; width: min(400px, 100%);
+  padding: 28px 24px 20px; border-radius: 20px;
+  border: 1px solid var(--border); background: var(--panel);
+  display: grid; gap: 18px;
+  box-shadow: 0 16px 40px rgb(0 0 0 / .28);
+}
+.sl-card--glass { background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(10px); }
+.sl-brand { display: flex; align-items: center; gap: 14px; }
+.sl-brand h3 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.sl-brand p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.sl-brand--sm h3 { font-size: 17px; }
+.sl-tabs { width: 100%; display: flex; }
+.sl-tabs .users-tab { flex: 1 1 0; text-align: center; }
+.sl-form { display: grid; gap: 14px; }
+.sl-form [data-panel] { display: grid; gap: 14px; }
+.sl-form [data-panel][hidden] { display: none !important; }
+.sl-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--fg); }
+.sl-field .input {
+  width: 100%; box-sizing: border-box; min-height: 44px;
+  padding: 10px 14px; border-radius: 12px; font-size: 14px;
+}
+.sl-field .input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sl-submit { width: 100%; min-height: 44px; border-radius: 999px; font-size: 14px; }
+.sl-submit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sl-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.sl-status { margin: 0; min-height: 1.2em; }
+.sl-foot { margin: 0; text-align: center; }
+.sl-stage--split { padding: 0; align-items: stretch; background: var(--panel); text-align: left; }
+.sl-split-story {
+  flex: 1 1 0; padding: 32px 28px; display: flex; flex-direction: column; gap: 14px; justify-content: center;
+  background: var(--panel-2); border-right: 1px solid var(--border); min-width: 0;
+}
+.sl-split-story h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.25; letter-spacing: -0.02em; }
+.sl-eyebrow { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+.sl-term {
+  margin: 0; padding: 14px 16px; border-radius: 12px; overflow-x: auto;
+  border: 1px solid var(--border); background: var(--panel);
+  font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.6; white-space: pre;
+}
+.sl-split-form { flex: 1 1 0; padding: 32px 28px; display: grid; gap: 18px; align-content: center; min-width: 0; }
+.sl-stage--plain { background: var(--panel-2); }
+.sl-note { max-width: 1080px; margin: 0 auto; padding: 8px 20px 40px; line-height: 1.6; }
+@media (max-width: 720px) {
+  .sl-stage--split { flex-direction: column; }
+  .sl-split-story { border-right: 0; border-bottom: 1px solid var(--border); }
+  .sl-stage { padding: 28px 14px; }
+  .sl-stage--split { padding: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-blob { animation: none !important; }
+}
