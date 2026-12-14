@@ -1,20 +1,24 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <title>Memex — one shared memory for every AI coding agent (sample)</title>
-  <!-- Relative paths: work at /static/sample-landing.html and from disk -->
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="reading-room.css" />
   <link rel="stylesheet" href="sample-landing.css" />
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
 </head>
 <body class="lp-page">
+  <div class="lp-aurora" aria-hidden="true">
+    <span class="lp-blob lp-blob--a"></span>
+    <span class="lp-blob lp-blob--b"></span>
+    <span class="lp-blob lp-blob--c"></span>
+  </div>
   <div class="sample-banner" role="status">
-    <span><strong>Design preview</strong> — static mock of the public landing. Production UI: <a href="/">/</a>.</span>
-    <button type="button" class="btn btn--ghost btn--xs" id="demo-theme">Toggle dark</button>
+    <span><strong>Design preview</strong> — landing redesign mock with interactive flows. Production UI: <a href="/">/</a>.</span>
+    <button type="button" class="btn btn--ghost btn--xs" id="demo-theme">Toggle theme</button>
   </div>
 
   <header class="lp-mast">
@@ -22,85 +26,561 @@
       <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10 1.5l7.5 4.25v8.5L10 18.5l-7.5-4.25v-8.5L10 1.5zm0 2.3L4.5 6.94v6.12L10 16.2l5.5-3.14V6.94L10 3.8z"/></svg>
       Memex
     </span>
+    <nav class="lp-mast-nav" aria-label="Landing">
+      <a href="#flow">How it works</a>
+      <a href="#demo">Try it</a>
+      <a href="#workspaces">Workspaces</a>
+      <a href="#private">Private by design</a>
+    </nav>
+    <div class="lp-mast-actions">
+      <button type="button" class="btn btn--ghost" data-scroll="#access">Get started</button>
+    </div>
   </header>
 
   <main class="lp">
-    <section class="lp-hero" id="sign-in">
-      <p class="helpv-eyebrow">Hosted memory service</p>
-      <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
-      <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
-      <div class="lp-cta-row">
-        <a class="btn btn--accent lp-cta" href="#sign-in">Sign in</a>
-        <span class="lp-cta-note muted small">Admin password or API token</span>
-      </div>
-    </section>
-
-    <nav class="helpv-index" aria-label="Page contents">
-      <a class="helpv-index-item" href="#lp-about">
-        <span class="helpv-index-kind">About</span>
-        <span class="helpv-index-label">What it is</span>
-        <span class="helpv-index-desc">One store, every tool</span>
-      </a>
-      <a class="helpv-index-item" href="#lp-useful">
-        <span class="helpv-index-kind">Payoff</span>
-        <span class="helpv-index-label">Why it helps</span>
-        <span class="helpv-index-desc">The everyday payoff</span>
-      </a>
-      <a class="helpv-index-item" href="#lp-private">
-        <span class="helpv-index-kind">Trust</span>
-        <span class="helpv-index-label">Private by design</span>
-        <span class="helpv-index-desc">Storage &amp; tokens</span>
-      </a>
-    </nav>
-
-    <section class="helpv-card" id="lp-about" aria-labelledby="lp-about-title">
-      <h2 class="helpv-card-title" id="lp-about-title">What it is</h2>
-      <p class="lp-lede">Agent context is ephemeral — chats end, threads scroll away. Memex gives you a durable, searchable knowledge base that every tool can read and write: decisions with their rationale, verified facts, preferences, tasks, and references.</p>
-      <div class="lp-features">
-        <div class="lp-feature">
-          <span class="lp-feature-name">Cross-tool</span>
-          <span class="lp-feature-desc muted small">MCP server + HTTP API — works with the major agent CLIs and IDE assistants.</span>
+    <!-- Hero (editorial) -->
+    <section class="lp-hero lp-hero--editorial" id="top" data-reveal>
+      <div class="lp-hero-copy">
+        <p class="lp-eyebrow">Hosted memory service</p>
+        <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
+        <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
+        <div class="lp-cta-row">
+          <button type="button" class="btn btn--accent lp-cta" data-scroll="#access">Sign in</button>
+          <button type="button" class="btn btn--ghost lp-cta" data-scroll="#access">Request access</button>
+          <span class="lp-cta-note muted small">Admin password or API token</span>
         </div>
-        <div class="lp-feature">
-          <span class="lp-feature-name">Portable</span>
-          <span class="lp-feature-desc muted small">Every memory is a real <code>.md</code> file in private object storage — downloadable, shareable, yours.</span>
+        <p class="lp-proofline muted small">2,285 memories · 66 workspaces · MCP, HTTP &amp; web UI — your data as real <code>.md</code> files.</p>
+      </div>
+      <div class="lp-terminal" aria-label="Agent session demo">
+        <div class="lp-term-head">
+          <span class="lp-term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div class="lp-term-tabs" role="tablist" aria-label="Agent session">
+            <button type="button" role="tab" aria-selected="true" data-term-tab="claude" class="is-on">Claude Code</button>
+            <button type="button" role="tab" aria-selected="false" data-term-tab="codex">Codex</button>
+            <button type="button" role="tab" aria-selected="false" data-term-tab="copilot">Copilot CLI</button>
+          </div>
+          <button type="button" class="btn btn--ghost btn--xs lp-term-replay" id="term-replay" aria-label="Replay session">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.8 1.8v3h-3"/></svg>
+            Replay
+          </button>
         </div>
-        <div class="lp-feature">
-          <span class="lp-feature-name">Fast, scoped search</span>
-          <span class="lp-feature-desc muted small">Full-text search with filters for type, tags, scope, and project.</span>
+        <div class="lp-term-body" id="term-body" aria-hidden="true"></div>
+        <p class="sr-only" id="term-summary">Demo transcript: one agent stores a decision about JWT authentication in the product workspace. A new session in a different tool searches for it and recalls the decision with its rationale — no re-explaining needed.</p>
+      </div>
+    </section>
+
+    <!-- Flow -->
+    <section class="lp-section" id="flow" aria-labelledby="flow-title" data-reveal>
+      <p class="lp-eyebrow">How it works</p>
+      <h2 id="flow-title">Capture once. Every agent recalls it.</h2>
+      <div class="lp-flow-steps">
+        <article class="lp-step">
+          <span class="lp-step-num lp-drag-handle" aria-hidden="true" title="Drag to reorder">1</span>
+          <h3>Store in any tool</h3>
+          <p>An agent (or you, in the web UI) stores a decision with its rationale — title, type, tags, scope, and workspace.</p>
+          <pre class="lp-code">memory_store(
+  title="Use JWT RS256",
+  type="decision",
+  workspace="product"
+)</pre>
+        </article>
+        <article class="lp-step">
+          <span class="lp-step-num lp-drag-handle" aria-hidden="true" title="Drag to reorder">2</span>
+          <h3>It becomes a real file</h3>
+          <p>Content lands in private object storage as a Markdown file; the index makes it searchable in milliseconds.</p>
+          <pre class="lp-code">memories/9f2c…e1.md
+# Use JWT RS256
+RS256 with rotating keys…</pre>
+        </article>
+        <article class="lp-step">
+          <span class="lp-step-num lp-drag-handle" aria-hidden="true" title="Drag to reorder">3</span>
+          <h3>Every agent recalls it</h3>
+          <p>A new session in any tool starts warm — search returns the decision, its context, and its rationale.</p>
+          <pre class="lp-code">memory_search("jwt signing")
+→ Use JWT RS256 (decision)</pre>
+        </article>
+      </div>
+    </section>
+
+    <!-- Interactive demo -->
+    <section class="lp-section" id="demo" aria-labelledby="demo-title" data-reveal>
+      <p class="lp-eyebrow">Try it — fake data</p>
+      <h2 id="demo-title">Store it. Search it. Move it.</h2>
+      <p class="lp-lede">A miniature of the real flows. Everything here runs locally in your browser — nothing leaves this page.</p>
+      <div class="lp-demo">
+        <div class="lp-demo-panel">
+          <h3>Store a memory</h3>
+          <label class="field"><span class="field-label">Title</span>
+            <input class="input" id="demo-title-input" type="text" placeholder="e.g. Deploy Fridays after 4pm" />
+          </label>
+          <label class="field"><span class="field-label">Workspace</span>
+            <select class="select" id="demo-ws-input">
+              <option value="product">Product</option>
+              <option value="research">Research</option>
+              <option value="personal">Personal</option>
+              <option value="">Unassigned</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn--accent" id="demo-store">Store memory</button>
+          <p class="muted small" id="demo-store-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="lp-demo-panel">
+          <h3>Search memories</h3>
+          <label class="people-search">
+            <span class="people-search__icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></span>
+            <input class="people-search__input" id="demo-search" type="search" placeholder="Search title, workspace, tags…" autocomplete="off" aria-label="Search demo memories" />
+          </label>
+          <ul class="lp-demo-results" id="demo-results" aria-live="polite"></ul>
+        </div>
+        <div class="lp-demo-panel">
+          <h3>Workspaces</h3>
+          <p class="muted small">Drag results onto a workspace to move them — same gesture as the real app.</p>
+          <div class="lp-demo-ws" id="demo-ws-list"></div>
         </div>
       </div>
     </section>
 
-    <section class="helpv-card" id="lp-useful" aria-labelledby="lp-useful-title">
-      <h2 class="helpv-card-title" id="lp-useful-title">Why it helps</h2>
-      <div class="lp-benefits">
-        <div class="lp-benefit"><span>No more re-explaining</span><span class="muted small">New sessions start warm — agents recall the decisions, preferences, and project context you already recorded.</span></div>
-        <div class="lp-benefit"><span>Continuity across tools</span><span class="muted small">A decision captured by one agent is visible to every other agent — no more contradicting answers.</span></div>
-        <div class="lp-benefit"><span>Team memory, not private silos</span><span class="muted small">Everyone's agents share one searchable knowledge base, organized by project, agent, and visibility scope.</span></div>
-        <div class="lp-benefit"><span>Instant recall</span><span class="muted small">Search finds the right memory even when you forget the exact words it was stored under.</span></div>
+    <!-- Workspaces -->
+    <section class="lp-section" id="workspaces" aria-labelledby="ws-title" data-reveal>
+      <p class="lp-eyebrow">Organization</p>
+      <h2 id="ws-title">Workspaces keep teams from tripping over each other</h2>
+      <div class="lp-ws-stats" aria-label="Workspace totals">
+        <span class="chip chip-idle"><strong>2,285</strong> memories</span>
+        <span class="chip chip-idle"><strong>66</strong> workspaces</span>
+        <span class="chip chip-idle"><strong>1</strong> shared brain</span>
       </div>
-      <p class="lp-lede muted small">Setup guides, the API reference, and MCP setup live in the in-app Help tab once you sign in.</p>
+      <p class="muted small">Drag cards (or use ← → on the handle) to reorder them.</p>
+      <div class="lp-ws-grid" data-sortable>
+        <article class="lp-ws-card" tabindex="0" aria-label="Product workspace card. Use arrow keys on the handle to move.">
+          <div class="lp-ws-card-top">
+            <span class="lp-drag-handle" aria-hidden="true" title="Drag to reorder"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="4" r="1.4"/><circle cx="10.5" cy="4" r="1.4"/><circle cx="5.5" cy="8" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="5.5" cy="12" r="1.4"/><circle cx="10.5" cy="12" r="1.4"/></svg></span>
+            <span class="mem-org-color-dot" style="background:#5479c8" aria-hidden="true"></span>
+            <h3>Product</h3>
+            <span class="lp-ws-count">684 memories</span>
+          </div>
+          <p>Decisions, specs, and launch notes for the product team.</p>
+          <div class="lp-ws-actions">
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="open" data-ws-name="Product">Open</button>
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="merge" data-ws-name="Product">Merge…</button>
+          </div>
+        </article>
+        <article class="lp-ws-card" tabindex="0" aria-label="Research workspace card. Use arrow keys on the handle to move.">
+          <div class="lp-ws-card-top">
+            <span class="lp-drag-handle" aria-hidden="true" title="Drag to reorder"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="4" r="1.4"/><circle cx="10.5" cy="4" r="1.4"/><circle cx="5.5" cy="8" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="5.5" cy="12" r="1.4"/><circle cx="10.5" cy="12" r="1.4"/></svg></span>
+            <span class="mem-org-color-dot" style="background:#39876c" aria-hidden="true"></span>
+            <h3>Research</h3>
+            <span class="lp-ws-count">318 memories</span>
+          </div>
+          <p>Findings and references, scoped to the research agents.</p>
+          <div class="lp-ws-actions">
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="open" data-ws-name="Research">Open</button>
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="merge" data-ws-name="Research">Merge…</button>
+          </div>
+        </article>
+        <article class="lp-ws-card" tabindex="0" aria-label="Personal workspace card. Use arrow keys on the handle to move.">
+          <div class="lp-ws-card-top">
+            <span class="lp-drag-handle" aria-hidden="true" title="Drag to reorder"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="4" r="1.4"/><circle cx="10.5" cy="4" r="1.4"/><circle cx="5.5" cy="8" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="5.5" cy="12" r="1.4"/><circle cx="10.5" cy="12" r="1.4"/></svg></span>
+            <span class="mem-org-color-dot" style="background:#bd7931" aria-hidden="true"></span>
+            <h3>Personal</h3>
+            <span class="lp-ws-count">147 memories</span>
+          </div>
+          <p>Your own preferences and notes — visible only to your tokens.</p>
+          <div class="lp-ws-actions">
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="open" data-ws-name="Personal">Open</button>
+            <button type="button" class="btn btn--ghost btn--xs" data-ws-action="merge" data-ws-name="Personal">Merge…</button>
+          </div>
+        </article>
+      </div>
+      <ul class="lp-ws-features">
+        <li>
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.5 3.5h11l-4.2 4.8v3.9L6.7 13.7V8.3L2.5 3.5z"/></svg>
+          <span><strong>Filter by size</strong> — empty, small, or huge workspaces surface in one click.</span>
+        </li>
+        <li>
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4M8 6L3.5 10.2M8 6l4.5 4.2"/><path d="M2.5 12.5v1.2h11v-1.2"/></svg>
+          <span><strong>Merge with aliases</strong> — old slugs keep resolving after a merge.</span>
+        </li>
+        <li>
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M8 10.5L4.8 7.3M8 10.5l3.2-3.2"/><path d="M2.5 13.5h11"/></svg>
+          <span><strong>Drag memories</strong> — move notes between workspaces with one gesture.</span>
+        </li>
+      </ul>
     </section>
 
-    <section class="helpv-card" id="lp-private" aria-labelledby="lp-private-title">
-      <h2 class="helpv-card-title" id="lp-private-title">Private by design</h2>
-      <div class="lp-security">
-        <div class="lp-security-row"><span>Private storage</span><span class="muted small">Content stays in a private bucket; downloads use short-lived presigned URLs.</span></div>
-        <div class="lp-security-row"><span>Scoped tokens</span><span class="muted small">API tokens are PBKDF2-hashed and scoped — read-only or read-write, with optional IP allowlists.</span></div>
-        <div class="lp-security-row"><span>Audit trail</span><span class="muted small">Every store, search, and delete is written to an audit log.</span></div>
-        <div class="lp-security-row"><span>Fail closed</span><span class="muted small">Unauthenticated requests are denied by default; admin routes need the admin session.</span></div>
+    <!-- Private -->
+    <section class="lp-section" id="private" aria-labelledby="private-title" data-reveal>
+      <p class="lp-eyebrow">Trust</p>
+      <h2 id="private-title">Private by design</h2>
+      <div class="lp-security-grid">
+        <article class="lp-sec-card">
+          <h3>Private storage</h3>
+          <p>Content stays in a private bucket; downloads use short-lived presigned URLs.</p>
+        </article>
+        <article class="lp-sec-card">
+          <h3>Scoped tokens</h3>
+          <p>API tokens are hashed and scoped — read-only or read-write, with optional IP allowlists and workspace limits.</p>
+        </article>
+        <article class="lp-sec-card">
+          <h3>Audit trail</h3>
+          <p>Every store, search, and delete is written to an audit log.</p>
+        </article>
+        <article class="lp-sec-card">
+          <h3>Fail closed</h3>
+          <p>Unauthenticated requests are denied by default; admin routes need the admin session.</p>
+        </article>
       </div>
     </section>
 
-    <p class="helpv-foot muted small">Memex — one shared memory for every AI coding agent. Sign in to configure backends, manage tokens, and browse memories.</p>
+    <!-- Access / sign-in -->
+    <section class="lp-section lp-access" id="access" aria-labelledby="access-title" data-reveal>
+      <div class="lp-access-copy">
+        <p class="lp-eyebrow">Get started</p>
+        <h2 id="access-title">Sign in, or request access</h2>
+        <p>Admins sign in with a password. Agents and tools sign in with scoped API tokens. No account yet? Request access — an admin reviews every request.</p>
+        <ul class="lp-access-list">
+          <li><strong>Password</strong> — full admin UI: Configure, Users, Audit.</li>
+          <li><strong>API token</strong> — MCP + HTTP, scoped to exactly what an agent needs.</li>
+        </ul>
+      </div>
+      <form class="lp-access-form users-card" id="demo-access-form" novalidate>
+        <div class="lp-access-tabs users-tabs" role="tablist" aria-label="Access method">
+          <button type="button" class="users-tab is-on" id="access-tab-signin" data-access-tab="signin" role="tab" aria-selected="true" aria-controls="access-panel-signin">Sign in</button>
+          <button type="button" class="users-tab" id="access-tab-request" data-access-tab="request" role="tab" aria-selected="false" aria-controls="access-panel-request">Request access</button>
+        </div>
+        <div data-access-panel="signin" role="tabpanel" id="access-panel-signin" aria-labelledby="access-tab-signin">
+          <label class="field"><span class="field-label">Username</span><input class="input" name="username" type="text" placeholder="admin" autocomplete="username" /></label>
+          <label class="field"><span class="field-label">Password</span><input class="input" name="password" type="password" placeholder="••••••••" autocomplete="current-password" /></label>
+          <button type="submit" class="btn btn--accent lp-access-submit">Sign in</button>
+        </div>
+        <div data-access-panel="request" role="tabpanel" id="access-panel-request" aria-labelledby="access-tab-request" hidden>
+          <label class="field"><span class="field-label">Full name</span><input class="input" name="name" type="text" placeholder="Ada Palmer" autocomplete="name" /></label>
+          <label class="field"><span class="field-label">Email</span><input class="input" name="email" type="email" placeholder="ada@example.com" autocomplete="email" /></label>
+          <label class="field"><span class="field-label">What will you use it for?</span><input class="input" name="note" type="text" placeholder="one line — the admin reads this" /></label>
+          <button type="submit" class="btn btn--accent lp-access-submit">Send request</button>
+        </div>
+        <p class="muted small" id="demo-access-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <footer class="lp-foot">
+      <p>Memex — one shared memory for every AI coding agent.</p>
+      <p class="muted small">Sign in to configure backends, manage tokens, workspaces, and browse memories.</p>
+    </footer>
   </main>
 
+  <div class="toast-root" id="toast-root" aria-live="polite" aria-atomic="true"></div>
+
   <script>
-    // Sample-only: flip the theme attribute so dark mode is reviewable.
-    document.getElementById("demo-theme").addEventListener("click", () => {
+    // Sample-only interactions (fake data, no network).
+    const $ = (s, r = document) => r.querySelector(s);
+    const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+    $("#demo-theme").addEventListener("click", () => {
       const html = document.documentElement;
       html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+    });
+    $$("[data-scroll]").forEach((b) => b.addEventListener("click", () => {
+      document.querySelector(b.dataset.scroll)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+
+    // Access tabs
+    $$("[data-access-tab]").forEach((tab) => tab.addEventListener("click", () => {
+      $$("[data-access-tab]").forEach((t) => {
+        const on = t === tab;
+        t.classList.toggle("is-on", on);
+        t.setAttribute("aria-selected", String(on));
+      });
+      $$("[data-access-panel]").forEach((p) => { p.hidden = p.dataset.accessPanel !== tab.dataset.accessTab; });
+      $("#demo-access-status").textContent = "";
+    }));
+    $$("[data-access-tab]").forEach((tab, i, tabs) => tab.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      next.focus();
+      next.click();
+    }));
+    $("#demo-access-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const mode = $("[data-access-tab].is-on")?.dataset.accessTab;
+      const status = $("#demo-access-status");
+      status.textContent = mode === "request"
+        ? "✓ Request noted (demo) — an admin would review it in the access register."
+        : "Demo only — this sample never signs in. Production: /.";
+    });
+
+    // Demo store/search/workspace flows (fake data)
+    const WS = [
+      { slug: "product", name: "Product", color: "#5479c8" },
+      { slug: "research", name: "Research", color: "#39876c" },
+      { slug: "personal", name: "Personal", color: "#bd7931" },
+      { slug: "", name: "Unassigned", color: "var(--border-strong)" },
+    ];
+    let memories = [
+      { id: "m1", title: "Use JWT RS256 for API auth", ws: "product", tags: ["auth", "decision"] },
+      { id: "m2", title: "Churn analysis Q3 findings", ws: "research", tags: ["data"] },
+      { id: "m3", title: "Prefer dark mode by default", ws: "personal", tags: ["preference"] },
+      { id: "m4", title: "Keyboard shortcuts for the editor", ws: "", tags: ["ux"] },
+    ];
+    let seq = 5;
+    const wsName = (slug) => (WS.find((w) => w.slug === slug) || {}).name || "Unassigned";
+    const toast = (msg) => {
+      const el = document.createElement("div");
+      el.className = "toast toast--ok"; el.textContent = msg;
+      $("#toast-root").appendChild(el);
+      setTimeout(() => el.remove(), 3200);
+    };
+    const renderDemo = () => {
+      const q = ($("#demo-search").value || "").trim().toLowerCase();
+      const results = $("#demo-results");
+      results.replaceChildren(...memories
+        .filter((m) => !q || `${m.title} ${wsName(m.ws)} ${m.tags.join(" ")}`.toLowerCase().includes(q))
+        .map((m) => {
+          const li = document.createElement("li");
+          li.className = "lp-demo-result";
+          li.draggable = true;
+          li.dataset.id = m.id;
+          li.addEventListener("dragstart", (e) => {
+            if (e.target.closest(".lp-demo-move")) { e.preventDefault(); return; }
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", m.id);
+          });
+          const dot = document.createElement("span");
+          dot.className = "mem-org-color-dot";
+          dot.style.background = (WS.find((w) => w.slug === m.ws) || {}).color || "var(--border-strong)";
+          const moveSel = document.createElement("select");
+          moveSel.className = "select select--sm lp-demo-move";
+          moveSel.setAttribute("aria-label", `Move ${m.title} to workspace`);
+          WS.forEach((w) => {
+            const opt = document.createElement("option");
+            opt.value = w.slug;
+            opt.textContent = `→ ${w.name}`;
+            if (w.slug === m.ws) opt.disabled = true;
+            moveSel.appendChild(opt);
+          });
+          const placeholder = document.createElement("option");
+          placeholder.value = "__pick__";
+          placeholder.textContent = "Move to…";
+          placeholder.selected = true;
+          moveSel.prepend(placeholder);
+          moveSel.addEventListener("change", () => {
+            if (moveSel.value === "__pick__") return;
+            mem.ws = moveSel.value;
+            toast(`Moved to ${wsName(moveSel.value)}`);
+            renderDemo();
+          });
+          const main = document.createElement("span");
+          main.className = "lp-demo-result-main";
+          const title = document.createElement("strong");
+          title.textContent = m.title;
+          const meta = document.createElement("span");
+          meta.className = "muted small";
+          meta.textContent = `${wsName(m.ws)} · ${m.tags.map((t) => "#" + t).join(" ")}`;
+          main.append(title, meta);
+          li.append(dot, main, moveSel);
+          return li;
+        }));
+      if (!results.children.length) {
+        const li = document.createElement("li");
+        li.className = "muted small";
+        li.textContent = "No memories match. Store one to get started.";
+        results.appendChild(li);
+      }
+      const wsList = $("#demo-ws-list");
+      wsList.replaceChildren(...WS.map((w) => {
+        const el = document.createElement("div");
+        el.className = "lp-demo-ws-item";
+        el.dataset.ws = w.slug;
+        el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("is-drop-target"); });
+        el.addEventListener("dragleave", () => el.classList.remove("is-drop-target"));
+        el.addEventListener("drop", (e) => {
+          e.preventDefault();
+          el.classList.remove("is-drop-target");
+          const mem = memories.find((x) => x.id === e.dataTransfer.getData("text/plain"));
+          if (!mem) return;
+          mem.ws = w.slug;
+          toast(`Moved to ${w.name}`);
+          renderDemo();
+        });
+        const dot = document.createElement("span");
+        dot.className = "mem-org-color-dot";
+        dot.style.background = w.color;
+        const name = document.createElement("strong");
+        name.textContent = w.name;
+        const count = document.createElement("span");
+        count.className = "muted small";
+        count.textContent = String(memories.filter((m) => m.ws === w.slug).length);
+        el.append(dot, name, count);
+        return el;
+      }));
+    };
+    $("#demo-store").addEventListener("click", () => {
+      const titleEl = $("#demo-title-input");
+      const title = titleEl.value.trim();
+      const status = $("#demo-store-status");
+      if (!title) { status.textContent = "Add a title first."; titleEl.focus(); return; }
+      memories.unshift({ id: "m" + (seq++), title, ws: $("#demo-ws-input").value, tags: ["demo"] });
+      titleEl.value = "";
+      status.textContent = `Stored in ${wsName($("#demo-ws-input").value)}.`;
+      toast("Memory stored (demo)");
+      renderDemo();
+    });
+    // Scroll reveals (progressive enhancement: no-JS/reduced-motion stays visible).
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
+      document.documentElement.classList.add("js-reveal");
+      const revealIO = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add("is-revealed");
+          revealIO.unobserve(entry.target);
+        });
+      }, { threshold: 0.12, rootMargin: "0px 0px -8% 0px" });
+      $$("[data-reveal]").forEach((el, i) => {
+        el.style.setProperty("--reveal-delay", `${Math.min(i * 60, 240)}ms`);
+        revealIO.observe(el);
+      });
+    }
+
+    $$("[data-ws-action]").forEach((btn) => btn.addEventListener("click", () => {
+      const name = btn.dataset.wsName || "workspace";
+      toast(btn.dataset.wsAction === "merge"
+        ? `Merge ${name}… (demo — pick a destination in the real app)`
+        : `Opening ${name}… (demo)`);
+    }));
+
+    $("#demo-search").addEventListener("input", renderDemo);
+    renderDemo();
+
+    // Agent-session terminal: scripted store -> recall across tools (demo).
+    const TERM_SCRIPTS = {
+      claude: [
+        ["cmd", "$ claude — new session in product repo"],
+        ["dim", "Agent: storing today's decision…"],
+        ["cmd", 'memory_store(title="Use JWT RS256", type="decision", workspace="product")'],
+        ["dim", "✓ stored · memories/9f2c…e1.md"],
+        ["dim", "— session ends; context would be lost without Memex —"],
+        ["cmd", "$ codex — fresh session, same repo"],
+        ["cmd", 'memory_search("jwt signing")'],
+        ["dim", "→ Use JWT RS256 (decision, product)"],
+        ["dim", "  RS256 with rotating keys; HMAC rejected for public APIs."],
+        ["cmd", "Agent: applying the recorded decision — no re-briefing needed."],
+      ],
+      codex: [
+        ["cmd", "$ codex — new session in product repo"],
+        ["cmd", 'memory_search("deploy cadence")'],
+        ["dim", "→ Deploy Fridays after 4pm (preference, personal)"],
+        ["dim", "  Friday deploys wait until Monday unless urgent."],
+        ["cmd", "Agent: scheduling around the recorded preference."],
+        ["cmd", 'memory_store(title="Kafka partition plan", type="decision", workspace="product")'],
+        ["dim", "✓ stored · memories/41ab…77c.md"],
+      ],
+      copilot: [
+        ["cmd", "$ copilot — new session in product repo"],
+        ["cmd", 'memory_search("onboarding checklist")'],
+        ["dim", "→ Onboarding checklist v3 (reference, product)"],
+        ["dim", "  Accounts, keys, first PR within week one."],
+        ["cmd", "Agent: following the stored checklist step by step."],
+      ],
+    };
+    const termBody = $("#term-body");
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let termTimers = [];
+    let termAgent = "claude";
+    let termVisible = false;
+    const clearTermTimers = () => { termTimers.forEach(clearTimeout); termTimers = []; };
+    const renderTermFinal = (agent) => {
+      termBody.replaceChildren(...TERM_SCRIPTS[agent].map(([kind, text]) => {
+        const line = document.createElement("span");
+        line.className = `lp-term-line lp-term-line--${kind}`;
+        line.textContent = text;
+        return line;
+      }));
+    };
+    const runTerminal = (agent) => {
+      clearTermTimers();
+      termAgent = agent;
+      if (reduced) { renderTermFinal(agent); return; }
+      termBody.replaceChildren();
+      let delay = 350;
+      TERM_SCRIPTS[agent].forEach(([kind, text], idx) => {
+        const line = document.createElement("span");
+        line.className = `lp-term-line lp-term-line--${kind} lp-term-caret`;
+        termBody.appendChild(line);
+        const step = kind === "cmd" ? 14 : 5;
+        for (let i = 1; i <= text.length; i += 1) {
+          termTimers.push(setTimeout(() => { line.textContent = text.slice(0, i); }, delay));
+          delay += step;
+        }
+        termTimers.push(setTimeout(() => line.classList.remove("lp-term-caret"), delay));
+        delay += kind === "cmd" ? 650 : 320;
+        void idx;
+      });
+      termTimers.push(setTimeout(() => {
+        const lines = termBody.querySelectorAll(".lp-term-line");
+        lines[lines.length - 1]?.classList.add("lp-term-caret");
+      }, delay));
+    };
+    $$("[data-term-tab]").forEach((tab) => tab.addEventListener("click", () => {
+      $$("[data-term-tab]").forEach((t) => {
+        const on = t === tab;
+        t.classList.toggle("is-on", on);
+        t.setAttribute("aria-selected", String(on));
+      });
+      runTerminal(tab.dataset.termTab);
+    }));
+    $("#term-replay")?.addEventListener("click", () => runTerminal(termAgent));
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          termVisible = entry.isIntersecting;
+          if (termVisible && !termBody.children.length) runTerminal(termAgent);
+          if (!termVisible && !reduced) clearTermTimers();
+        });
+      }, { threshold: 0.25 }).observe(termBody);
+    }
+    if (reduced) renderTermFinal(termAgent);
+    else if (!("IntersectionObserver" in window)) runTerminal(termAgent);
+
+    // Movable cards: pointer drag-to-reorder + keyboard arrows (sample-only).
+    $$("[data-sortable]").forEach((container) => {
+      const items = () => [...container.children];
+      const moveItem = (item, delta) => {
+        const list = items();
+        const i = list.indexOf(item);
+        const j = i + delta;
+        if (i < 0 || j < 0 || j >= list.length) return false;
+        if (delta < 0) container.insertBefore(item, list[j]);
+        else container.insertBefore(item, list[j].nextSibling);
+        item.focus({ preventScroll: true });
+        return true;
+      };
+      items().forEach((item) => {
+        item.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowUp") { if (moveItem(item, -1)) e.preventDefault(); }
+          if (e.key === "ArrowRight" || e.key === "ArrowDown") { if (moveItem(item, 1)) e.preventDefault(); }
+        });
+        const handle = item.querySelector(".lp-drag-handle");
+        if (!handle) return;
+        handle.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          item.setPointerCapture?.(e.pointerId);
+          item.classList.add("is-dragging");
+          const move = (ev) => {
+            const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("article");
+            if (!target || target === item || !container.contains(target)) return;
+            const before = ev.clientX < target.getBoundingClientRect().left + target.offsetWidth / 2;
+            container.insertBefore(item, before ? target : target.nextSibling);
+          };
+          const up = () => {
+            document.removeEventListener("pointermove", move);
+            document.removeEventListener("pointerup", up);
+            item.classList.remove("is-dragging");
+            item.focus({ preventScroll: true });
+          };
+          document.addEventListener("pointermove", move);
+          document.addEventListener("pointerup", up);
+        });
+      });
     });
   </script>
 </body>

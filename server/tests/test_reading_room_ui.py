@@ -152,9 +152,10 @@ def test_app_js_landing_gating() -> None:
     js = _app_js()
     assert "function showLanding()" in js
     assert "function dismissLogin()" in js
-    # The sign-in modal opens only from the landing CTA (plus its definition
-    # and a comment) — never automatically on load, 401, or logout.
-    assert js.count("showLogin()") == 3
+    # The sign-in modal opens only from landing CTAs (hero, bottom CTA,
+    # masthead Get started, plus definition/comments) — never automatically
+    # on load, 401, or logout. Count grew with the editorial landing port.
+    assert js.count("showLogin()") == 5
     assert "checkAuth" in js and "showLanding();" in js
     assert '$("#landing-signin")?.addEventListener("click", () => showLogin());' in js
     assert '$("#login-dismiss")?.addEventListener("click", () => dismissLogin());' in js
