@@ -51,6 +51,7 @@ let memRouteOnly = { workspace: "", tags: [], tag_match: "any", sort: "", view: 
 // Context key of the last-requested result set; bulk selection is dropped
 // whenever it changes (workspace, filters, saved view, page, …).
 let memSelectionContext = null;
+const ORG = { api: false, ui: false, caps: {}, bootstrap: {}, failedIds: [], dialogAction: null };
 const organizationUI = {
   enabled: document.body?.dataset?.memoryOrgUi === "1",
   loaded: false,
@@ -164,148 +165,6 @@ function routeFromHash() {
     syncMemRoute({ replace: true });
     if (id) selectMemory(id);
   }
-}
-
-// ── Left sidebar menu + customization ───────────────────────────────────
-const MENU_KEY = "memory.menu.settings";
-const TAB_LABELS = {
-  dashboard: "Dashboard",
-  configure: "Configure",
-  memories: "Memories",
-  workspaces: "Workspaces",
-  tokens: "Users",
-  audit: "Audit",
-  skill: "Skill",
-  help: "Help",
-};
-const TAB_ICONS = {
-  dashboard: "⌂",
-  configure: "⚙",
-  memories: "☰",
-  workspaces: "▦",
-  tokens: "🔑",
-  audit: "🕘",
-  skill: "✦",
-  help: "?",
-};
-
-function getMenuHidden() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-    return Array.isArray(raw.hidden) ? raw.hidden : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveMenuHidden(hidden) {
-  const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-  raw.hidden = hidden;
-  localStorage.setItem(MENU_KEY, JSON.stringify(raw));
-}
-
-const MENU_MODES = ["both", "left", "top"];
-const MENU_MODE_LABELS = {
-  both: "Both (left + top)",
-  left: "Left sidebar only",
-  top: "Top tabs only",
-};
-
-function getMenuMode() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-    return MENU_MODES.includes(raw.mode) ? raw.mode : "top";
-  } catch {
-    return "top";
-  }
-}
-
-function saveMenuMode(mode) {
-  const raw = JSON.parse(localStorage.getItem(MENU_KEY) || "{}");
-  raw.mode = MENU_MODES.includes(mode) ? mode : "top";
-  localStorage.setItem(MENU_KEY, JSON.stringify(raw));
-}
-
-function applyMenuMode() {
-  document.body.dataset.menuMode = getMenuMode();
-}
-
-function renderMenu() {
-  const nav = $("#app-menu-nav");
-  if (!nav) return;
-  const hidden = getMenuHidden();
-  const visible = VALID_TABS
-    .filter((t) => t !== "workspaces" || organizationUI.enabled)
-    .filter((t) => !hidden.includes(t));
-  // Always keep at least one item so the menu is never empty.
-  const shown = visible.length ? visible : ["dashboard"];
-  nav.innerHTML = "";
-  shown.forEach((tab) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "app-menu-item" + (tab === currentTab ? " active" : "");
-    btn.dataset.tab = tab;
-    btn.innerHTML = `<span class="app-menu-ico" aria-hidden="true">${TAB_ICONS[tab] || ""}</span><span>${TAB_LABELS[tab] || tab}</span>`;
-    btn.addEventListener("click", () => activateTab(tab));
-    nav.appendChild(btn);
-  });
-}
-
-function updateMenuActive(name) {
-  $$(".app-menu-item").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === name);
-  });
-}
-
-function renderMenuSettings() {
-  const list = $("#menu-settings-list");
-  if (!list) return;
-  const hidden = getMenuHidden();
-  const mode = getMenuMode();
-  list.innerHTML = "";
-  // Navigation mode: left sidebar, top tabs, or both.
-  const modeWrap = document.createElement("div");
-  modeWrap.className = "menu-settings-mode";
-  modeWrap.innerHTML = `<div class="menu-settings-mode-title">Navigation</div>` +
-    MENU_MODES.map((m) =>
-      `<label class="menu-settings-item"><input type="radio" name="menu-mode" value="${m}" ${mode === m ? "checked" : ""}><span>${MENU_MODE_LABELS[m] || m}</span></label>`
-    ).join("");
-  modeWrap.querySelectorAll("input[name='menu-mode']").forEach((r) => {
-    r.addEventListener("change", () => {
-      if (r.checked) {
-        saveMenuMode(r.value);
-        applyMenuMode();
-      }
-    });
-  });
-  list.appendChild(modeWrap);
-  const sep = document.createElement("div");
-  sep.className = "menu-settings-sep";
-  sep.textContent = "Sections";
-  list.appendChild(sep);
-  VALID_TABS.forEach((tab) => {
-    const label = document.createElement("label");
-    label.className = "menu-settings-item";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = !hidden.includes(tab);
-    cb.dataset.tab = tab;
-    const span = document.createElement("span");
-    span.textContent = TAB_LABELS[tab] || tab;
-    label.append(cb, span);
-    label.addEventListener("change", () => {
-      const h = getMenuHidden();
-      if (cb.checked) {
-        const i = h.indexOf(tab);
-        if (i >= 0) h.splice(i, 1);
-      } else if (!h.includes(tab)) {
-        h.push(tab);
-      }
-      saveMenuHidden(h);
-      renderMenu();
-    });
-    list.appendChild(label);
-  });
 }
 
 // ── Toasts ───────────────────────────────────────────────────────────────
@@ -1055,14 +914,16 @@ function isNavTab(el) {
 
 function initTabs() {
   const tabs = $$(".tab").filter(isNavTab);
-  tabs.forEach((tab, i) => {
+  tabs.forEach((tab) => {
     tab.addEventListener("click", () => activateTab(tab.dataset.tab));
     // Arrow-key tablist navigation (WAI-ARIA tabs pattern).
     tab.addEventListener("keydown", (e) => {
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault();
+        const visibleTabs = tabs.filter((item) => item.getClientRects().length);
+        const index = visibleTabs.indexOf(tab);
         const dir = e.key === "ArrowRight" ? 1 : -1;
-        const next = tabs[(i + dir + tabs.length) % tabs.length];
+        const next = visibleTabs[(index + dir + visibleTabs.length) % visibleTabs.length];
         if (next) {
           next.focus();
           activateTab(next.dataset.tab);
@@ -1078,10 +939,23 @@ function syncChromeMetrics() {
   if (!header) return;
   const h = Math.ceil(header.getBoundingClientRect().height);
   document.documentElement.style.setProperty("--app-header-h", `${h}px`);
+  syncMoreNavigation();
+}
+
+function syncMoreNavigation() {
+  const more = $("#tabs-more");
+  if (!more) return;
+  const active = $$( ".tabs .tab[data-tab]" ).find((tab) => tab.dataset.tab === currentTab);
+  const inMore = !!active && !active.getClientRects().length && !active.classList.contains("hidden");
+  more.classList.toggle("tab--active", inMore);
+  const label = $("#tabs-more-label");
+  if (label) label.textContent = inMore ? active.querySelector(".tab-label").textContent : "More";
 }
 
 function activateTab(name) {
   currentTab = name;
+  const crumb = $("#workspace-current");
+  if (crumb) crumb.textContent = ({ dashboard: "Dashboard", configure: "Configure", memories: "Memories", tokens: "Users", audit: "Audit", skill: "Skill", help: "Help" })[name] || name;
   closeMemoryPreview();
   document.body.classList.toggle("tab-dashboard", name === "dashboard");
   document.body.classList.toggle("tab-memories", name === "memories");
@@ -1116,21 +990,19 @@ function activateTab(name) {
         `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
     }
   }
-  // Skill/Help are in the overflow menu on small screens (see reading-room.css @720px).
+  // Keep the overflow menu in sync with the selected section.
   const moreBtn = $("#tabs-more");
   const moreMenu = $("#tabs-more-menu");
   if (moreBtn) {
-    const overflowActive = name === "skill" || name === "help";
-    moreBtn.classList.toggle("tab--active", overflowActive);
     moreBtn.removeAttribute("aria-selected");
     moreBtn.setAttribute("aria-expanded", "false");
-    const moreLabel = $("#tabs-more-label");
-    if (moreLabel) {
-      moreLabel.textContent = name === "skill" ? "Skill" : name === "help" ? "Help" : "More";
-    }
+    syncMoreNavigation();
   }
   if (moreMenu) moreMenu.hidden = true;
-  updateMenuActive(name);
+  if (moreMenu) moreMenu.querySelectorAll("[data-tab]").forEach((item) => {
+    if (item.dataset.tab === name) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
   // Keep the URL in sync (don't re-route when we're already handling a hash).
   // Memories writes its own full-state hash from loadMemories().
   if (!isRouting && name !== "memories") setRoute(name, null, {}, { replace: false });
@@ -3878,25 +3750,29 @@ function renderDashboardStats(stats, err) {
   const grid = $("#dash-stats");
   if (!grid) return;
   grid.innerHTML = "";
-  const add = (value, label) => {
+  const add = (value, label, detail, icon) => {
     const item = document.createElement("div");
-    item.className = "dash-kpi-item stat-card";
-    item.innerHTML = `<div class="dash-kpi-body">
-        <span class="dash-kpi-value stat-value">${escapeHtml(String(value))}</span>
-        <span class="dash-kpi-label stat-label">${escapeHtml(label)}</span>
-      </div>`;
+    item.className = "workspace-metric";
+    item.innerHTML = `<span class="workspace-metric-icon" aria-hidden="true">${icon}</span>
+      <span class="workspace-metric-label">${escapeHtml(label)}</span>
+      <strong>${escapeHtml(String(value))}</strong>
+      <span class="workspace-metric-detail">${escapeHtml(detail)}</span>`;
     grid.appendChild(item);
   };
   if (!stats) {
-    add("—", err ? "Not configured" : "Total");
+    add("—", err ? "Stats unavailable" : "Total memories", "", "▤");
     renderDashboardCharts(null);
     return;
   }
   const active = Number(stats.active != null ? stats.active : stats.total) || 0;
   const archived = Number(stats.archived) || 0;
-  add(active.toLocaleString(), "Active");
-  add(archived.toLocaleString(), "Archived");
-  add((active + archived).toLocaleString(), "Total");
+  const decisions = Number((stats.by_type || {}).decision) || 0;
+  const spaces = ORG.ui && Array.isArray(ORG.bootstrap.workspaces)
+    ? ORG.bootstrap.workspaces.length
+    : Object.keys(stats.by_project || {}).filter((key) => key && !["null", "unset", "(unset)"].includes(key)).length;
+  add((active + archived).toLocaleString(), "Total memories", `${active.toLocaleString()} active · ${archived.toLocaleString()} archived`, "▤");
+  add(decisions.toLocaleString(), "Decisions", "Active decisions", "◇");
+  add(spaces.toLocaleString(), "Workspaces", "With memories", "▱");
   renderDashboardCharts(stats);
 }
 
@@ -4124,12 +4000,13 @@ function renderDashboardMemories(rows) {
     btn.type = "button";
     btn.className = "dash-feed-item";
     btn.dataset.id = r.id || "";
-    btn.innerHTML = `<span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
+    const icon = ({ task: "✓", decision: "◇", note: "▤", reference: "↗", code: "⌘", fact: "◉", preference: "♡", conversation: "◌" })[type] || "▤";
+    btn.innerHTML = `<span class="workspace-type-icon workspace-type-icon--${escapeHtml(type)}" aria-hidden="true">${icon}</span>
       <span class="dash-feed-body">
         <span class="dash-feed-title">${escapeHtml(title)}</span>
-        <span class="dash-feed-meta muted small">${escapeHtml([tags, r.agent, when].filter(Boolean).join(" · "))}</span>
+        <span class="dash-feed-meta">${escapeHtml([r.project || r.workspace_slug, type, tags].filter(Boolean).join(" · "))}</span>
       </span>
-      <span class="dash-feed-arrow" aria-hidden="true">→</span>`;
+      <span class="workspace-feed-date">${escapeHtml(when)}</span><span class="dash-feed-arrow" aria-hidden="true">›</span>`;
     btn.addEventListener("click", () => {
       activateTab("memories");
       selectMemory(r.id);
@@ -7945,10 +7822,47 @@ async function boot() {
   const tabsMore = $("#tabs-more");
   const tabsMoreMenu = $("#tabs-more-menu");
   if (tabsMore && tabsMoreMenu) {
+    const positionMoreMenu = () => {
+      const header = $(".app-header").getBoundingClientRect();
+      const button = tabsMore.getBoundingClientRect();
+      const width = tabsMoreMenu.getBoundingClientRect().width;
+      const left = Math.max(12, Math.min(button.left - header.left, header.width - width - 12));
+      tabsMoreMenu.style.left = `${left}px`;
+    };
     tabsMore.addEventListener("click", (e) => {
       e.stopPropagation();
       tabsMoreMenu.hidden = !tabsMoreMenu.hidden;
       tabsMore.setAttribute("aria-expanded", tabsMoreMenu.hidden ? "false" : "true");
+      if (!tabsMoreMenu.hidden) positionMoreMenu();
+    });
+    tabsMore.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown") return;
+      e.preventDefault();
+      tabsMoreMenu.hidden = false;
+      tabsMore.setAttribute("aria-expanded", "true");
+      positionMoreMenu();
+      Array.from(tabsMoreMenu.querySelectorAll("button")).find((b) => b.getClientRects().length)?.focus();
+    });
+    tabsMoreMenu.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        tabsMoreMenu.hidden = true;
+        tabsMore.setAttribute("aria-expanded", "false");
+        tabsMore.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const items = Array.from(tabsMoreMenu.querySelectorAll("button")).filter((b) => b.getClientRects().length);
+        const index = items.indexOf(document.activeElement);
+        items[(index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (!tabsMoreMenu.hidden) {
+        if (!tabsMore.getClientRects().length) {
+          tabsMoreMenu.hidden = true;
+          tabsMore.setAttribute("aria-expanded", "false");
+        } else positionMoreMenu();
+      }
     });
     tabsMoreMenu.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -7960,21 +7874,7 @@ async function boot() {
   }
 
   // Left sidebar menu + customization.
-  applyMenuMode();
-  renderMenu();
-  const menuCustomize = $("#menu-customize-btn");
-  if (menuCustomize) {
-    menuCustomize.addEventListener("click", () => {
-      renderMenuSettings();
-      $("#menu-settings-modal").classList.remove("hidden");
-    });
-  }
-  $$("[data-close-menu-settings]").forEach((el) => {
-    el.addEventListener("click", () => $("#menu-settings-modal").classList.add("hidden"));
-  });
-  if ($("#menu-settings-done")) {
-    $("#menu-settings-done").addEventListener("click", () => $("#menu-settings-modal").classList.add("hidden"));
-  }
+
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
@@ -7986,15 +7886,14 @@ async function boot() {
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      activateTab("memories");
-      $("#mem-query").focus();
+      $("#dash-search-input")?.focus();
+      return;
     }
     // `/` focuses search; `n` opens store; `j`/`k` move through the memory list.
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (e.key === "/") {
         e.preventDefault();
-        activateTab("memories");
-        $("#mem-query").focus();
+        $("#dash-search-input")?.focus();
       } else if (e.key.toLowerCase() === "n") {
         e.preventDefault();
         openStoreModal();
