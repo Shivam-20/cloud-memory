@@ -1009,3 +1009,55 @@ body.top-navigation #store-form > .actions {
     font-size: 16px;
   }
 }
+
+/* Consistent select controls across pages and dialogs */
+body.top-navigation select:not([multiple]):not([size]:not([size="1"])) {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px !important;
+  padding: 0 36px 0 12px !important;
+  border: 1px solid var(--nav-line) !important;
+  border-radius: 10px !important;
+  background-color: var(--nav-surface) !important;
+  background-image: linear-gradient(45deg, transparent 50%, var(--nav-muted) 50%),
+    linear-gradient(135deg, var(--nav-muted) 50%, transparent 50%) !important;
+  background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50% !important;
+  background-size: 5px 5px, 5px 5px !important;
+  background-repeat: no-repeat !important;
+  color: var(--nav-text) !important;
+  font: 500 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+  cursor: pointer;
+}
+body.top-navigation select:not([multiple]):not([size]:not([size="1"])):hover:not(:disabled) {
+  border-color: var(--nav-accent) !important;
+}
+body.top-navigation select:not([multiple]):not([size]:not([size="1"])):focus {
+  outline: none !important;
+  border-color: var(--nav-accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nav-accent) 22%, transparent) !important;
+}
+body.top-navigation select:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+body.top-navigation select option {
+  background: var(--nav-surface);
+  color: var(--nav-text);
+}
+@media (max-width: 600px) {
+  body.top-navigation select:not([multiple]):not([size]:not([size="1"])) {
+    font-size: 16px !important;
+    min-height: 44px !important;
+  }
+}
+@media (forced-colors: active) {
+  body.top-navigation select:not([multiple]):not([size]:not([size="1"])) {
+    -webkit-appearance: auto !important;
+    appearance: auto !important;
+    background-image: none !important;
+    border-color: ButtonText !important;
+  }
+}
