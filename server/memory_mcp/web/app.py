@@ -4446,6 +4446,7 @@ _ASSET_FILES = (
     "reading-room.css",
     "app.js",
     "memory-route-state.js",
+    "top-navigation.css",
     "sw.js",
     "manifest.webmanifest",
 )
