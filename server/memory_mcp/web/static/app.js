@@ -623,111 +623,6 @@ function renderAuthGate() {
   }
 }
 
-const LANDING_TERMINAL = {
-  claude: [
-    ["cmd", "$ claude — new session in product repo"],
-    ["dim", "Agent: storing today's decision…"],
-    ["cmd", 'memory_store(title="Use JWT RS256", type="decision", workspace="product")'],
-    ["dim", "✓ stored · memories/9f2c…e1.md"],
-    ["dim", "— session ends; context would be lost without Memex —"],
-    ["cmd", "$ codex — fresh session, same repo"],
-    ["cmd", 'memory_search("jwt signing")'],
-    ["dim", "→ Use JWT RS256 (decision, product)"],
-    ["dim", "  RS256 with rotating keys; HMAC rejected for public APIs."],
-    ["cmd", "Agent: applying the recorded decision — no re-briefing needed."],
-  ],
-  codex: [
-    ["cmd", "$ codex — new session in product repo"],
-    ["cmd", 'memory_search("deploy cadence")'],
-    ["dim", "→ Deploy Fridays after 4pm (preference, personal)"],
-    ["dim", "  Friday deploys wait until Monday unless urgent."],
-    ["cmd", "Agent: scheduling around the recorded preference."],
-    ["cmd", 'memory_store(title="Kafka partition plan", type="decision", workspace="product")'],
-    ["dim", "✓ stored · memories/41ab…77c.md"],
-  ],
-  copilot: [
-    ["cmd", "$ copilot — new session in product repo"],
-    ["cmd", 'memory_search("onboarding checklist")'],
-    ["dim", "→ Onboarding checklist v3 (reference, product)"],
-    ["dim", "  Accounts, keys, first PR within week one."],
-    ["cmd", "Agent: following the stored checklist step by step."],
-  ],
-};
-let landingTermTimers = [];
-let landingTermAgent = "claude";
-let landingRevealsWired = false;
-
-function landingTermClear() { landingTermTimers.forEach(clearTimeout); landingTermTimers = []; }
-function landingTermRenderFinal(agent) {
-  const body = $("#term-body");
-  if (!body) return;
-  body.replaceChildren(...LANDING_TERMINAL[agent].map(([kind, text]) => {
-    const line = document.createElement("span");
-    line.className = `lp-term-line lp-term-line--${kind}`;
-    line.textContent = text;
-    return line;
-  }));
-}
-function runLandingTerminal(agent) {
-  const body = $("#term-body");
-  if (!body) return;
-  landingTermAgent = agent;
-  landingTermClear();
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { landingTermRenderFinal(agent); return; }
-  body.replaceChildren();
-  let delay = 350;
-  LANDING_TERMINAL[agent].forEach(([kind, text]) => {
-    const line = document.createElement("span");
-    line.className = `lp-term-line lp-term-line--${kind} lp-term-caret`;
-    body.appendChild(line);
-    const step = kind === "cmd" ? 14 : 5;
-    for (let i = 1; i <= text.length; i += 1) {
-      landingTermTimers.push(setTimeout(() => { line.textContent = text.slice(0, i); }, delay));
-      delay += step;
-    }
-    landingTermTimers.push(setTimeout(() => line.classList.remove("lp-term-caret"), delay));
-    delay += kind === "cmd" ? 650 : 320;
-  });
-}
-function initLandingBehaviors() {
-  if (landingRevealsWired) return;
-  landingRevealsWired = true;
-  $$("[data-term-tab]").forEach((tab) => tab.addEventListener("click", () => {
-    $$("[data-term-tab]").forEach((t) => {
-      const on = t === tab;
-      t.classList.toggle("is-on", on);
-      t.setAttribute("aria-selected", String(on));
-    });
-    runLandingTerminal(tab.dataset.termTab);
-  }));
-  $("#term-replay")?.addEventListener("click", () => runLandingTerminal(landingTermAgent));
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) {
-    landingTermRenderFinal(landingTermAgent);
-    $$("[data-reveal]").forEach((el) => el.classList.add("is-revealed"));
-    return;
-  }
-  document.documentElement.classList.add("js-reveal");
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add("is-revealed");
-      if (entry.target.querySelector?.("#term-body") && !$("#term-body")?.children.length) runLandingTerminal(landingTermAgent);
-      io.unobserve(entry.target);
-    });
-  }, { threshold: 0.12, rootMargin: "0px 0px -8% 0px" });
-  $$("[data-reveal]").forEach((el, i) => {
-    el.style.setProperty("--reveal-delay", `${Math.min(i * 60, 240)}ms`);
-    io.observe(el);
-  });
-  const termEl = $("#term-body");
-  if (termEl) new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (entry.isIntersecting && !termEl.children.length) runLandingTerminal(landingTermAgent);
-      if (!entry.isIntersecting && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) landingTermClear();
-    });
-  }, { threshold: 0.25 }).observe(termEl);
-}
-
 function showLanding() {
   window.dispatchEvent(new Event("review-reset"));
   // Public front porch: hide the app chrome while signed out. Token-session
@@ -735,7 +630,6 @@ function showLanding() {
   const landing = $("#landing");
   if (landing) landing.classList.remove("hidden");
   document.body.classList.add("lp-gated");
-  initLandingBehaviors();
 }
 
 function hideLanding() {
@@ -753,6 +647,9 @@ function showLogin() {
   showLanding();
   const screen = $("#login-screen");
   if (screen) screen.classList.remove("hidden");
+  const landing = $("#landing");
+  if (landing) landing.inert = true; // the window is modal
+  $("#login-error")?.classList.add("hidden");
   AUTH.authenticated = false;
   updateAuthUI();
   renderAuthGate();
@@ -765,8 +662,9 @@ function dismissLogin() {
   // Close the modal without signing in — the landing stays up underneath.
   const screen = $("#login-screen");
   if (screen) screen.classList.add("hidden");
-  const pass = $("#login-password");
-  if (pass) pass.value = "";
+  const landing = $("#landing");
+  if (landing) landing.inert = false;
+  ["#login-password", "#login-token"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
   $("#landing-signin")?.focus();
 }
 
@@ -774,6 +672,8 @@ function hideLogin() {
   hideLanding();
   const screen = $("#login-screen");
   if (screen) screen.classList.add("hidden");
+  const landing = $("#landing");
+  if (landing) landing.inert = false;
   AUTH.authenticated = true;
   updateAuthUI();
 }
@@ -861,9 +761,10 @@ async function onLoginSubmit(e) {
     submit.disabled = false;
     if (probe.status !== 200 && probe.status !== 403) {
       localStorage.removeItem(API_TOKEN_STORAGE_KEY);
-      err.textContent = "Invalid or revoked token.";
+      err.textContent = probe.status === 401
+        ? "That token doesn't work. It may have expired or been paused."
+        : "Couldn't reach Memex. Try again in a minute.";
       err.classList.remove("hidden");
-      showToast("Invalid token", "err");
       return;
     }
     AUTH = { auth_enabled: true, authenticated: true, username: "token", kind: "token" };
@@ -875,7 +776,7 @@ async function onLoginSubmit(e) {
     return;
   }
   submit.disabled = true;
-  const { ok, data, error } = await api("/api/login", {
+  const { ok, data, error, status } = await api("/api/login", {
     method: "POST",
     body: {
       username: $("#login-username").value.trim(),
@@ -884,9 +785,11 @@ async function onLoginSubmit(e) {
   });
   submit.disabled = false;
   if (!ok) {
-    err.textContent = error || "Sign in failed.";
+    err.textContent = status === 401
+      ? "Wrong username or password."
+      : status === 0 ? "Couldn't reach Memex. Check your connection." : error || "Could not sign in. Try again.";
     err.classList.remove("hidden");
-    showToast(error || "Sign in failed", "err");
+    $("#login-password").select();
     return;
   }
   AUTH.auth_enabled = true;
@@ -1885,7 +1788,15 @@ function arvOpenModal(id) {
 }
 
 function arvCloseModals() {
+  const signup = $("#arv-signup");
+  const leavingSignup = !!signup && !signup.classList.contains("hidden");
   $$(".arv-scrim").forEach((s) => s.classList.add("hidden"));
+  if (leavingSignup) {
+    $("#landing").inert = false;
+    $("#arv-su-pw").value = "";
+    signupOpener?.focus?.();
+    signupOpener = null;
+  }
 }
 
 function openConfirmModal({ kind = "confirm", title = "", body = "", goLabel = "Confirm", onGo }) {
@@ -2154,47 +2065,56 @@ async function onRequestsPanelClick(ev) {
 }
 
 // ── Public signup (landing) ──────────────────────────────────────────────
+let signupOpener = null;
+
+function showSignupStep(sent) {
+  $("#arv-signup-title").textContent = sent ? "Request sent" : "Request access";
+  $("#arv-signup-ask").classList.toggle("hidden", sent);
+  $("#arv-signup-done").classList.toggle("hidden", !sent);
+  $("#arv-signup-error").classList.add("hidden");
+}
+
 function openSignupModal() {
-  const form = $("#arv-signup-form");
-  const done = $("#arv-signup-done");
-  const actions = $("#arv-signup-actions");
-  if (form) {
-    form.reset();
-    form.classList.remove("hidden");
-  }
-  if (done) done.classList.add("hidden");
-  if (actions) actions.classList.add("hidden");
+  signupOpener = document.activeElement;
+  $("#arv-signup-form").reset();
+  showSignupStep(false);
   arvOpenModal("arv-signup");
+  $("#landing").inert = true; // the window is modal
+  $("#arv-su-name").focus({ preventScroll: true });
 }
 
 async function onSignupSubmit(e) {
   e.preventDefault();
-  const val = (id) => ((document.getElementById(id) || {}).value || "").trim();
-  const body = {
-    username: val("arv-su-user"),
-    password: ($("#arv-su-pw") || {}).value || "",
-    full_name: val("arv-su-name"),
-    email: val("arv-su-email"),
-    note: val("arv-su-note"),
-  };
-  const { ok, error } = await api("/api/signup", { method: "POST", body });
-  const form = $("#arv-signup-form");
+  const val = (id) => (document.getElementById(id).value || "").trim();
+  const submit = $("#arv-signup-submit");
+  submit.disabled = true;
+  $("#arv-signup-error").classList.add("hidden");
+  const { ok, error, status } = await api("/api/signup", {
+    method: "POST",
+    body: {
+      username: val("arv-su-user"),
+      password: $("#arv-su-pw").value,
+      full_name: val("arv-su-name"),
+      email: val("arv-su-email"),
+      note: val("arv-su-note"),
+    },
+  });
+  submit.disabled = false;
   if (!ok) {
-    const errEl = $("#arv-signup-done");
-    if (errEl) {
-      errEl.textContent = `✗ ${error || "Request failed"}`;
-      errEl.classList.remove("hidden");
-    }
+    const box = $("#arv-signup-error");
+    box.textContent = status === 409
+      ? "That username is taken or already waiting for approval. Try another one."
+      : status === 0
+        ? "Couldn't reach Memex. Check your connection."
+        : status >= 500
+          ? "Couldn't send your request. Try again in a minute."
+          : error || "Couldn't send your request.";
+    box.classList.remove("hidden");
     return;
   }
-  if (form) form.classList.add("hidden");
-  const done = $("#arv-signup-done");
-  if (done) {
-    done.textContent = "✓ Request sent. An admin will approve it from the access register — you can sign in once approved.";
-    done.classList.remove("hidden");
-  }
-  const actions = $("#arv-signup-actions");
-  if (actions) actions.classList.remove("hidden");
+  $("#arv-su-pw").value = "";
+  showSignupStep(true);
+  $("#arv-signup-title").focus({ preventScroll: true });
 }
 
 async function onCreateToken(e) {
@@ -7089,6 +7009,22 @@ async function init() {
   $("#landing-getstarted")?.addEventListener("click", () => showLogin());
   $("#landing-signup-2")?.addEventListener("click", () => openSignupModal());
   $("#login-dismiss")?.addEventListener("click", () => dismissLogin());
+  // Request access works signed out, so it is bound here and never in boot().
+  $$(".arv-scrim").forEach((scrim) => {
+    scrim.addEventListener("click", (ev) => {
+      if (ev.target === scrim) arvCloseModals();
+    });
+  });
+  $$(".arv-close").forEach((b) => b.addEventListener("click", arvCloseModals));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") arvCloseModals();
+  });
+  if ($("#landing-signup")) $("#landing-signup").addEventListener("click", openSignupModal);
+  if ($("#arv-signup-form")) $("#arv-signup-form").addEventListener("submit", onSignupSubmit);
+  $("#arv-signup-signin")?.addEventListener("click", () => { arvCloseModals(); showLogin(); });
+  $("#login-request")?.addEventListener("click", () => { dismissLogin(); openSignupModal(); });
+  $("#login-screen")?.addEventListener("click", (e) => { if (e.target.id === "login-screen") dismissLogin(); });
+  $("#login-screen")?.addEventListener("keydown", (e) => { if (e.key === "Escape") dismissLogin(); });
   const authed = await checkAuth();
   if (!authed) return;
   await boot();
@@ -7422,16 +7358,6 @@ async function boot() {
       renderRegister();
     });
   }
-  // arv modal wiring
-  $$(".arv-scrim").forEach((scrim) => {
-    scrim.addEventListener("click", (ev) => {
-      if (ev.target === scrim) arvCloseModals();
-    });
-  });
-  $$(".arv-close").forEach((b) => b.addEventListener("click", arvCloseModals));
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") arvCloseModals();
-  });
   if ($("#arv-person-note-save")) $("#arv-person-note-save").addEventListener("click", onSaveUserNote);
   if ($("#arv-person-reset")) {
     $("#arv-person-reset").addEventListener("click", () => {
@@ -7466,9 +7392,6 @@ async function boot() {
       showToast(ok ? "Credentials copied" : "Copy failed", ok ? "ok" : "err");
     });
   }
-  // Public signup (landing CTA)
-  if ($("#landing-signup")) $("#landing-signup").addEventListener("click", openSignupModal);
-  if ($("#arv-signup-form")) $("#arv-signup-form").addEventListener("submit", onSignupSubmit);
   $("#tok-copy-secret").addEventListener("click", onCopyTokenSecret);
   $("#tok-copy-secret-again").addEventListener("click", onCopyTokenSecretAgain);
   if ($("#tok-copy-mcp")) {

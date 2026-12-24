@@ -145,7 +145,7 @@ def test_landing_section_exists() -> None:
     html = _index()
     assert 'id="landing"' in html
     assert 'id="landing-signin"' in html
-    assert "One shared memory for every AI coding" in html
+    assert "Your AI tools forget." in html and "Memex remembers." in html
 
 
 def test_landing_css_section_exists() -> None:
@@ -159,9 +159,9 @@ def test_app_js_landing_gating() -> None:
     assert "function showLanding()" in js
     assert "function dismissLogin()" in js
     # The sign-in modal opens only from landing CTAs (hero, bottom CTA,
-    # masthead Get started, plus definition/comments) — never automatically
+    # masthead, request window, plus definition/comments) — never automatically
     # on load, 401, or logout. Count grew with the editorial landing port.
-    assert js.count("showLogin()") == 5
+    assert js.count("showLogin()") == 6
     assert "checkAuth" in js and "showLanding();" in js
     assert '$("#landing-signin")?.addEventListener("click", () => showLogin());' in js
     assert '$("#login-dismiss")?.addEventListener("click", () => dismissLogin());' in js
@@ -195,7 +195,7 @@ def test_route_guard_and_logout_land_on_porch() -> None:
 def test_dismiss_login_returns_focus_to_landing_cta() -> None:
     js = _app_js()
     start = js.index("function dismissLogin")
-    block = js[start:js.index("}", start) + 1]
+    block = js[start:js.index("\n}\n", start)]
     assert '$("#landing-signin")?.focus();' in block
 
 
@@ -276,3 +276,46 @@ def test_org_library_is_memories_local_not_app_menu() -> None:
     js = _app_js()
     assert "await loadOrganizationUI();" in js
     assert 'id === "app-menu"' not in js
+
+
+def test_home_page_story_is_wired_and_honest() -> None:
+    section, js = _landing_section(), _app_js()
+    for name in ("landing-signin", "landing-signin-2", "landing-signup", "landing-signup-2", "landing-getstarted"):
+        assert section.count(f'id="{name}"') == 1
+        assert f'$("#{name}")' in js
+    for anchor in ("lp-flow", "lp-workspaces", "lp-private"):
+        assert f'href="#{anchor}"' in section and f'id="{anchor}"' in section
+    # Searches are not audited, so the page must not claim they are.
+    assert "every store, search" not in section.lower()
+    # Screen-reader-only text needs its hiding rule on the live page.
+    assert ".sr-only {" in (STATIC / "top-navigation.css").read_text(encoding="utf-8")
+
+
+def test_sign_in_window_matches_the_home_page() -> None:
+    html, js = _index(), _app_js()
+    window = html.split('id="login-screen"', 1)[1].split("<!-- Access register modals -->", 1)[0]
+    assert "Sign in to Memex" in window
+    for old in ("Agent Memory", "HttpOnly", "register"):
+        assert old not in window
+    assert 'id="login-token" type="password"' in window  # never show the secret
+    assert 'id="login-error" class="signin-error hidden" role="alert"' in window
+    assert "Wrong username or password." in js
+
+
+def test_request_access_window_matches_sign_in() -> None:
+    html, js = _index(), _app_js()
+    window = html.split('id="arv-signup"', 1)[1].split('id="org-dialog"', 1)[0]
+    assert 'class="signin"' in window and 'minlength="8"' in window
+    assert "register" not in window
+    flow = js[js.index("function openSignupModal"):js.index("async function onCreateToken")]
+    assert "access register" not in flow
+
+
+def test_public_windows_are_wired_before_sign_in() -> None:
+    """boot() only runs once signed in; visitors need these bound in init()."""
+    js = _app_js()
+    init = js[js.index("async function init() {"):js.index("async function boot() {")]
+    before_auth = init[:init.index("await checkAuth()")]
+    for binding in ('$("#landing-signup")', '$("#landing-signup-2")', '$("#landing-signin")',
+                    '$("#arv-signup-form")', '$("#arv-signup-signin")', '$$(".arv-close")', '$("#login-form")'):
+        assert binding in before_auth, binding

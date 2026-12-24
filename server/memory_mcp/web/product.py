@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .. import continuity, digest, retrieval, today
 from ..access import AccessDenied
+from ..config import ConfigError
 from ..store import StoreError, NotFound
 from ..r2 import R2Error
 
@@ -54,6 +55,8 @@ def register(app, store_factory, access_factory):
             return reply(200, **(result or {"empty": True}))
         except AccessDenied:
             return reply(403, error="Access denied")
+        except ConfigError:
+            return reply(503, error="Storage isn't set up yet. Open Settings to connect it.")
         except ValidationError:
             return reply(400, error="Invalid input")
         except ValueError as exc:

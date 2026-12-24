@@ -61,3 +61,13 @@ def test_drafts_are_private_and_need_write_access(store):
 
 def test_today_route_needs_read_scope():
     assert auth.required_scope("GET", "/api/today") == "memory:read"
+
+
+def test_today_without_storage_is_a_clear_message(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from memory_mcp.web import app as app_mod
+
+    monkeypatch.setenv("MEMORY_CONFIG_DIR", str(tmp_path))
+    response = TestClient(app_mod.app, raise_server_exceptions=False).get("/api/today")
+    assert response.status_code == 503
+    assert "Storage isn't set up yet" in response.json()["error"]
