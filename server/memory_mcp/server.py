@@ -27,6 +27,7 @@ from .access import (
     memory_write_owner,
 )
 from .config import Config, ConfigError
+from .retrieval import observed
 from . import organization
 from .organization_service import OrganizationService, OrganizationServiceError
 from .store import MemoryStore, NotFound
@@ -116,6 +117,9 @@ def create_server() -> MCPServer:
         agent: Optional[str] = None,
         source: Optional[str] = None,
         workspace: Optional[str] = None,
+        importance: Optional[str] = None,
+        pinned: Optional[bool] = None,
+        expires_at: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Store a new memory. Writes a .md file to R2 and indexes it in MongoDB.
@@ -130,6 +134,9 @@ def create_server() -> MCPServer:
             project: Legacy workspace identifier; clients may not provide conflicting project and workspace values. Omit both to leave the memory unassigned (local CLI may infer its cwd workspace).
             agent: Which tool/agent is writing (e.g. "claude").
             source: Origin URL or file path.
+            importance: normal, important or critical for context ranking.
+            pinned: Include in the workspace pin budget even without a task match.
+            expires_at: ISO 8601 timestamp with timezone. Mongo TTL removes expired records.
             metadata: Freeform key/value extras.
         Returns the created memory (JSON).
         """
@@ -157,11 +164,27 @@ def create_server() -> MCPServer:
                 workspace=workspace,
                 agent=agent,
                 source=source,
+                importance=importance, pinned=pinned, expires_at=expires_at,
                 metadata=metadata,
                 owner=memory_write_owner(identity),
                 access=_access_context(),
             )
         )
+
+    @mcp.tool()
+    def memory_context(
+        task: str, workspace: Optional[str] = None, project: Optional[str] = None,
+        token_budget: int = 3000,
+    ) -> str:
+        """Get cited, untrusted excerpts for a task. Specify workspace or legacy project.
+        Local stdio can omit both to use a repository binding in the server working directory.
+        Budget is 256–16000 UTF-8 bytes, a conservative token bound.
+        """
+        from .context import build_context
+        access = _access_context()
+        return _json(build_context(_store_obj(), task, workspace=workspace,
+                                   project=project, token_budget=token_budget, access=access,
+                                   client="mcp", local_selection=not remote_identity()))
 
     # ── memory_search ────────────────────────────────────────────────
     @mcp.tool()
@@ -194,23 +217,23 @@ def create_server() -> MCPServer:
         if mode_v not in ("keyword", "semantic", "hybrid"):
             mode_v = "hybrid"
         identity = _require_identity()
-        return _json(
-            _store_obj().search(
-                query,
-                tags=tags,
-                scope=scope,
-                project=project,
-                workspace=workspace,
-                tag_match=tag_match,
-                type=type,
-                limit=limit,
-                mode=mode_v,
-                include_archived_workspaces=include_archived_workspaces,
-                owner=memory_owner(identity),
-                constraint=memory_constraint(identity),
-                access=_access_context(),
-            )
+        store = _store_obj()
+        rows = store.search(
+            query,
+            tags=tags,
+            scope=scope,
+            project=project,
+            workspace=workspace,
+            tag_match=tag_match,
+            type=type,
+            limit=limit,
+            mode=mode_v,
+            include_archived_workspaces=include_archived_workspaces,
+            owner=memory_owner(identity),
+            constraint=memory_constraint(identity),
+            access=_access_context(),
         )
+        return _json(observed(store, rows, _access_context(), "mcp", "search"))
 
     # ── memory_get ───────────────────────────────────────────────────
     @mcp.tool()
@@ -222,7 +245,9 @@ def create_server() -> MCPServer:
             include_content: If False, return metadata only (no R2 fetch).
         """
         store, _doc, _identity = _visible_memory(memory_id)
-        return _json(store.get(memory_id, include_content=include_content, access=_access_context()))
+        doc = store.get(memory_id, include_content=include_content, access=_access_context())
+        observed(store, [doc], _access_context(), "mcp", "get")
+        return _json(doc)
 
     # ── memory_download ──────────────────────────────────────────────
     @mcp.tool()
@@ -250,10 +275,15 @@ def create_server() -> MCPServer:
         workspace: Optional[str] = None,
         agent: Optional[str] = None,
         source: Optional[str] = None,
+        importance: Optional[str] = None,
+        pinned: Optional[bool] = None,
+        expires_at: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Update an existing memory. Rewrites the R2 .md and updates the index.
 
+        Set importance to normal, important or critical, pinned to true or false,
+        and expires_at to an ISO 8601 timestamp with timezone for temporary memories.
         Only provided fields are changed; omitted fields keep their current value. Workspace changes require access to the target workspace and memory:write; project remains the compatibility field.
         """
         store, doc, identity = _visible_memory(memory_id)
@@ -284,6 +314,7 @@ def create_server() -> MCPServer:
                 workspace=workspace,
                 agent=agent,
                 source=source,
+                importance=importance, pinned=pinned, expires_at=expires_at,
                 metadata=metadata,
                 access=_access_context(),
             )
@@ -333,16 +364,16 @@ def create_server() -> MCPServer:
             limit: Max results (1–500, default 50).
         """
         identity = _require_identity()
-        return _json(
-            _store_obj().list(
-                tags=tags, tag_match=tag_match, scope=scope, project=project, workspace=workspace, type=type,
-                status=status, limit=limit,
-                include_archived_workspaces=include_archived_workspaces,
-                owner=memory_owner(identity),
-                constraint=memory_constraint(identity),
-                access=_access_context(),
-            )
+        store = _store_obj()
+        rows = store.list(
+            tags=tags, tag_match=tag_match, scope=scope, project=project, workspace=workspace, type=type,
+            status=status, limit=limit,
+            include_archived_workspaces=include_archived_workspaces,
+            owner=memory_owner(identity),
+            constraint=memory_constraint(identity),
+            access=_access_context(),
         )
+        return _json(observed(store, rows, _access_context(), "mcp", "list"))
 
     # ── memory_stats ─────────────────────────────────────────────────
     @mcp.tool()
@@ -496,6 +527,9 @@ def create_server() -> MCPServer:
     def memory_view_delete(view_id: str) -> str:
         """Delete an owned private view; requires MEMORY_ORG_API=1, and shared views additionally require workspace:manage."""
         return _json(_organization_service().delete_view(view_id))
+
+    from . import product_tools
+    product_tools.register(mcp, _store_obj, _access_context, _json)
 
     # ── Tool Change Capability & Notifications ───────────────────────
     # Advertise tools.listChanged per MCP specification and provide

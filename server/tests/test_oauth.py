@@ -852,3 +852,95 @@ def test_token_lockout_never_blocks_authorize(client, monkeypatch) -> None:
     verifier = secrets.token_urlsafe(48)
     tokens = _token(client, client_id, _code(client, client_id, verifier), verifier)
     assert tokens["access_token"]
+
+
+@pytest.mark.parametrize("uri,allowed", [
+    ("https://claude.ai/api/mcp/auth_callback", True),
+    ("https://chatgpt.com/connector_platform_oauth_redirect", True),
+    ("https://chatgpt.com/connector/oauth/abc_123-X", True),
+    ("https://claude.ai/other", False),
+    ("https://claude.ai/api/mcp/auth_callback?next=x", False),
+    ("https://claude.ai.evil.example/api/mcp/auth_callback", False),
+    ("https://chatgpt.com/connector/oauth/a/b", False),
+    ("https://chatgpt.com/connector/oauth/", False),
+    ("http://chatgpt.com/connector_platform_oauth_redirect", False),
+])
+def test_hosted_assistant_callbacks(client, uri, allowed) -> None:
+    response = client.post(
+        "/oauth/register", json={"client_name": "assistant", "redirect_uris": [uri]}
+    )
+    assert response.status_code == (201 if allowed else 400), response.text
+
+
+@pytest.mark.parametrize("uri", [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://chatgpt.com/connector/oauth/cb1",
+])
+def test_hosted_assistant_full_flow(client, uri) -> None:
+    """Register, sign in, exchange, then call MCP at the advertised URL."""
+    meta = client.get("/.well-known/oauth-authorization-server").json()
+    assert meta["authorization_response_iss_parameter_supported"] is True
+    client_id = _register(client, redirect=uri)
+    verifier = secrets.token_urlsafe(48)
+    params = {**_authorize_params(client_id, verifier), "redirect_uri": uri}
+    page = client.get("/oauth/authorize", params=params)
+    assert urllib.parse.urlsplit(uri).hostname in page.text
+    assert page.headers["x-frame-options"] == "DENY"
+    # Denying must identify the issuer too (RFC 9207).
+    assert "error=access_denied" in page.text
+    assert "iss=" + urllib.parse.quote_plus(BASE) in page.text
+
+    done = client.post(
+        "/oauth/authorize",
+        data={**params, "username": ADMIN_USER, "password": os.environ["MEMORY_ADMIN_PASSWORD"]},
+        follow_redirects=False,
+    )
+    assert done.status_code == 302, done.text
+    assert done.headers["location"].startswith(uri + "?")
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(done.headers["location"]).query))
+    assert query["iss"] == meta["issuer"]
+    assert query["state"] == "s1"
+
+    issued = client.post("/oauth/token", data={
+        "grant_type": "authorization_code", "client_id": client_id, "code": query["code"],
+        "redirect_uri": uri, "code_verifier": verifier, "resource": RESOURCE,
+    })
+    assert issued.status_code == 200, issued.text
+
+    # The exact advertised resource URL answers without a redirect.
+    response = client.post(
+        "/api/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"}}},
+        headers={
+            "Authorization": "Bearer " + issued.json()["access_token"],
+            "Accept": "application/json, text/event-stream",
+            "Host": "127.0.0.1:8787",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["serverInfo"]
+
+
+def test_loopback_redirect_ignores_port_only(client) -> None:
+    client_id = _register(client, redirect="http://localhost:3118/callback")
+    params = _authorize_params(client_id, secrets.token_urlsafe(48))
+    for uri, status in (
+        ("http://localhost:59999/callback", 200),
+        ("http://localhost/callback", 200),
+        ("http://localhost:59999/other", 400),
+        ("http://127.0.0.1:3118/callback", 400),
+        ("http://localhost:bad/callback", 400),
+        ("https://evil.example/callback", 400),
+    ):
+        response = client.get("/oauth/authorize", params={**params, "redirect_uri": uri})
+        assert response.status_code == status, uri
+
+
+def test_invalid_authorize_is_readable_in_a_browser(client) -> None:
+    page = client.get("/oauth/authorize", headers={"Accept": "text/html"})
+    assert page.status_code == 400
+    assert "no longer valid" in page.text
+    assert client.get("/oauth/authorize").json()["error"] == "invalid_request"

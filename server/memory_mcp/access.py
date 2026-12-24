@@ -473,3 +473,53 @@ class MemoryAccessContext:
                 raise AccessDenied("Forbidden: tag filter is not allowed")
         if scope and allowed_scopes and scope not in allowed_scopes:
             raise AccessDenied("Forbidden: scope filter is not allowed")
+
+
+def collaboration_principal(identity: Any) -> Optional[str]:
+    """A delegated API token retains its source, never its creator's identity."""
+    kind = getattr(identity, "kind", None)
+    token_id = getattr(identity, "token_id", None)
+    if kind in {"token", "oauth"} and token_id:
+        return f"token:{token_id}"
+    if kind in {"user", "admin"}:
+        return getattr(identity, "principal_id", None)
+    return None
+
+
+PROTECTED_SCOPES = {
+    "read": "memory:read", "search": "memory:read", "export": "memory:read",
+    "create": "memory:write", "update": "memory:write", "archive": "memory:write",
+    "preview-share": "memory:write", "share": "memory:write", "delete": "memory:delete",
+}
+
+
+def protected_denial(access: MemoryAccessContext, operation: str, doc: dict,
+                     role: Optional[str], *, legacy: bool = False) -> Optional[str]:
+    """The simulator and enforcement evaluate the same immutable resource view."""
+    scope = PROTECTED_SCOPES[operation]
+    identity = access.identity
+    principal = collaboration_principal(identity)
+    if not principal:
+        return "identity"
+    try:
+        access.assert_access(doc, scope=scope)
+        if operation in {"create", "update", "preview-share", "share"}:
+            access.assert_write(doc)
+        if operation in {"preview-share", "share"}:
+            access.require("memory:read")
+    except AccessDenied:
+        return "credential"
+    if doc.get("archived") and operation == "search":
+        return "archived"
+    if legacy:
+        return None
+    if role not in {"viewer", "editor", "manager"}:
+        return "membership"
+    if role == "viewer" and scope != "memory:read":
+        return "role"
+    if doc.get("visibility") == "personal":
+        if principal.startswith("token:") or doc.get("creator") != principal:
+            return "personal"
+    elif doc.get("visibility") != "shared" or operation in {"preview-share", "share"}:
+        return "visibility"
+    return None

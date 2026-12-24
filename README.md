@@ -372,3 +372,11 @@ pytest
 ## License
 
 [MIT](LICENSE) — free to use, modify, and distribute.
+
+### Context and workspace review
+
+Use `memory context "your task" --workspace alpha` for a cited brief, or bind the checkout with `memory workspace-bind alpha`. MCP clients can call `memory_context`, save reviewed checkpoints with `memory_handoff_save`, and resume them in another client using the same principal. [Setup and workflows](references/continuity.md).
+
+The web UI's Workspace review opens context, handoffs, quality queues, capture drafts, daily reports and protected collaboration. These use the current session's permissions. [Release verification and configuration](references/production-readiness.md) cover background digest generation, bounded opt-in reranking, native capture clients and protected-data recovery.
+
+Private records and derived summaries use separate access-controlled storage. Use the [encrypted operator backup](references/system-backup.md) for complete recovery. Ordinary ZIP and Markdown exports cover ordinary memories.

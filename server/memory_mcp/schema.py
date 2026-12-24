@@ -61,6 +61,8 @@ FRONTMATTER_KEYS = (
     "created_at",
     "updated_at",
     "expires_at",
+    "importance",
+    "pinned",
 )
 
 
@@ -97,6 +99,8 @@ def render_markdown(meta: Dict[str, Any], body: str) -> str:
         val = meta[key]
         if val is None:
             lines.append(f"{key}: null")
+        elif isinstance(val, bool):
+            lines.append(f"{key}: {str(val).lower()}")
         elif isinstance(val, list):
             joined = ", ".join(_fmt_scalar(v) for v in val)
             lines.append(f"{key}: [{joined}]")
@@ -126,7 +130,8 @@ def parse_markdown(text: str) -> tuple[Dict[str, Any], str]:
                 key, _, raw = line.partition(":")
                 key = key.strip()
                 raw = raw.strip()
-                meta[key] = _parse_scalar(raw)
+                meta[key] = (raw == "true" if key == "pinned" and raw in ("true", "false")
+                             else _parse_scalar(raw))
     return meta, body
 
 
@@ -258,6 +263,9 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = dict(v)
         else:
             out[k] = v
+    if "r2_key" in doc:
+        out.setdefault("importance", "normal")
+        out.setdefault("pinned", False)
     if out.get("version") is None:
         out["version"] = 1
     return out

@@ -11,6 +11,130 @@
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
 </head>
 <body class="density-comfortable sample-home">
+  <div id="workspace-preview" data-layout="top" data-skin="light">
+    <div class="wp-toolbar">
+      <div class="wp-toolbar-label"><span class="wp-preview-dot"></span> Design preview</div>
+      <div class="wp-options" role="group" aria-label="Dashboard layout">
+        <button type="button" data-wp-layout="sidebar" aria-pressed="false">Sidebar</button>
+        <button type="button" data-wp-layout="top" aria-pressed="true">Top navigation</button>
+        <button type="button" data-wp-layout="split" aria-pressed="false">Split view</button>
+      </div>
+      <button type="button" class="wp-tool-button" id="wp-theme">Dark mode</button>
+      <button type="button" class="wp-tool-button" id="wp-legacy">Earlier preview</button>
+    </div>
+    <div class="wp-shell">
+      <aside class="wp-sidebar">
+        <div class="wp-brand"><span class="wp-logo" aria-hidden="true">✳</span><span>Memex<small>Memory workspace</small></span></div>
+        <nav class="wp-nav" aria-label="Preview sections">
+          <span class="wp-nav-label">Workspace</span>
+          <button type="button" data-wp-page="Overview" aria-current="page"><span aria-hidden="true">▦</span> Overview</button>
+          <button type="button" data-wp-page="Memories"><span aria-hidden="true">▤</span> Memories <b id="wp-nav-count">18</b></button>
+          <button type="button" data-wp-page="Workspaces"><span aria-hidden="true">▱</span> Workspaces</button>
+          <button type="button" data-wp-page="Activity"><span aria-hidden="true">◷</span> Activity</button>
+        </nav>
+        <div class="wp-sidebar-foot"><span class="wp-avatar">D</span><span>Demo workspace<small>Personal space</small></span></div>
+      </aside>
+      <div class="wp-main">
+        <div class="wp-topbar">
+          <div class="wp-crumb">Workspace <span>/</span> <strong id="wp-current">Overview</strong></div>
+          <label class="wp-search"><span aria-hidden="true">⌕</span><input id="wp-search" type="search" placeholder="Search memories…" aria-label="Search demo memories"><kbd>/</kbd></label>
+        </div>
+        <main class="wp-content" id="wp-content"></main>
+      </div>
+    </div>
+    <dialog class="wp-dialog" id="wp-dialog" aria-labelledby="wp-dialog-title">
+      <form id="wp-form">
+        <div class="wp-dialog-head"><h2 id="wp-dialog-title">New memory</h2><button type="button" id="wp-close" aria-label="Close">×</button></div>
+        <label>Title<input id="wp-title" required maxlength="100"></label>
+        <label>Type<select id="wp-type"><option>note</option><option>task</option><option>decision</option><option>fact</option><option>reference</option><option>code</option><option>preference</option><option>conversation</option></select></label>
+        <label>Workspace<select id="wp-space"><option>Atlas</option><option>Platform</option><option>Insights</option><option>Billing</option><option>Personal</option></select></label>
+        <label>Content<textarea id="wp-body" required rows="4"></textarea></label>
+        <button class="wp-primary" type="submit">Save demo memory</button>
+      </form>
+    </dialog>
+    <script>
+      (() => {
+        const root = document.querySelector('#workspace-preview');
+        const q = s => root.querySelector(s);
+        const qa = s => Array.from(root.querySelectorAll(s));
+        const entries = [
+          ['Launch checklist','task','Atlas','Review onboarding copy and prepare release notes.'],
+          ['API pagination guide','reference','Platform','List endpoints return a cursor for the next page.'],
+          ['Analytics event naming','decision','Insights','Use object_action names for events.'],
+          ['Design review feedback','conversation','Atlas','Increase spacing in the account setup form.'],
+          ['Cache configuration','code','Platform','Cache settings for 60 seconds and invalidate after writes.'],
+          ['Retention dashboard task','task','Insights','Add a weekly retention chart.'],
+          ['Weekly planning notes','note','Atlas','Prioritize onboarding and support feedback.'],
+          ['Deployment regions','fact','Platform','Staging runs in the EU region.'],
+          ['Report export format','decision','Insights','Provide CSV exports with ISO 8601 timestamps.'],
+          ['Use PostgreSQL for billing','decision','Billing','Transactions keep ledger updates consistent.'],
+          ['Customer interview notes','conversation','Atlas','Customers asked for simpler setup.'],
+          ['Incident response runbook','reference','Platform','Check health and notify the on-call engineer.'],
+          ['Improve empty states','task','Atlas','Add helpful examples to empty project views.'],
+          ['Queue retry policy','code','Platform','Retry transient failures with exponential backoff.'],
+          ['Dashboard refresh interval','fact','Insights','The overview refreshes every five minutes.'],
+          ['Prefer concise summaries','preference','Personal','Keep updates short and include links.'],
+          ['Service naming preference','preference','Personal','Use clear service names.'],
+          ['Release retrospective','note','Atlas','Schedule accessibility review earlier next time.']
+        ].map((r,i) => ({title:r[0], type:r[1], space:r[2], body:r[3], day:i < 4 ? 'Today' : i < 10 ? 'Yesterday' : 'This week'}));
+        let page = 'Overview';
+        let filter = '';
+        const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const row = (m,i) => `<button class="wp-row" type="button" data-wp-item="${entries.indexOf(m)}"><span class="wp-type-icon wp-${esc(m.type)}" aria-hidden="true">${({task:'✓',decision:'◇',note:'▤',reference:'↗',code:'⌘',fact:'◉',preference:'♡',conversation:'◌'})[m.type] || '▤'}</span><span class="wp-row-text"><strong>${esc(m.title)}</strong><small>${esc(m.space)} · ${esc(m.type)}</small></span><span class="wp-date">${esc(m.day)}</span><span aria-hidden="true" class="wp-chevron">›</span></button>`;
+        const heading = (title, sub) => `<div class="wp-heading"><div><div class="wp-eyebrow">MEMORY WORKSPACE</div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><button class="wp-primary" type="button" data-wp-new>＋ New memory</button></div>`;
+        function render() {
+          q('#wp-current').textContent = page;
+          q('#wp-nav-count').textContent = entries.length;
+          qa('[data-wp-page]').forEach(b => { if(b.dataset.wpPage === page) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
+          const content = q('#wp-content');
+          if (page === 'Overview') {
+            const metrics = [['Total memories',entries.length,'All active records','▤'],['Decisions',entries.filter(m=>m.type==='decision').length,'Recorded decisions','◇'],['Workspaces',new Set(entries.map(m=>m.space)).size,'Including personal','▱']];
+            content.innerHTML = heading('Overview','A clear view of your shared memory.') +
+              `<div class="wp-metrics">${metrics.map(m=>`<div class="wp-metric"><span class="wp-metric-icon">${m[3]}</span><small>${m[0]}</small><strong>${m[1]}</strong><span>${m[2]}</span></div>`).join('')}</div>` +
+              `<div class="wp-grid"><section class="wp-card wp-recent"><div class="wp-card-head"><div><h2>Recent memories</h2><p>Latest additions across your workspace</p></div><button type="button" class="wp-link" data-wp-page="Memories">View all →</button></div><div class="wp-list">${entries.slice(0,6).map(row).join('')}</div></section>` +
+              `<div class="wp-aside"><section class="wp-card"><div class="wp-card-head"><div><h2>By type</h2><p>Memory distribution</p></div></div><div class="wp-bars">${['note','task','decision','fact','reference','code','preference','conversation'].map(t=>{const n=entries.filter(m=>m.type===t).length;return `<div class="wp-bar-row"><span>${t}</span><div class="wp-track"><i style="width:${n/Math.max(1,entries.length)*100}%"></i></div><b>${n}</b></div>`}).join('')}</div></section>` +
+              `<section class="wp-card wp-health"><div class="wp-card-head"><div><h2>System status</h2><p>Demo environment</p></div></div><div class="wp-health-line"><span class="wp-ok-dot"></span> Local store <b>Healthy</b></div><div class="wp-health-line"><span class="wp-ok-dot"></span> API <b>Healthy</b></div></section></div></div>`;
+          } else if (page === 'Workspaces') {
+            content.innerHTML = heading('Workspaces','Browse memories by workspace.') + `<div class="wp-space-grid">${Array.from(new Set(entries.map(m=>m.space))).map(s=>`<button type="button" class="wp-card wp-space-card" data-wp-space="${esc(s)}"><span class="wp-metric-icon">▱</span><strong>${esc(s)}</strong><small>${entries.filter(m=>m.space===s).length} memories</small></button>`).join('')}</div>`;
+          } else {
+            const query = q('#wp-search').value.toLowerCase().trim();
+            const shown = entries.filter(m=>(!filter || m.space===filter) && (!query || Object.values(m).join(' ').toLowerCase().includes(query)));
+            content.innerHTML = heading(page,filter ? `Memories in ${filter}` : page === 'Activity' ? 'Recent memory activity.' : 'Browse your memory library.') +
+              `<section class="wp-card"><div class="wp-card-head"><h2>${shown.length} ${page === 'Activity' ? 'events' : 'memories'}</h2>${filter ? '<button class="wp-link" type="button" data-wp-clear>Clear filter</button>' : ''}</div><div class="wp-list">${shown.map(row).join('') || '<p class="wp-empty">No matching memories.</p>'}</div></section>`;
+          }
+        }
+        function openItem(i) {
+          const m = entries[i]; if (!m) return;
+          q('#wp-dialog-title').textContent = m.title;
+          q('#wp-form').innerHTML = `<div class="wp-dialog-head"><h2 id="wp-dialog-title">${esc(m.title)}</h2><button type="button" data-wp-close aria-label="Close">×</button></div><p>${esc(m.space)} · ${esc(m.type)}</p><p>${esc(m.body)}</p>`;
+          q('#wp-dialog').showModal();
+        }
+        const formMarkup = q('#wp-form').innerHTML;
+        function newItem() { q('#wp-form').innerHTML = formMarkup; q('#wp-dialog-title').textContent = 'New memory'; q('#wp-dialog').showModal(); }
+        root.addEventListener('click', e => {
+          const b = e.target.closest('button'); if (!b) return;
+          if (b.dataset.wpLayout) { root.dataset.layout = b.dataset.wpLayout; qa('[data-wp-layout]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); }
+          if (b.dataset.wpPage) { page=b.dataset.wpPage; filter=''; q('#wp-search').value=''; render(); }
+          if (b.dataset.wpSpace) { filter=b.dataset.wpSpace; page='Memories'; render(); }
+          if (b.hasAttribute('data-wp-clear')) { filter=''; render(); }
+          if (b.dataset.wpItem !== undefined) openItem(Number(b.dataset.wpItem));
+          if (b.hasAttribute('data-wp-new')) newItem();
+          if (b.id==='wp-close' || b.hasAttribute('data-wp-close')) q('#wp-dialog').close();
+          if (b.id==='wp-theme') { const dark=root.dataset.skin!=='dark'; root.dataset.skin=dark?'dark':'light'; b.textContent=dark?'Light mode':'Dark mode'; }
+          if (b.id==='wp-legacy') document.body.classList.add('wp-show-legacy');
+        });
+        q('#wp-form').addEventListener('submit', e => {
+          e.preventDefault();
+          entries.unshift({title:q('#wp-title').value.trim(), type:q('#wp-type').value, space:q('#wp-space').value, body:q('#wp-body').value.trim(), day:'Today'});
+          q('#wp-dialog').close(); page='Overview'; filter=''; render();
+        });
+        q('#wp-search').addEventListener('input', () => { page='Memories'; filter=''; render(); });
+        document.addEventListener('keydown', e => { if(e.key==='/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !document.body.classList.contains('wp-show-legacy')) { e.preventDefault(); q('#wp-search').focus(); } });
+        render();
+      })();
+    </script>
+  </div>
+  <button type="button" id="wp-return" onclick="document.body.classList.remove('wp-show-legacy')">Return to dashboard preview</button>
   <div class="sample-banner" role="status">
     <span><strong>Design preview</strong> — static mock with fake data. Production UI: <a href="/">/</a> · <a href="/sample/capture">Capture chat</a> · <a href="sample-nav-options.html">Nav options</a>.</span>
     <div class="sample-banner-actions">
@@ -148,6 +272,15 @@
               </form>
             </header>
 
+            <nav class="review-links" aria-label="Workspace review">
+              <button data-review="digest">Daily digest</button>
+              <button data-review="inbox">Review inbox</button>
+              <button data-review="health">Memory health</button>
+              <button data-review="timeline">Timeline</button>
+              <button data-review="resume">Resume session</button>
+              <button data-review="auditLog">Retrieval audit</button>
+              <button data-review="simulate">Access simulator</button>
+            </nav>
             <div class="dash-bento">
               <!-- KPI row -->
               <div class="dash-card dash-kpi">
@@ -490,6 +623,8 @@
                       <h3 class="memv-detail-title" id="memv-preview-title">Use JWT for stateless auth</h3>
                       <div class="memv-pills" id="memv-preview-pills">
                         <span class="memv-pill">decision</span>
+                        <span class="memv-pill">Critical</span>
+                        <span class="memv-pill">Pinned to myapp</span>
                         <span class="memv-pill">project/myapp</span>
                         <span class="memv-pill">claude</span>
                         <span class="memv-pill">2h ago</span>
@@ -1391,6 +1526,12 @@ Recall at session start → store during work → end-of-task checklist
     </main>
   </div>
 
+  <dialog id="review-hub" aria-labelledby="review-title">
+    <form method="dialog"><button aria-label="Close review">Close</button></form>
+    <small>Product · Sample data</small>
+    <h2 id="review-title" tabindex="-1"></h2>
+    <section id="review-body"></section>
+  </dialog>
   <!-- Command palette -->
   <dialog class="org-dialog" id="org-dialog" aria-labelledby="org-dialog-title">
     <form method="dialog" class="org-dialog-card" id="org-dialog-form">
@@ -1404,8 +1545,9 @@ Recall at session start → store during work → end-of-task checklist
   </dialog>
   <div class="cmd-palette-backdrop hidden" id="cmd-backdrop" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="cmd-palette">
-      <input type="text" class="cmd-palette-input" id="cmd-input" placeholder="Type a command or search…" autocomplete="off" />
-      <div class="cmd-palette-list" id="cmd-list">
+      <input type="text" class="cmd-palette-input" id="cmd-input" aria-label="Find a command or memory" role="combobox" aria-expanded="true" aria-controls="cmd-list" placeholder="Type a command or search…" autocomplete="off" />
+      <div class="cmd-palette-list" id="cmd-list" role="listbox">
+        <p id="cmd-empty" role="status" hidden>No matching commands or memories</p>
         <div class="cmd-palette-section">Navigate</div>
         <button type="button" class="cmd-palette-item cmd-palette-item--active" data-cmd="dashboard">
           Go to Dashboard <span class="cmd-palette-kbd">G D</span>
@@ -1624,12 +1766,16 @@ Recall at session start → store during work → end-of-task checklist
         agent: "claude",
         when: "2h ago",
         id: "a1b2c3d4",
+        importance: "Critical",
+        pinReason: "Pinned to myapp",
         html: `<p>Decided on <strong>JWT (RS256)</strong>. Access token 15 minutes, refresh 30 days. Rotation every 90 days.</p>
 <h2>Rationale</h2><ul><li>Stateless — scales horizontally</li><li>Standard libraries everywhere</li></ul>
 <h2>Rejected</h2><p>Opaque session IDs — requires sticky sessions and Redis.</p>
 <pre><code>Authorization: Bearer eyJhbG…</code></pre>`,
         raw: `---
 id: a1b2c3d4
+importance: critical
+pinned: true
 type: decision
 tags: [auth, backend]
 scope: project
@@ -1647,6 +1793,8 @@ Decided on JWT (RS256). Access 15m, refresh 30d.`,
         agent: "thread-writer",
         when: "5h ago",
         id: "fdc9abeb",
+        importance: "Important",
+        expiry: "Expires 18 Dec 2026",
         html: `<ul>
 <li><strong>Asked by:</strong> X Team Lead</li>
 <li><strong>Task:</strong> Draft one standalone X post (max 280 chars) on Google's new Search Services History AI training opt-out control.</li>
@@ -1658,6 +1806,8 @@ Decided on JWT (RS256). Access 15m, refresh 30d.`,
 <pre><code>Google is adding a Search Services History toggle so you can opt out of using future Search activity to train generative AI models. Maps and Shopping are included. https://blog.google/…</code></pre>`,
         raw: `---
 type: task
+importance: important
+expires_at: 2026-12-18T00:00:00Z
 agent: thread-writer
 ---
 Asked by: X Team Lead
@@ -1822,7 +1972,7 @@ Task: Draft one standalone X post…`,
       if (title) title.textContent = mem.title;
       if (meta) meta.textContent = `${mem.type} · ${mem.scope} · ${mem.agent} · ${mem.when || "recently"}`;
       if (pills) {
-        const items = [mem.type, mem.scope, mem.agent, mem.when, mem.id].filter(Boolean);
+        const items = [mem.type, mem.importance, mem.pinReason, mem.expiry, mem.scope, mem.agent, mem.when, mem.id].filter(Boolean);
         pills.innerHTML = items.map((t, i) =>
           `<span class="memv-pill${i === items.length - 1 ? " memv-pill--id" : ""}">${t}</span>`
         ).join("");
@@ -1889,31 +2039,157 @@ Task: Draft one standalone X post…`,
     });
 
 
-    // Command palette
-    const backdrop = $("#cmd-backdrop");
-    function openCmd() {
-      backdrop?.classList.remove("hidden");
-      $("#cmd-input")?.focus();
+    // In-memory examples only. No queries or drafts are persisted.
+    const reviewHub = $("#review-hub");
+    const reviewTabs = {
+      digest: "Daily digest", health: "Memory health", timeline: "Timeline",
+      inbox: "Review inbox", resume: "Resume session", auditLog: "Retrieval audit", simulate: "Access simulator"
+    };
+    let previousFocus, older = false, resolved = false, reviewed = false;
+    const reviewData = {
+      digest: () => `<p>Last 24 hours · Product</p>
+        <h3>Two decisions changed</h3><p>The local UI moved to port 8787. Login tokens now expire after 15 minutes.</p>
+        <h3>One session is waiting</h3><p>OAuth callback tests failed after a branch change.</p>
+        <button data-review="resume">Resume session</button> <button data-review="health">Review decisions</button>`,
+      health: () => `<p>${resolved ? "0 conflicts" : "1 conflict"} · 2 missing embeddings · 1 broken link</p>
+        ${resolved ? '<h3>Port decision resolved</h3><button data-demo="reverse">Undo replacement</button>' :
+        '<h3>Which UI port applies?</h3><div class="review-pair"><section>Earlier · v1<strong>8080</strong>Setup guide</section><section>Current · v2<strong>8787</strong>Development config</section></div><p>Replace the earlier decision in current results. Both versions stay in history.</p><button data-demo="resolve">Use 8787</button>'}
+        <details><summary>Other issues</summary><p>Setup and callback notes need embeddings. The setup guide points to an unavailable source.</p>
+        <p>No retrieval observed for 3 notes since tracking began.</p></details>`,
+      timeline: () => older ? '<p>May · Product</p><h3>Port set to 8080</h3><p>Initial setup guide · v1</p><button data-demo="newer">Newer events</button>' :
+        '<p>June · Product</p><h3>Port changed to 8787</h3><p>Development config · v2</p><p>Setup guide updated, then archived.</p><button data-demo="older">Older events</button>',
+      inbox: () => reviewed ? '<h3>Inbox is clear</h3><p>All sample drafts have been reviewed.</p>' :
+        `<p>1 of 1 · Selected text · Product · Visible to workspace readers after approval</p>
+         <label>Decision<textarea id="review-text" rows="3">Use 8787 for the local development UI.</textarea></label>
+         <p>Evidence from development config · 1 related decision</p>
+         <button data-demo="approve">Approve draft</button> <button data-demo="reject">Reject draft</button>`,
+      resume: () => '<p>Claude → Codex · Product · Session 04</p><h3>Finish OAuth callbacks</h3><p>Branch changed from feature to main. The local test fixture is missing. Uncommitted changes may be unavailable.</p><h3>Next action</h3><p>Restore the fixture and rerun the failed login test.</p><button data-review="timeline">View timeline</button>',
+      auditLog: () => '<p>Your requests · Last 30 days</p><h3>Today, 09:42 · MCP</h3><p>Context returned 2 sources. The setup guide v2 was rated useful.</p><h3>Yesterday, 16:20 · CLI</h3><p>Onboarding returned 3 sources without feedback.</p>',
+      simulate: () => '<p>Product · Shared setup guide</p><label>Role<select id="review-role"><option>Viewer</option><option>Editor</option></select></label><p id="review-verdict" role="status">Update denied. Viewer access allows reading only.</p><p>Personal records stay visible only to their owner.</p>'
+    };
+    function showReview(key) {
+      if (!reviewHub.open) {
+        previousFocus = document.activeElement;
+        reviewHub.showModal();
+      }
+      $("#review-title").textContent = reviewTabs[key];
+      $("#review-body").innerHTML = reviewData[key]();
+      $("#review-title").focus();
     }
-    function closeCmd() {
-      backdrop?.classList.add("hidden");
-    }
-    $("#demo-cmd")?.addEventListener("click", openCmd);
-    $("#rr-command")?.addEventListener("click", openCmd);
-    backdrop?.addEventListener("click", (e) => { if (e.target === backdrop) closeCmd(); });
-    $$("#cmd-list .cmd-palette-item").forEach((item) => {
-      item.addEventListener("click", () => {
-        const cmd = item.dataset.cmd;
-        if (["dashboard", "memories", "configure", "tokens", "audit", "skill", "help"].includes(cmd)) activateTab(cmd);
-        if (cmd === "theme") $("#theme-toggle")?.click();
-        closeCmd();
-      });
+    reviewHub.addEventListener("close", () => previousFocus?.focus());
+    reviewHub.addEventListener("change", event => {
+      if (event.target.id === "review-role") {
+        $("#review-verdict").textContent = event.target.value === "Editor"
+          ? "Update allowed with write permission." : "Update denied. Viewer access allows reading only.";
+      }
     });
-    document.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); openCmd(); }
-      if (e.key === "Escape") closeCmd();
+    document.addEventListener("click", event => {
+      const button = event.target.closest("[data-review], [data-demo]");
+      if (!button) return;
+      if (button.dataset.review) return showReview(button.dataset.review);
+      switch (button.dataset.demo) {
+        case "older": case "newer": older = !older; showReview("timeline"); break;
+        case "resolve": case "reverse": resolved = !resolved; showReview("health"); break;
+        case "reject":
+          if (!confirm("Reject this sample draft?")) return;
+          reviewed = true; showReview("inbox"); break;
+        case "approve":
+          if (!$("#review-text").value.trim()) return $("#review-text").focus();
+          reviewed = true; showReview("inbox"); break;
+      }
     });
 
+    const backdrop = $("#cmd-backdrop"), cmdInput = $("#cmd-input"), cmdList = $("#cmd-list");
+    let commandFocus, cmdTimer, activeCommand = 0, commands = [];
+    function addCommand(text, key) {
+      const item = document.createElement("button");
+      item.className = "cmd-palette-item";
+      item.type = "button";
+      item.dataset.cmd = key;
+      item.textContent = text;
+      cmdList.append(item);
+    }
+    Object.entries(reviewTabs).forEach(([key, text]) => addCommand(text, key));
+    for (const name of ["Product","Research","Personal"]) addCommand("Workspace · " + name, "ws:" + name);
+    Object.entries(MEMORIES).forEach(([key, m]) => addCommand(m.title, "note:" + key));
+    function highlight(index) {
+      if (!commands.length) return;
+      activeCommand = (index + commands.length) % commands.length;
+      commands.forEach((item, i) => {
+        item.classList.toggle("cmd-palette-item--active", i === activeCommand);
+        item.setAttribute("aria-selected", String(i === activeCommand));
+      });
+      cmdInput.setAttribute("aria-activedescendant", commands[activeCommand].id);
+      commands[activeCommand].scrollIntoView({block:"nearest"});
+    }
+    function filterCommands() {
+      clearTimeout(cmdTimer);
+      const query = cmdInput.value.trim().toLowerCase();
+      commands = $$("#cmd-list [data-cmd]").filter((item,i) => {
+        item.id = "example-command-" + i;
+        item.setAttribute("role","option");
+        item.tabIndex = -1;
+        item.hidden = !item.textContent.toLowerCase().includes(query);
+        return !item.hidden;
+      });
+      $$("#cmd-list .cmd-palette-section").forEach(el => el.hidden = !!query);
+      $("#cmd-empty").hidden = !!commands.length;
+      cmdInput.removeAttribute("aria-activedescendant");
+      highlight(0);
+    }
+    function openCmd() {
+      if (document.querySelector("dialog[open]")) return;
+      if (backdrop.classList.contains("hidden")) commandFocus = document.activeElement;
+      backdrop.classList.remove("hidden");
+      cmdInput.value = "";
+      cmdInput.focus();
+      filterCommands();
+    }
+    function closeCmd() {
+      clearTimeout(cmdTimer);
+      if (backdrop.classList.contains("hidden")) return;
+      backdrop.classList.add("hidden");
+      cmdInput.value = "";
+      commands = [];
+      commandFocus?.focus();
+    }
+    cmdInput.addEventListener("input", () => {
+      clearTimeout(cmdTimer);
+      commands = [];
+      cmdTimer = setTimeout(filterCommands, 90);
+    });
+    cmdInput.addEventListener("keydown", e => {
+      if (e.key === "Tab") e.preventDefault();
+      if (!["Enter","ArrowDown","ArrowUp"].includes(e.key)) return;
+      e.preventDefault();
+      if (!commands.length) filterCommands();
+      if (e.key === "Enter") commands[activeCommand]?.click();
+      else highlight(activeCommand + (e.key === "ArrowDown" ? 1 : -1));
+    });
+    $("#demo-cmd")?.addEventListener("click", openCmd);
+    $("#rr-command")?.addEventListener("click", openCmd);
+    backdrop.addEventListener("click", e => { if (e.target === backdrop) closeCmd(); });
+    cmdList.addEventListener("click", e => {
+      const cmd = e.target.closest("[data-cmd]")?.dataset.cmd;
+      if (!cmd) return;
+      closeCmd();
+      if (Object.hasOwn(reviewTabs, cmd)) return showReview(cmd);
+      if (cmd.startsWith("note:")) {activateTab("memories"); selectMemory(cmd.slice(5));}
+      else if (cmd.startsWith("ws:")) {
+        activateTab("memories");
+        document.querySelector('[data-workspace="' + cmd.slice(3) + '"]')?.click();
+      } else if (cmd === "store") location.href = "sample-capture.html";
+      else if (cmd === "test") activateTab("configure");
+      else if (cmd === "theme") $("#theme-toggle")?.click();
+      else activateTab(cmd);
+    });
+    document.addEventListener("keydown", e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {e.preventDefault();openCmd();}
+      if (e.key === "Escape") closeCmd();
+    });
+    document.addEventListener("change", e => {
+      if (e.target.matches("[id*='workspace'],#org-state")) closeCmd();
+    });
     // Masthead clock — the one thing in the header that must stay live.
     const rrClock = $("#rr-clock");
     function tickClock() {

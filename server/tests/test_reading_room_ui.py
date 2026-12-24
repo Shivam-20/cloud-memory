@@ -24,18 +24,24 @@ def _app_js() -> str:
 
 def test_dashboard_heading_and_subtitle_exist() -> None:
     html = _index()
-    assert '<h2 class="dash-title app-page__title">Dashboard</h2>' in html
+    assert '<h2 class="dash-title app-page__title">Today</h2>' in html
     assert 'id="dash-sub"' in html
 
 
-def test_dashboard_stats_keep_accessible_overview_label() -> None:
-    html = _index()
-    assert 'id="dash-stats" class="dash-kpi-grid stats-grid" aria-label="Overview"' in html
+def test_dashboard_today_sections_are_labelled_and_wired() -> None:
+    html, js = _index(), _app_js()
+    for title in ("review", "workspace", "latest", "agents", "chart", "system"):
+        assert f'aria-labelledby="today-{title}-title"' in html
+        assert f'id="today-{title}-title"' in html
+    assert '<label class="today-picker">Workspace <select id="today-workspace"' in html
+    assert "/api/today" in js
+    # The full health report is far too slow to load with the dashboard.
+    assert "/api/quality/conflicts" in js
+    assert "/api/quality/health" not in js
 
 
 def test_dashboard_quick_actions_exist() -> None:
     html = _index()
-    assert 'class="dash-action-list"' in html
     assert 'id="store-memory-btn"' in html
     assert 'id="browse-memories-btn"' in html
 

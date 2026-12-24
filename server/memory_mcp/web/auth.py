@@ -26,7 +26,7 @@ from .api_tokens import (
 )
 from .oauth_store import ACCESS_PREFIX, OAuthTokenStore
 from .public_url import mcp_resource, trust_proxy as _trust_proxy
-from .users import ROLE_SCOPES, UsersUnavailable, UserStore
+from .users import ROLE_SCOPES, UsersUnavailable, UserStore, user_principal
 
 log = logging.getLogger(__name__)
 
@@ -238,9 +238,15 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def _principal(user: str) -> Optional[str]:
+    if user == username():
+        return "bootstrap:" + user
+    return user_principal(user)
+
+
 def create_token(user: str) -> str:
     now = int(time.time())
-    payload = {"user": user, "iat": now, "exp": now + SESSION_TTL}
+    payload = {"user": user, "principal": _principal(user), "iat": now, "exp": now + SESSION_TTL}
     body = _b64(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(_signing_key(), body.encode(), hashlib.sha256).digest()
     return f"{body}.{_b64(sig)}"
@@ -255,7 +261,10 @@ def verify_token(token: str) -> Optional[str]:
         payload = json.loads(_unb64(body).decode())
         if int(payload.get("exp", 0)) < time.time():
             return None
-        return payload.get("user")
+        principal = _principal(payload["user"])
+        if not principal or payload.get("principal") != principal:
+            return None
+        return payload["user"]
     except Exception:
         return None
 
@@ -272,6 +281,25 @@ def required_scope(method: str, path: str) -> Optional[str]:
     if path == "/api/logout" and m == "POST":
         # Any signed-in principal must be able to clear its own session.
         return "__authenticated__"
+    if path.startswith("/api/capture/"):
+        return "memory:write"
+    if path.startswith("/api/collaboration/"):
+        action = path.rsplit("/", 1)[-1]
+        if action in {"bootstrap", "invite", "remove", "simulate"}:
+            return "workspace:manage"
+        if action in {"accept", "read", "search", "export"}:
+            return "memory:read"
+        return "memory:delete" if action == "delete" else "memory:write"
+    if path.startswith("/api/quality/"):
+        return "memory:read" if m == "GET" else "memory:write"
+    if path in {"/api/context/audit", "/api/onboard", "/api/templates", "/api/today", "/api/digest", "/api/digest/schedule", "/api/digest/due"}:
+        return "memory:read"
+    if path in {"/api/context/feedback", "/api/records"}:
+        return "memory:write"
+    if path == "/api/handoffs" or path.startswith("/api/handoffs/"):
+        return "memory:read" if m == "GET" or path.endswith("/resume") else "memory:write"
+    if path == "/api/context" and m == "POST":
+        return "memory:read"
     if path == "/api/schema":
         # Static form metadata (types/scopes/field labels) — non-secret, needed
         # by the UI for token sessions.
@@ -337,6 +365,11 @@ def required_scope(method: str, path: str) -> Optional[str]:
 
 def required_scope_policy(method: str, path: str) -> Tuple[str, ...]:
     """Capabilities required for a route; alternatives are OR, not additive."""
+    if (method.upper(), path) in {
+        ("POST", "/api/capture/drafts"), ("POST", "/api/capture/extract"),
+        ("GET", "/api/capture/pair"),
+    }:
+        return ("memory:write", "capture:write")
     if (method or "GET").upper() == "POST" and path in {
         "/api/tags/rename", "/api/tags/delete",
     }:
@@ -353,6 +386,10 @@ def required_scope_policy(method: str, path: str) -> Tuple[str, ...]:
 MCP_WRITE_TOOLS = frozenset(
     {
         "memory_store",
+        "memory_feedback",
+        "memory_handoff_save",
+        "memory_handoff_complete",
+        "memory_record",
         "memory_update",
         "memory_archive",
         "memory_unarchive",
@@ -458,6 +495,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     name=rec.name,
                     scopes=list(rec.scopes),
                     token_id=rec.id,
+                    capture_actor=rec.capture_actor,
                     memory_access=rec.memory_access,
                     allowed_projects=list(rec.allowed_projects or []),
                     allowed_tags=list(rec.allowed_tags or []),
@@ -545,6 +583,7 @@ def resolve_identity(request: Any) -> Tuple[Optional[AuthIdentity], Optional[str
                     AuthIdentity(
                         kind="admin" if role == "admin" else "user",
                         name=user,
+                        principal_id=_principal(user),
                         scopes=scopes,
                         memory_access="all",
                         **access_fields,

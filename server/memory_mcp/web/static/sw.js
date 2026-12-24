@@ -1,6 +1,6 @@
-/* memory PWA — keep the shell fresh online, cached offline; API is network-first. */
-const SHELL = "memory-shell-v5";
-const DATA = "memory-data-v1";
+/* memory PWA — keep the shell fresh online, cached offline; private APIs are never cached. */
+const SHELL = "memory-shell-v7";
+
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/static/logo.svg"];
 
 self.addEventListener("install", (event) => {
@@ -12,7 +12,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL && k !== DATA).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k !== SHELL).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -35,30 +35,24 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith("/api/memories") && !url.pathname.slice("/api/memories".length).includes("/")) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(DATA).then((c) => c.put(req, copy));
-          return res;
-        })
-        .catch(() => caches.match(req).then((cached) => cached || Response.error()))
-    );
-    return;
-  }
-
   if (url.pathname.startsWith("/api/")) return;
+  const shell = SHELL_URLS.includes(url.pathname);
+  const asset = url.pathname.startsWith("/static/") &&
+    /\.(?:css|js|svg|png|webp|ico|woff2?)$/.test(url.pathname);
+  if ((!shell && !asset) || req.headers.has("Authorization") || req.headers.has("Range")) return;
 
   // App shell and assets: network-first so a deploy lands on the next load,
   // with the cached copy as the offline fallback.
   event.respondWith(
     fetch(req)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(SHELL).then((c) => c.put(req, copy));
+        const policy = res.headers.get("Cache-Control") || "";
+        if (res.ok && !res.redirected && !/private|no-store/i.test(policy)) {
+          const copy = res.clone();
+          caches.open(SHELL).then((c) => c.put(req, copy));
+        }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || Response.error()))
+      .catch(() => caches.open(SHELL).then((cache) => cache.match(req)).then((cached) => cached || Response.error()))
   );
 });

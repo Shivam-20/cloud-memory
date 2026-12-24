@@ -223,10 +223,10 @@ def test_config_from_wrangler_sets_ai_account(client, tmp_path, monkeypatch) -> 
 def test_index_includes_from_wrangler_button(client) -> None:
     r = client.get("/")
     assert r.status_code == 200
-    # Served HTML is the shell; the button lives in static/index.html which
-    # app.js hydrates — still ship the footer control in the static page.
-    page = client.get("/static/index.html")
-    assert "from-wrangler-footer" in page.text
+    # app.js builds the button into the Semantic search card.
+    js = client.get("/static/app.js").text
+    assert 'btn.id = "from-wrangler"' in js
+    assert '$("#from-wrangler")' in js
 
 
 def test_config_path_endpoint(client, tmp_path) -> None:
@@ -739,24 +739,41 @@ def test_tokens_error_row_escaped_in_app_js() -> None:
     from memory_mcp.web.app import STATIC_DIR
 
     js = (STATIC_DIR / "app.js").read_text()
-    assert '✗ ${escapeHtml(error || "Failed to load")}' in js
+    assert 'Could not load tokens. ${escapeHtml(error || "")}' in js
     # Hash routing helpers are present for the Memories-as-main-app pattern.
     assert "function routeFromHash" in js
     assert "function parseHash" in js
     assert "credentials: \"same-origin\"" in js
 
 
-def test_left_menu_and_customization_present() -> None:
-    """The left sidebar menu + customization settings exist in the bundle."""
+def test_top_navigation_present() -> None:
+    """Top tabs and the More menu cover every section and are wired up."""
+    import re
+
     from memory_mcp.web.app import STATIC_DIR
 
     html = (STATIC_DIR / "index.html").read_text()
     js = (STATIC_DIR / "app.js").read_text()
-    assert 'id="app-menu"' in html
-    assert 'id="app-menu-nav"' in html
-    assert 'id="menu-settings-modal"' in html
-    for fn in ("renderMenu", "renderMenuSettings", "getMenuHidden", "saveMenuHidden", "updateMenuActive", "getMenuMode", "saveMenuMode", "applyMenuMode"):
-        assert fn in js
+    sections = {"dashboard", "memories", "tokens", "audit", "help"}
+
+    nav = re.search(r'<nav class="tabs[^"]*".*?</nav>', html, re.S)
+    assert nav is not None
+    assert set(re.findall(r'data-tab="([^"]+)"', nav.group(0))) == sections
+
+    # Dashboard and Memories stay in the bar; the rest are also in More.
+    # Settings is the header gear, plus More on phones where the gear is hidden.
+    more = re.search(r'id="tabs-more-menu".*?</div>', html, re.S)
+    assert more is not None
+    assert set(re.findall(r'data-tab="([^"]+)"', more.group(0))) == (sections - {
+        "dashboard",
+        "memories",
+    }) | {"configure"}
+    gear = re.search(r'<button id="settings-open"[^>]*>', html)
+    assert gear is not None and 'data-tab="configure"' in gear.group(0)
+
+    assert 'id="tabs-more"' in html
+    assert "#tabs-more-menu" in js
+    assert "/static/top-navigation.css" in html
 
 
 def test_docs_gated_when_auth_enabled(tmp_path, monkeypatch) -> None:
@@ -971,7 +988,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="mem-dupes-btn"' in html
     assert 'id="dupes-modal"' in html
     assert 'id="chip-embedding"' in html
-    assert 'id="test-embeddings"' in html
+    js = client.get("/static/app.js").text
+    assert 'test.id = "test-embeddings"' in js
     assert 'id="mem-archive"' in html
     assert 'id="mem-history"' in html
     assert 'id="mem-history-modal"' in html
@@ -989,7 +1007,8 @@ def test_ui_has_archive_and_token_login_controls(client) -> None:
     assert 'id="tok-edit-modal"' in html
     assert 'id="users-view-people"' in html
     assert 'id="users-view-tokens"' in html
-    assert 'id="arv-people-status-chips"' in html
+    assert 'id="arv-people-status"' in html
+    assert 'id="users-view-webhooks"' in html
     assert 'id="webhooks-panel"' in html
     assert 'id="login-use-token"' in html
     assert 'id="users-panel"' not in html
@@ -2026,3 +2045,30 @@ def test_scope_acl_with_project_allowlist_end_to_end(authed_web_with_store) -> N
     assert client.get(f"/api/memories/{out_p['id']}", headers=h).status_code == 403
     # Allowlist semantics still hide projectless docs (pre-ACL behavior).
     assert client.get(f"/api/memories/{projectless['id']}", headers=h).status_code == 403
+
+
+def test_database_outage_never_exposes_hosts(web_with_store, monkeypatch) -> None:
+    """Driver errors list every host; clients get a plain message and a code."""
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    client, s = web_with_store
+    secret_host = "shard-00-00.secret.example"
+
+    def down(*_args, **_kwargs):
+        raise ServerSelectionTimeoutError(f"No primary: <ServerDescription ('{secret_host}', 27017)>")
+
+    monkeypatch.setattr(s, "count", down)
+    monkeypatch.setattr(s, "stats", down)
+    for path in ("/api/memories", "/api/stats"):
+        response = client.get(path)
+        assert secret_host not in response.text
+        body = response.json()
+        assert body["ok"] is False
+        assert body["code"] == "store_unreachable"
+        assert body["detail"] == "ServerSelectionTimeoutError"
+
+    # Routes that don't catch it themselves answer 503 rather than crash.
+    monkeypatch.setattr(s, "_workspace_filter", down)
+    response = client.get("/api/today")
+    assert response.status_code == 503
+    assert secret_host not in response.text

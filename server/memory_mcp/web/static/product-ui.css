@@ -1,0 +1,39 @@
+#review-open,#review-hub button {
+  color:var(--rr-oxide);background:transparent;border:1px solid color-mix(in srgb,currentColor 26%,transparent);
+  border-radius:18px;padding:7px 13px;min-height:36px;cursor:pointer;font:600 13px/1.4 system-ui
+}
+#review-open:hover,#review-hub button:hover { background:var(--rr-oxide-soft) }
+#review-hub {
+  width:min(780px,95vw);max-height:90dvh;padding:22px;overflow:auto;color:var(--rr-ink);
+  border:0;border-radius:20px;background:var(--rr-paper-2);font:14px/1.5 system-ui;
+  box-shadow:0 14px 70px #0003;overflow-wrap:anywhere;overscroll-behavior:contain
+}
+#review-hub::backdrop{background:#10192388}
+#review-hub header,#review-hub nav,#review-hub .review-actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+#review-hub header{justify-content:space-between}
+#review-hub h2,#review-hub h3{margin:0;font-weight:600}
+#review-hub h2{font-size:23px}
+#review-hub h3{font-size:17px}
+#review-hub label{color:var(--rr-ink-2);font-size:13px;display:grid;gap:4px;min-width:0}
+#review-hub :is(input,textarea,select){
+  font:400 15px/1.5 system-ui;color:var(--rr-ink);border:1px solid color-mix(in srgb,currentColor 26%,transparent);
+  background:var(--rr-paper-2);border-radius:8px;width:100%;min-width:0;padding:9px;box-sizing:border-box
+}
+#review-hub textarea{min-height:105px;resize:vertical}
+#review-hub button[aria-current=true],#review-hub button.primary{background:var(--rr-oxide);color:var(--rr-paper-2)}
+#review-hub button:disabled{opacity:.55;cursor:wait}
+#review-hub :focus-visible,#review-open:focus-visible{outline:2px solid var(--rr-oxide);outline-offset:2px}
+#review-controls,.review-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+#review-hub article,#review-hub details{display:grid;gap:10px;margin-top:14px;padding:16px;background:var(--rr-paper);border-radius:12px}
+#review-hub article p,#review-hub article h4{margin:0;white-space:pre-wrap}
+#review-hub summary{font-weight:600;cursor:pointer}
+#review-hub details:not([open]){display:block}
+#review-hub small,#review-status{color:var(--rr-ink-2);font-size:13px}
+#review-status:empty{margin:0}
+#review-hub [hidden]{display:none!important}
+@media(max-width:560px){
+  #review-open{padding:5px 8px;font-size:12px}
+  #review-hub{padding:14px;max-height:94dvh}
+  #review-controls,.review-pair{grid-template-columns:1fr;gap:8px}
+  #review-hub :is(input,textarea,select){font-size:16px}
+}

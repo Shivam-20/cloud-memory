@@ -327,3 +327,103 @@ def test_scope_acl_denies_foreign_user_scope_memory_get(mcp_auth) -> None:
     assert response.status_code == 200
     assert "acl secret" not in response.text
     assert response.json()["result"]["isError"] is True
+
+
+def test_context_transport_parity(mcp_auth):
+    client, store = mcp_auth
+    rec, headers = _token(scopes=["memory:read"])
+    mine = store.store(content="oauth allowed", project="alpha", owner=rec.id)
+    store.store(content="oauth hidden", project="alpha", owner="other")
+    store.store(content="oauth unrelated", project="beta", owner=rec.id)
+    args = {"task": "oauth", "workspace": "alpha"}
+    response = client.post("/api/context", headers=headers, json=args)
+    assert response.status_code == 200, response.text
+    result = _payload(_call(client, headers, "memory_context", args))
+    assert response.json() == {"ok": True, **result}
+    assert [s["id"] for s in result["sources"]] == [mine["id"]]
+    assert client.post("/api/context", headers=headers, json={"task": "x"}).status_code == 400
+    assert client.post("/api/context", json=args).status_code in (401, 403)
+
+
+def test_context_pin_permissions(mcp_auth):
+    client, db = mcp_auth
+    rec, headers = _token()
+    mine = _payload(_call(client, headers, "memory_store", {
+        "content": "rule", "project": "alpha", "importance": "critical", "pinned": True,
+    }))
+    db.store(content="hidden", project="alpha", pinned=True, owner="other")
+    args = {"task": "unmatched", "project": "alpha"}
+    result = client.post("/api/context", headers=headers, json=args).json()
+    assert [s["id"] for s in result["sources"]] == [mine["id"]]
+    _, viewer = _token(scopes=["memory:read"], memory_access="all")
+    path = "/api/memories/" + mine["id"]
+    assert client.patch(path, headers=viewer, json={"pinned": False}).status_code == 403
+    response = client.patch(path, headers=headers, json={"pinned": False})
+    assert response.json()["memory"]["pinned"] is False
+    assert not _payload(_call(client, headers, "memory_context", args))["sources"]
+
+
+def test_remote_context_never_reads_server_bindings(mcp_auth, monkeypatch):
+    from memory_mcp import workspace_bindings
+    from unittest.mock import Mock
+    client, _ = mcp_auth
+    _, headers = _token(scopes=["memory:read"], allowed_projects=["alpha"])
+    resolve = Mock(return_value=("alpha", "checkout"))
+    monkeypatch.setattr(workspace_bindings, "resolve", resolve)
+    args = {"task": "deploy"}
+    assert client.post("/api/context", headers=headers, json=args).status_code == 400
+    remote = _call(client, headers, "memory_context", args)
+    assert remote.get("error") or remote["result"].get("isError")
+    denied = client.post("/api/context", headers=headers, json={**args, "workspace": "beta"})
+    assert denied.status_code == 403
+    resolve.assert_not_called()
+
+
+def test_capture_only_scope(mcp_auth):
+    client, _ = mcp_auth
+    _, headers = _token(scopes=["capture:write"], capture_actor="admin:test")
+    assert client.get("/api/memories", headers=headers).status_code == 403
+    assert client.get("/api/capture/drafts", headers=headers).status_code == 403
+    assert client.post("/api/context", headers=headers, json={}).status_code == 403
+    with pytest.raises(ValueError):
+        _token(scopes=["capture:write", "memory:read"])
+
+
+def test_product_adapters(mcp_auth, monkeypatch):
+    client, db = mcp_auth
+    rec, headers = _token()
+    monkeypatch.setenv("MEMORY_CONTEXT_EVENTS","1")
+    src = db.store(content="oauth rules", project="alpha", owner=rec.id)
+    result = _payload(_call(client, headers, "memory_context", {"task":"oauth","workspace":"alpha"}))
+    vote = client.post("/api/context/feedback", headers=headers, json={
+        "memory_id":src["id"], "vote":"useful","retrieval_id":result["retrieval_id"]})
+    assert vote.status_code == 200 and vote.json()["vote"] == "useful"
+    assert client.get("/api/context/audit", headers=headers).json()["events"]
+    data = {"workspace":"alpha", "session_id":"abc", "request_id":"one", "objective":"oauth",
+            "next_action":"rerun checks", "branch":"main", "files":["src.py"]}
+    saved = _payload(_call(client, headers, "memory_handoff_save", {"checkpoint":data}))
+    path = "/api/handoffs/" + saved["id"]
+    assert "rerun checks" in client.get(path, headers=headers).json()["brief"]
+    assert "branch" in str(client.post(path+"/resume", headers=headers, json={
+        "current":{"branch":"topic","files":[]}}).json()["warnings"])
+    _, other = _token(name="unrelated")
+    assert client.get(path, headers=other).status_code == 403
+    assert client.post(path+"/complete",headers=headers).json()["state"] == "complete"
+    assert client.get("/api/handoffs?workspace=alpha",headers=headers).json()["sessions"] == []
+    assert "missing" in _payload(_call(client, headers, "memory_onboard", {"workspace":"alpha"}))
+    assert client.get("/api/digest?workspace=alpha",headers=headers).status_code == 200
+
+
+def test_audit_read_surfaces_and_private_guard(mcp_auth, monkeypatch):
+    client, db = mcp_auth
+    monkeypatch.setenv("MEMORY_CONTEXT_EVENTS", "1")
+    rec, headers = _token()
+    mid = db.store(content="alpha call", project="alpha", owner=rec.id)["id"]
+    assert client.get("/api/memories/" + mid,headers=headers).status_code == 200
+    _payload(_call(client, headers, "memory_search", {"query":"alpha"}))
+    events = client.get("/api/context/audit?memory_id=" + mid, headers=headers).json()["events"]
+    assert {"get", "search"} == {e["operation"] for e in events}
+    assert all("alpha call" not in str(e) for e in events)
+    assert client.post("/api/memories", headers=headers,
+                       json={"content":"personal","visibility":"personal"}).status_code == 422
+    assert db._coll.count_documents({}) == 1

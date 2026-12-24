@@ -58,6 +58,16 @@ def _ts_iso(ts: Optional[datetime]) -> Optional[str]:
     return ts.isoformat().replace("+00:00", "Z")
 
 
+# Action prefixes behind the audit page's plain-language filter.
+ACTION_CATEGORIES = {
+    "memories": ("memory",),
+    "signins": ("auth", "oauth"),
+    "tokens": ("token",),
+    "people": ("user", "signup"),
+    "settings": ("config", "webhook", "organization"),
+}
+
+
 class AuditUnavailable(Exception):
     """Raised when the audit store cannot be used (e.g. Mongo not configured)."""
 
@@ -193,6 +203,8 @@ class AuditStore:
         since: Optional[datetime] = None,
         limit: int = 50,
         skip: int = 0,
+        category: Optional[str] = None,
+        outcome: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Newest-first audit events. Returns {rows, total}. Raises
         AuditUnavailable when Mongo is not configured or the query fails."""
@@ -205,6 +217,10 @@ class AuditStore:
             filt["actor_name"] = actor_name
         if action:
             filt["action"] = action
+        elif category in ACTION_CATEGORIES:
+            filt["action"] = {"$regex": f"^({'|'.join(ACTION_CATEGORIES[category])})\\."}
+        if outcome:
+            filt["outcome"] = outcome
         if since is not None:
             filt["ts"] = {"$gte": since}
         limit = max(1, min(int(limit), 200))

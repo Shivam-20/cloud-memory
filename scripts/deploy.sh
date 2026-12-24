@@ -18,6 +18,7 @@ APP_DIR="${APP_DIR:-/opt/memory}"
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'DEPLOY FAILED: %s\n' "$*" >&2; exit 1; }
 
+GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/server/memory_mcp/release_guard.py"
 cd "$REPO_DIR"
 git fetch origin master --quiet
 if [ "$COMMIT" = "origin/master" ]; then
@@ -36,6 +37,7 @@ chmod 755 "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 git archive "$COMMIT" | tar -x -C "$WORK" || die "checkout of $COMMIT failed"
 
+python3 -I "$GUARD" "$WORK" || die "release is not privacy compatible"
 say "=== syncing to $A1:$APP_DIR ==="
 tar czf - -C "$WORK" . | ssh "$A1" "cd $APP_DIR && tar xzf -" || die "tar-sync failed"
 

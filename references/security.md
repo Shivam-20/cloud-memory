@@ -221,8 +221,11 @@ can sign in with a browser instead of a copied API token:
   gets `401` with a `WWW-Authenticate` header pointing at the metadata.
 - Authorization code + PKCE `S256` only; DCR registers public clients
   (`POST /oauth/register`). Loopback HTTP redirects are allowed; HTTPS
-  redirects must be same-origin or listed in
-  `MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS`.
+  redirects must be same-origin, a published Claude or ChatGPT callback (exact
+  URL, see `KNOWN_CLIENT_REDIRECTS`), or listed in
+  `MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS`. Loopback redirects ignore the port.
+- Claude and ChatGPT: use `https://<host>/api/mcp` with no trailing slash, so it
+  exactly matches the advertised `resource`. Authorization responses carry `iss`.
 - Credentials reuse the existing admin/user accounts. Roles cap the scopes:
   `viewer` → read, `editor` → read/write/delete, `admin` → all memory scopes.
   OAuth tokens never grant admin config/token routes. Password sign-in uses

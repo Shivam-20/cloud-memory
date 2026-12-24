@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -42,6 +43,17 @@ _log = logging.getLogger("memory_mcp.web.oauth")
 OAUTH_DEFAULT_SCOPES = ("memory:read", "memory:write", "memory:delete")
 SCOPES = (*OAUTH_DEFAULT_SCOPES, "workspace:manage", "tag:manage")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
+
+# Published callbacks of the hosted assistants, matched on the whole URL so no
+# other page on those sites can receive a code. Other HTTPS clients still need
+# MEMORY_OAUTH_ALLOWED_REDIRECT_ORIGINS.
+#   https://claude.com/docs/connectors/building/authentication
+#   https://developers.openai.com/apps-sdk/build/auth
+KNOWN_CLIENT_REDIRECTS = (
+    re.compile(r"https://claude\.ai/api/mcp/auth_callback"),
+    re.compile(r"https://chatgpt\.com/connector_platform_oauth_redirect"),
+    re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+"),
+)
 
 # Anonymous dynamic-client registrations get their own fixed-window bucket so
 # they stay throttled even when the general API limiter is disabled.
@@ -171,6 +183,8 @@ def _server_metadata(request: Request) -> Dict[str, Any]:
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "client_id_metadata_document_supported": False,
+        # RFC 9207: every authorization response carries a matching ``iss``.
+        "authorization_response_iss_parameter_supported": True,
     }
 
 
@@ -214,6 +228,8 @@ def _valid_redirect(uri: str, request: Request) -> bool:
         return True
     if parts.scheme != "https":
         return False
+    if any(pattern.fullmatch(uri) for pattern in KNOWN_CLIENT_REDIRECTS):
+        return True
     origin = f"{parts.scheme}://{parts.netloc}".lower()
     if origin == _base_url(request).lower():
         return True
@@ -223,6 +239,67 @@ def _valid_redirect(uri: str, request: Request) -> bool:
         if item.strip()
     }
     return origin in allowed
+
+
+def _redirect_registered(uri: str, registered: List[str]) -> bool:
+    """Exact match, except loopback HTTP ignores the port (RFC 8252 7.3):
+    native apps such as Claude Code listen on a new port for each sign-in."""
+    if uri in registered:
+        return True
+
+    def portless(value: str) -> Optional[Tuple[str, str, str]]:
+        try:
+            parts = urllib.parse.urlsplit(value)
+            parts.port  # noqa: B018 - raises ValueError on a malformed port
+        except ValueError:
+            return None
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "http" or host not in LOOPBACK_HOSTS:
+            return None
+        if parts.username or parts.password or parts.fragment:
+            return None
+        return host, parts.path, parts.query
+
+    wanted = portless(uri)
+    return wanted is not None and any(portless(item) == wanted for item in registered)
+
+
+def _authorization_response(redirect_uri: str, issuer: str, state: str, **values: str) -> str:
+    """Redirect URL for a success or error response, always including ``iss``."""
+    parts = urllib.parse.urlsplit(redirect_uri)
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query.extend(values.items())
+    if state:
+        query.append(("state", state))
+    query.append(("iss", issuer))
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), "")
+    )
+
+
+def _page(body: str, status: int = 200) -> HTMLResponse:
+    """HTML that takes credentials must never be framed by another site."""
+    return HTMLResponse(
+        body,
+        status_code=status,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+        },
+    )
+
+
+def _invalid_authorize(request: Request) -> Any:
+    """People land here from another app, so give browsers a readable page."""
+    if "text/html" in (request.headers.get("accept") or "").lower():
+        return _html_error(
+            "This sign-in link is no longer valid. Remove the memory connector "
+            "in the app you came from, add it again, and retry."
+        )
+    return _error("invalid_request", "Invalid client, redirect URI, PKCE or scope")
 
 
 def _error(error: str, description: str, status: int = 400, headers: Optional[Dict[str, str]] = None) -> JSONResponse:
@@ -272,7 +349,7 @@ def _html_error(message: str, status: int = 400) -> HTMLResponse:
         "<a href='javascript:history.back()' class='btn'>Go back</a>"
         "</div></body></html>"
     )
-    return HTMLResponse(body, status_code=status)
+    return _page(body, status)
 
 
 def _login_html(
@@ -288,7 +365,7 @@ def _login_html(
         if k not in {"username", "password", "token", "auth_mode"}
     )
     scope_meta = {
-        "memory:read": ("Read & Search", "Search, filter, and fetch fleet memories"),
+        "memory:read": ("Read & Search", "Search, filter, and read your memories"),
         "memory:write": ("Store & Update", "Save new memories and update existing ones"),
         "memory:delete": ("Delete & Archive", "Archive or permanently delete memories"),
         "workspace:manage": ("Manage Workspaces", "Create and manage workspace definitions and membership settings; does not grant memory write access"),
@@ -312,17 +389,20 @@ def _login_html(
     redirect_uri = str(fields.get("redirect_uri") or "")
     state = str(fields.get("state") or "")
     if redirect_uri:
-        parts = urllib.parse.urlsplit(redirect_uri)
-        q = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-        q.append(("error", "access_denied"))
-        q.append(("error_description", "User denied authorization"))
-        if state:
-            q.append(("state", state))
-        deny_url = urllib.parse.urlunsplit(
-            (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(q), parts.fragment)
+        deny_url = _authorization_response(
+            redirect_uri,
+            str(fields.get("resource") or "").removesuffix("/api/mcp"),
+            state,
+            error="access_denied",
+            error_description="User denied authorization",
         )
     else:
         deny_url = "javascript:history.back()"
+
+    # client_name is chosen by whoever registered the client; the destination
+    # is what actually receives access, so always show it.
+    return_host = (urllib.parse.urlsplit(redirect_uri).hostname or "").lower()
+    destination = "an app on this computer" if return_host in LOOPBACK_HOSTS else return_host
 
     error_box = ""
     if error:
@@ -346,13 +426,13 @@ def _login_html(
         "*{box-sizing:border-box;margin:0;padding:0}"
         ":root{"
         "--bg:#0b0f19;--card:#111827;--card-border:rgba(99,102,241,0.25);"
-        "--text:#f9fafb;--muted:#9ca3af;--accent:#6366f1;--accent-hover:#4f46e5;--accent-glow:rgba(99,102,241,0.35);"
+        "--text:#f9fafb;--muted:#9ca3af;--accent:#5145cd;--accent-hover:#6257d8;--accent-text:#aaa2ff;--accent-glow:rgba(99,102,241,0.35);"
         "--scope-bg:rgba(15,23,42,0.7);--scope-border:#1e293b;--input-bg:rgba(15,23,42,0.6);--input-border:#334155;"
         "--input-focus:#6366f1;--tab-bg:rgba(15,23,42,0.8);--tab-active-bg:#1e293b;--err-bg:rgba(239,68,68,0.12);"
         "--err-border:rgba(239,68,68,0.3);--err-text:#fca5a5;--cancel:#94a3b8"
         "}"
         "@media(prefers-color-scheme:light){:root{"
-        "--bg:#f8fafc;--card:#ffffff;--card-border:#e2e8f0;--text:#0f172a;--muted:#64748b;--accent:#4f46e5;"
+        "--bg:#f8fafc;--card:#ffffff;--card-border:#e2e8f0;--text:#0f172a;--muted:#64748b;--accent:#5145cd;--accent-text:#5145cd;"
         "--accent-hover:#4338ca;--accent-glow:rgba(79,70,229,0.2);--scope-bg:#f8fafc;--scope-border:#e2e8f0;"
         "--input-bg:#ffffff;--input-border:#cbd5e1;--input-focus:#4f46e5;--tab-bg:#f1f5f9;--tab-active-bg:#ffffff;"
         "--err-bg:#fef2f2;--err-border:#fecaca;--err-text:#b91c1c;--cancel:#64748b"
@@ -370,6 +450,8 @@ def _login_html(
         "background:var(--accent);color:#fff;border-radius:999px;margin-left:auto;letter-spacing:0.04em}"
         "h1.auth-heading{font-size:1.45rem;font-weight:700;letter-spacing:-0.02em;margin-bottom:0.4rem;line-height:1.25}"
         ".auth-sub{color:var(--muted);font-size:0.92rem;line-height:1.45;margin-bottom:1.25rem}"
+        ".auth-dest{color:var(--muted);font-size:0.85rem;margin:-0.75rem 0 1.25rem}.auth-dest strong{color:var(--text)}"
+        ".btn-submit:focus-visible,.tab-btn:focus-visible,.link-cancel:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}"
         ".client-name{color:var(--text);font-weight:600;background:rgba(99,102,241,0.12);padding:2px 6px;border-radius:4px}"
         ".scopes-panel{background:var(--scope-bg);border:1px solid var(--scope-border);border-radius:12px;padding:0.85rem 1rem;margin-bottom:1.5rem}"
         ".scopes-header{font-size:0.75rem;text-transform:uppercase;font-weight:600;color:var(--muted);letter-spacing:0.05em;margin-bottom:0.5rem}"
@@ -378,7 +460,7 @@ def _login_html(
         ".scope-check{width:18px;height:18px;border-radius:50%;background:rgba(34,197,94,0.15);color:#22c55e;"
         "display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}"
         ".scope-title{font-size:0.88rem;font-weight:600;line-height:1.3}"
-        ".scope-code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:0.75rem;color:var(--accent);"
+        ".scope-code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:0.75rem;color:var(--accent-text);"
         "background:rgba(99,102,241,0.1);padding:1px 4px;border-radius:3px;margin-left:4px}"
         ".scope-desc{font-size:0.78rem;color:var(--muted);line-height:1.3}"
         ".tabs-nav{display:flex;background:var(--tab-bg);border:1px solid var(--input-border);border-radius:10px;padding:3px;margin-bottom:1.25rem;gap:3px}"
@@ -425,20 +507,20 @@ def _login_html(
         "</g>"
         "<circle cx='32' cy='38' r='6.5' stroke='rgba(255,255,255,0.6)' stroke-width='1.4' fill='none'/>"
         "</svg>"
-        "<div class='brand-text'><span class='brand-title'>Cloud Memory</span></div>"
-        "<span class='brand-badge'>OAuth 2.1</span>"
+        "<div class='brand-text'><span class='brand-title'>Memex</span></div>"
         "</div>"
         "<h1 class='auth-heading'>Sign in to memory</h1>"
-        f"<p class='auth-sub'><strong class='client-name'>{html.escape(client_name)}</strong> asks to access your memory.</p>"
+        f"<p class='auth-sub'><strong class='client-name'>{html.escape(client_name)}</strong> wants to use your memory.</p>"
+        f"<p class='auth-dest'>After you sign in, access goes to <strong>{html.escape(destination)}</strong>.</p>"
         "<div class='scopes-panel'>"
-        "<div class='scopes-header'>Requested Scopes</div>"
+        "<div class='scopes-header'>This app will be able to</div>"
         f"<div class='scopes-list'>{scope_items}</div>"
         "</div>"
         f"{error_box}"
         "<div class='tabs-nav' role='tablist'>"
         f"<button type='button' class='tab-btn{' active' if not is_token_active else ''}' id='tab-btn-password' onclick=\"switchAuthTab('password')\">"
         "<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><rect x='3' y='11' width='18' height='11' rx='2' ry='2'></rect><path d='M7 11V7a5 5 0 0 1 10 0v4'></path></svg>"
-        "Credentials</button>"
+        "Password</button>"
         f"<button type='button' class='tab-btn{' active' if is_token_active else ''}' id='tab-btn-token' onclick=\"switchAuthTab('token')\">"
         "<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'></polygon></svg>"
         "API Token</button>"
@@ -453,15 +535,14 @@ def _login_html(
         f"<input id='password' name='password' type='password' autocomplete='current-password' placeholder='••••••••'{'' if is_token_active else ' required'}></div>"
         "</div>"
         f"<div id='section-token' class='auth-section'{token_hidden}>"
-        "<div class='field'><label for='token'>Personal / Agent API Token</label>"
+        "<div class='field'><label for='token'>API token</label>"
         f"<input id='token' name='token' type='password' autocomplete='off' placeholder='mem_tok_...' spellcheck='false'{' required' if is_token_active else ''}>"
-        "<p class='field-hint'>Paste an existing API token (<code>mem_...</code>) from your console or the Tokens tab.</p></div>"
+        "<p class='field-hint'>Use a token from <strong>Users → Tokens</strong>. The app gets the same limits as that token.</p></div>"
         "</div>"
         "<button type='submit' class='btn-submit'>Authorize</button>"
         "<div class='actions-sub'>"
         f"<a href='{html.escape(deny_url)}' class='link-cancel'>Deny access</a>"
         "</div></form>"
-        "<div class='auth-footer'>Secured with OAuth 2.1 PKCE · RFC 9728</div>"
         "</div></div>"
         "<script>"
         "function switchAuthTab(mode){"
@@ -486,7 +567,9 @@ def _authorize_fields(params: Dict[str, Any], request: Request) -> Optional[Dict
     client_id = str(params.get("client_id") or "").strip()
     redirect_uri = str(params.get("redirect_uri") or "").strip()
     client = OAuthTokenStore().get_client(client_id)
-    if not client or not client.active or redirect_uri not in client.redirect_uris:
+    if not client or not client.active or not _redirect_registered(
+        redirect_uri, client.redirect_uris
+    ):
         return None
     if str(params.get("response_type") or "") != "code":
         return None
@@ -567,7 +650,7 @@ async def register_client(request: Request) -> JSONResponse:
 async def authorize(request: Request) -> Any:
     values = _authorize_fields(dict(request.query_params), request)
     if values is None:
-        return _error("invalid_request", "Invalid client, redirect URI, PKCE or scope")
+        return _invalid_authorize(request)
     fields = {
         "response_type": "code",
         "client_id": values["client_id"],
@@ -578,7 +661,7 @@ async def authorize(request: Request) -> Any:
         "state": values["state"],
         "resource": values["resource"],
     }
-    return HTMLResponse(_login_html(fields, values["scopes"], values["client"].name))
+    return _page(_login_html(fields, values["scopes"], values["client"].name))
 
 
 @router.post("/oauth/authorize")
@@ -586,7 +669,7 @@ async def authorize_submit(request: Request) -> Any:
     params = await _params(request)
     values = _authorize_fields(params, request)
     if values is None:
-        return _error("invalid_request", "Invalid client, redirect URI, PKCE or scope")
+        return _invalid_authorize(request)
 
     fields = {
         "response_type": "code",
@@ -615,7 +698,7 @@ async def authorize_submit(request: Request) -> Any:
     scope_acl = False
 
     if auth.login_rate_limited(ip):
-        return HTMLResponse(
+        return _page(
             _login_html(
                 fields,
                 values["scopes"],
@@ -623,12 +706,12 @@ async def authorize_submit(request: Request) -> Any:
                 error="Too many failed attempts. Try again later.",
                 active_tab="token" if token or auth_mode == "token" else "password",
             ),
-            status_code=429,
+            status=429,
         )
 
     if token or auth_mode == "token":
         if not token:
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -636,7 +719,7 @@ async def authorize_submit(request: Request) -> Any:
                     error="Enter an API token.",
                     active_tab="token",
                 ),
-                status_code=400,
+                status=400,
             )
         rec = TokenStore().verify(token, client_ip=ip)
         if not rec:
@@ -647,7 +730,7 @@ async def authorize_submit(request: Request) -> Any:
                 actor=("oauth", "token", None),
                 outcome="failure",
             )
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -655,11 +738,11 @@ async def authorize_submit(request: Request) -> Any:
                     error="Invalid, expired, or revoked API token.",
                     active_tab="token",
                 ),
-                status_code=401,
+                status=401,
             )
         scopes = [s for s in values["scopes"] if s in rec.scopes]
         if not scopes:
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -667,7 +750,7 @@ async def authorize_submit(request: Request) -> Any:
                     error="This API token cannot grant the requested scopes.",
                     active_tab="token",
                 ),
-                status_code=403,
+                status=403,
             )
         auth.clear_login_failures(ip)
         subject = rec.created_by if auth.user_role(rec.created_by) else auth.username()
@@ -684,7 +767,7 @@ async def authorize_submit(request: Request) -> Any:
         scope_acl = bool(rec.scope_acl)
     else:
         if not username and not password:
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -692,7 +775,7 @@ async def authorize_submit(request: Request) -> Any:
                     error="Invalid username or password.",
                     active_tab="password",
                 ),
-                status_code=401,
+                status=401,
             )
         if not auth.verify(username, password):
             auth.record_login_failure(ip)
@@ -702,7 +785,7 @@ async def authorize_submit(request: Request) -> Any:
                 actor=("oauth", username or "unknown", None),
                 outcome="failure",
             )
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -710,12 +793,12 @@ async def authorize_submit(request: Request) -> Any:
                     error="Invalid username or password.",
                     active_tab="password",
                 ),
-                status_code=401,
+                status=401,
             )
         role = auth.user_role(username)
         if not role:
             auth.record_login_failure(ip)
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -723,19 +806,19 @@ async def authorize_submit(request: Request) -> Any:
                     error="Account is disabled.",
                     active_tab="password",
                 ),
-                status_code=403,
+                status=403,
             )
         access_fields = auth._user_access_fields(username, role)
         if access_fields is None:
-            return HTMLResponse(
+            return _page(
                 _login_html(fields, values["scopes"], values["client"].name,
                             error="Account is disabled."),
-                status_code=403,
+                status=403,
             )
         permitted_scopes = set(ROLE_SCOPES.get(role, [])) | set(access_fields.get("permissions") or [])
         scopes = [s for s in values["scopes"] if s in permitted_scopes]
         if not scopes:
-            return HTMLResponse(
+            return _page(
                 _login_html(
                     fields,
                     values["scopes"],
@@ -743,7 +826,7 @@ async def authorize_submit(request: Request) -> Any:
                     error="This account cannot grant the requested scopes.",
                     active_tab="password",
                 ),
-                status_code=403,
+                status=403,
             )
         auth.clear_login_failures(ip)
         workspace_access = access_fields["workspace_access"]
@@ -781,13 +864,8 @@ async def authorize_submit(request: Request) -> Any:
         details={"client_id": values["client_id"], "scopes": scopes, "auth_method": auth_method},
     )
 
-    parts = urllib.parse.urlsplit(values["redirect_uri"])
-    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    query.append(("code", code))
-    if values["state"]:
-        query.append(("state", values["state"]))
-    target = urllib.parse.urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), parts.fragment)
+    target = _authorization_response(
+        values["redirect_uri"], _base_url(request), values["state"], code=code
     )
     return RedirectResponse(target, status_code=302)
 

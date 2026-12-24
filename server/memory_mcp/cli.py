@@ -359,6 +359,9 @@ def store(
     workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug or retained project alias."),
     agent: Optional[str] = typer.Option(None, "--agent"),
     source: Optional[str] = typer.Option(None, "--source"),
+    importance: Optional[str] = typer.Option(None, "--importance", help="normal, important or critical"),
+    pinned: Optional[bool] = typer.Option(None, "--pin/--unpin"),
+    expires_at: Optional[str] = typer.Option(None, "--expires-at", help="ISO timestamp with timezone"),
     metadata_json: Optional[str] = typer.Option(
         None, "--metadata", help="JSON object of extra metadata."
     ),
@@ -376,12 +379,30 @@ def store(
         workspace=workspace,
         agent=agent or _auto_agent(),
         source=source,
+        importance=importance, pinned=pinned, expires_at=expires_at,
         metadata=metadata,
     )
     _print_json(result)
 
 
-# ── search ──────────────────────────────────────────────────────────────
+@app.command()
+def context(
+    task: str = typer.Argument(...),
+    workspace: Optional[str] = typer.Option(None, "--workspace"),
+    project: Optional[str] = typer.Option(None, "--project"),
+    token_budget: int = typer.Option(3000, "--token-budget", min=256, max=16000),
+) -> None:
+    """Get cited excerpts using a workspace, legacy project or local binding."""
+    from .context import build_context, ContextInputError
+    from .organization import OrganizationValidationError
+    try:
+        result = _run(build_context, _store(), task, workspace=workspace,
+                      project=project, token_budget=token_budget, local_selection=True)
+    except (ContextInputError, OrganizationValidationError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    _print_json(result)
+
+
 @app.command()
 def search(
     query: str = typer.Argument("", help="Search query (empty = recent)."),
@@ -473,6 +494,9 @@ def update(
     workspace: Optional[str] = typer.Option(None, "--workspace", help="Workspace slug or retained project alias."),
     agent: Optional[str] = typer.Option(None, "--agent"),
     source: Optional[str] = typer.Option(None, "--source"),
+    importance: Optional[str] = typer.Option(None, "--importance", help="normal, important or critical"),
+    pinned: Optional[bool] = typer.Option(None, "--pin/--unpin"),
+    expires_at: Optional[str] = typer.Option(None, "--expires-at", help="ISO timestamp with timezone"),
     metadata_json: Optional[str] = typer.Option(None, "--metadata"),
 ) -> None:
     """Update an existing memory (only provided fields change)."""
@@ -489,6 +513,7 @@ def update(
         workspace=workspace,
         agent=agent,
         source=source,
+        importance=importance, pinned=pinned, expires_at=expires_at,
         metadata=metadata,
     )
     _print_json(result)
@@ -609,6 +634,48 @@ def tag_delete(
 
 
 # ── workspace organization management ───────────────────────────────────
+def _change_binding(workspace: str, local: bool, remote: Optional[str], remove: bool):
+    from .workspace_bindings import change
+    try:
+        result = change(workspace, local=local, remote=remote, remove=remove)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    _print_json(result)
+
+
+@app.command("workspace-resolve")
+def workspace_resolve() -> None:
+    """Preview the local binding without connecting to Memory or checking permissions."""
+    from .workspace_bindings import resolve, BindingError
+    try:
+        selected = resolve()
+    except BindingError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if selected is None:
+        raise typer.BadParameter("No workspace binding. Run memory workspace-bind")
+    _print_json({"workspace": selected[0], "reason": selected[1]})
+
+
+@app.command("workspace-bind")
+def workspace_bind(
+    workspace: str,
+    local: bool = typer.Option(False, "--local", help="Bind only this checkout or directory."),
+    remote: Optional[str] = typer.Option(None, "--remote", help="Repository URL instead of origin."),
+) -> None:
+    """Map the current repository to a workspace on this machine."""
+    _change_binding(workspace, local, remote, False)
+
+
+@app.command("workspace-unbind")
+def workspace_unbind(
+    workspace: str,
+    local: bool = typer.Option(False, "--local"),
+    remote: Optional[str] = typer.Option(None, "--remote"),
+) -> None:
+    """Remove one workspace binding using the same options used to create it."""
+    _change_binding(workspace, local, remote, True)
+
+
 @app.command("workspaces")
 def workspaces_cmd(include_archived: bool = typer.Option(False, "--include-archived")) -> None:
     """List registered workspaces visible to this local client."""
@@ -1047,7 +1114,7 @@ def embed_backfill_cmd(
     if not res.get("configured"):
         console.print(
             '[yellow]Embeddings off — set embedding_provider = "cloudflare" '
-            "and a Cloudflare API token in Configure.[/yellow]"
+            "and a Cloudflare API token in Settings.[/yellow]"
         )
         return
     console.print(f"[green]Embedded {res['embedded']} of {res['total']}[/green]")
@@ -1357,6 +1424,13 @@ def _auto_agent() -> Optional[str]:
         if val:
             return val
     return None
+
+
+from . import product_cli, capture as capture_commands, system_backup
+
+product_cli.register(app, lambda: _store())
+system_backup.register_cli(app, lambda: MemoryStore(Config.load(), recovery=True))
+capture_commands.register_cli(app, lambda: _store())
 
 
 # ── entry point ─────────────────────────────────────────────────────────

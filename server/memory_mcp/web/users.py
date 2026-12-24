@@ -138,10 +138,12 @@ class User:
     workspace_access: str = "all"
     allowed_workspaces: List[str] = field(default_factory=list)
     last_login_at: Optional[int] = None
+    principal_id: Optional[str] = None
 
     def to_public_dict(self) -> Dict[str, Any]:
         return {
             "username": self.username,
+            "principal_id": self.principal_id,
             "role": self.role,
             "created_at": self.created_at,
             "disabled": bool(self.disabled),
@@ -182,10 +184,28 @@ def _setup(db) -> None:
     db[SIGNUP_COLLECTION].create_index("username")
     db[SIGNUP_COLLECTION].create_index([("status", ASCENDING), ("requested_at", ASCENDING)])
     _maybe_migrate_sqlite(db)
+    users = db[USERS_COLLECTION]
+    users.create_index("principal_id", unique=True, sparse=True)
+    # Concurrent workers can backfill legacy accounts, never legacy memories.
+    missing = {"principal_id": {"$exists": False}}
+    for row in users.find(missing, {"_id": 1}):
+        users.update_one({"_id": row["_id"], **missing},
+                         {"$set": {"principal_id": "usr_" + uuid.uuid4().hex}})
 
 
 def _users_coll():
     return mongo_db.ensure_once("users", _setup)[USERS_COLLECTION]
+
+
+def user_principal(username: str) -> Optional[str]:
+    user = UserStore().get(username)
+    return user.principal_id if user and not user.disabled else None
+
+
+def user_by_principal(principal: str) -> Optional[User]:
+    if not isinstance(principal, str) or not principal.startswith("usr_"):
+        return None
+    return _user_from_doc(_users_coll().find_one({"principal_id": principal}))
 
 
 def _signup_coll():
@@ -202,6 +222,7 @@ def _user_from_doc(doc: Optional[Dict[str, Any]]) -> Optional[User]:
     )
     return User(
         username=username,
+        principal_id=doc.get("principal_id"),
         role=role,
         created_at=int(doc.get("created_at") or 0),
         disabled=1 if doc.get("disabled") else 0,
@@ -342,6 +363,7 @@ class UserStore:
         created = int(time.time())
         doc = {
             "_id": u,
+            "principal_id": "usr_" + uuid.uuid4().hex,
             "username": u,
             "password_hash": password_hash,
             "role": role,
@@ -361,6 +383,7 @@ class UserStore:
             raise ValueError(f"user already exists: {u}") from exc
         return User(
             username=u,
+            principal_id=doc["principal_id"],
             role=role,
             created_at=created,
             disabled=0,

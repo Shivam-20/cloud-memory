@@ -28,7 +28,6 @@ let memPage = 1;
 let memPageSize = 20;
 let memTotal = 0;
 let memTotalPages = 1;
-let memFocusIndex = -1;
 let selectedMemIds = new Set();
 let auditPage = 1;
 let auditTotal = 0;
@@ -42,7 +41,7 @@ let storeDirty = false;  // true once the Store/Edit form is edited
 const MAX_PREVIEW_HTML = 50000;
 
 // ── Hash routing ─────────────────────────────────────────────────────────
-const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "skill", "help"];
+const VALID_TABS = ["dashboard", "configure", "memories", "tokens", "audit", "help"];
 let isRouting = false;
 
 const RouteState = window.MemoryRouteState;
@@ -66,7 +65,11 @@ let ORG = {
 
 function parseHash() {
   // `search` keeps repeated keys (tags=a&tags=b); never flatten it for Memories.
-  return RouteState.splitHash(window.location.hash);
+  const route = RouteState.splitHash(window.location.hash);
+  // The page is called Settings; #/configure stays its canonical address.
+  if (route.tab === "settings") route.tab = "configure";
+  if (route.tab === "skill") route.tab = "help"; // merged into Help
+  return route;
 }
 
 function setRoute(tab, id = null, params = {}, { replace = false } = {}) {
@@ -116,13 +119,12 @@ function applyMemState(state) {
   setSelectValue($("#mem-type"), s.type, "all");
   setSelectValue($("#mem-scope"), s.scope, "all");
   setSelectValue($("#mem-days"), s.days, "");
-  const a = $("#mem-agent");
-  if (a) a.value = s.agent;
+  setFacetValue($("#mem-agent"), s.agent);
+  setFacetValue($("#mem-workspace"), s.workspace);
   setSelectValue($("#mem-status-filter"), s.status, "active");
   setSelectValue($("#mem-mode"), s.mode, "hybrid");
   setSelectValue($("#mem-page-size"), String(s.page_size), "20");
   memPage = s.page;
-  syncMemStatusSeg();
   if (s.layout !== memoriesView) setMemoriesView(s.layout);
   syncOrgTagMatch();
   syncOrgWorkspaceControls();
@@ -139,6 +141,11 @@ function syncMemRoute({ replace = false } = {}) {
 
 function routeFromHash() {
   if (!AUTH.authenticated) return; // stay on the landing; boot() routes after login
+  if (!leaveMemoryEdit()) {
+    // Back/forward while editing: stay on the memory being edited.
+    history.pushState(null, "", RouteState.toHash(readMemState(), selectedMemoryId));
+    return;
+  }
   const { tab, id, search: params } = parseHash();
   if (!VALID_TABS.includes(tab)) {
     activateTab("dashboard");
@@ -208,7 +215,7 @@ function setMemDetailHeader(docOrNull, { loading = false } = {}) {
     if (titleEl) titleEl.textContent = "Loading…";
     if (meta) {
       meta.hidden = false;
-      meta.textContent = "Fetching markdown…";
+      meta.textContent = "";
     }
     if (pills) {
       pills.hidden = true;
@@ -217,10 +224,10 @@ function setMemDetailHeader(docOrNull, { loading = false } = {}) {
     return;
   }
   if (!docOrNull) {
-    if (titleEl) titleEl.textContent = "Select a memory";
+    if (titleEl) titleEl.textContent = "Memory";
     if (meta) {
       meta.hidden = false;
-      meta.textContent = "Choose a row in the list to read the full markdown.";
+      meta.textContent = "";
     }
     if (pills) {
       pills.hidden = true;
@@ -283,12 +290,6 @@ function relativeTime(iso) {
   return new Date(t).toLocaleDateString();
 }
 
-function shortRelativeTime(iso) {
-  const rel = relativeTime(iso);
-  if (rel === "just now") return "now";
-  if (rel === "—") return "—";
-  return rel.replace(/ ago$/, "");
-}
 
 function parseApiTime(iso) {
   if (!iso) return NaN;
@@ -302,12 +303,6 @@ function parseApiTime(iso) {
   return Date.parse(s);
 }
 
-function memoryActivityVerb(row) {
-  const created = parseApiTime(row.created_at);
-  const updated = parseApiTime(row.updated_at || row.created_at);
-  if (Number.isNaN(created) || Number.isNaN(updated)) return "Updated";
-  return updated - created > 60_000 ? "Updated" : "Stored";
-}
 
 function escapeHtml(s) {
   return String(s ?? "")
@@ -452,16 +447,50 @@ function renderMarkdown(src) {
   return sanitizeHtml(text);
 }
 
-function isMobilePreview() {
-  return window.matchMedia("(max-width: 768px)").matches;
-}
-
 function openMemoryPreview() {
+  if (document.body.classList.contains("mem-preview-open")) return;
   document.body.classList.add("mem-preview-open");
+  // The panel is modal: nothing behind it takes focus or clicks.
+  [$(".app-header"), $("#mem-chrome")].forEach((el) => { if (el) el.inert = true; });
+  $("#mem-detail-title")?.focus({ preventScroll: true });
 }
 
 function closeMemoryPreview() {
   document.body.classList.remove("mem-preview-open");
+  [$(".app-header"), $("#mem-chrome")].forEach((el) => { if (el) el.inert = false; });
+}
+
+/** Leave the inline editor. Returns false if the user keeps their changes. */
+function leaveMemoryEdit() {
+  const wrap = $("#mem-inline-edit-wrap");
+  if (!wrap || wrap.classList.contains("hidden")) return true;
+  const typed = ($("#mem-inline-textarea")?.value || "").trim();
+  if (typed !== (selectedMemoryContent || "").trim() && !confirm("Discard your unsaved changes?")) return false;
+  cancelInlineEdit();
+  return true;
+}
+
+/** Close the side panel for good: drops the id from the URL, returns focus. */
+function dismissMemory() {
+  if (!leaveMemoryEdit()) return;
+  const id = selectedMemoryId;
+  selectedMemoryId = null;
+  selectedMemoryDoc = null;
+  selectedMemoryContent = "";
+  closeMemoryPreview();
+  markOpenMemory(null);
+  syncMemRoute({ replace: false });
+  if (id) $(`.mem-item[data-id="${CSS.escape(id)}"] .mem-row-open`)?.focus();
+}
+
+function markOpenMemory(id) {
+  $$(".mem-list .mem-item").forEach((row) => {
+    const on = !!id && row.dataset.id === id;
+    row.classList.toggle("is-open", on);
+    const open = row.querySelector(".mem-row-open");
+    if (on) open?.setAttribute("aria-current", "true");
+    else open?.removeAttribute("aria-current");
+  });
 }
 
 // ── API helper ───────────────────────────────────────────────────────────
@@ -484,6 +513,7 @@ async function api(path, opts = {}) {
     return { ok: false, error: `Network error: ${err.message || err}`, status: 0 };
   }
   if (res.status === 401) {
+    if (bearer && bearer === localStorage.getItem(API_TOKEN_STORAGE_KEY)) localStorage.removeItem(API_TOKEN_STORAGE_KEY);
     if (path !== "/api/login" && path !== "/api/me") showLanding();
     return { ok: false, error: "Unauthorized", status: 401 };
   }
@@ -550,45 +580,35 @@ function applyAuthRestrictions() {
   }
 }
 
-function renderDashHeroSub(cfg, stats) {
+const dashHero = { cfg: null, total: null, added: null };
+
+function renderDashHeroSub(patch = {}) {
+  /** Filled in as /api/config, /api/stats and /api/today arrive. */
+  Object.assign(dashHero, patch);
   const el = $("#dash-sub");
   if (!el) return;
   const parts = [];
-  if (stats && stats.total != null) {
-    const n = stats.total;
-    parts.push(`${n.toLocaleString()} memor${n === 1 ? "y" : "ies"}`);
-  }
-  if (cfg && !cfg.complete) parts.push("Storage incomplete — check Configure");
+  if (dashHero.added != null) parts.push(`${dashHero.added.toLocaleString()} saved in the last 24 hours`);
+  if (dashHero.total != null) parts.push(`${dashHero.total.toLocaleString()} in total`);
+  if (dashHero.cfg && !dashHero.cfg.complete) parts.push("Storage incomplete — check Settings");
   el.textContent = parts.length ? parts.join(" · ") : "Your shared memory workspace";
-}
-
-function renderDashConfigChips(cfg) {
-  const el = $("#dash-config-status");
-  if (!el) return;
-  el.innerHTML = "";
 }
 
 function renderAuthGate() {
   const msg = "Sign in to load dashboard data.";
   const sub = $("#dash-sub");
   if (sub) sub.textContent = msg;
-  const cfg = $("#dash-config-status");
-  if (cfg) cfg.innerHTML = "";
-  const health = $("#dash-health");
-  if (health) health.innerHTML = `<span class="muted small">${escapeHtml(msg)}</span>`;
-  ["dash-chart-activity", "dash-chart-types", "dash-chart-mix"].forEach((id) => {
+  ["dash-health", "today-review", "today-workspace-body", "dash-chart-activity"].forEach((id) => {
     const el = $(`#${id}`);
     if (el) el.innerHTML = `<p class="muted small">${escapeHtml(msg)}</p>`;
   });
-  const actSub = $("#dash-chart-activity-sub");
-  if (actSub) actSub.textContent = "";
+  const agents = $("#today-agents");
+  if (agents) agents.innerHTML = `<li class="muted small">${escapeHtml(msg)}</li>`;
   const mem = $("#dash-memories");
   if (mem) {
     mem.innerHTML = `<div class="empty-state"><div class="empty-state-title">Sign in required</div>
       <div class="empty-state-desc">Use your admin credentials to view memories and stats.</div></div>`;
   }
-  const activity = $("#dash-activity");
-  if (activity) activity.innerHTML = `<span class="muted small">${escapeHtml(msg)}</span>`;
   const gs = $("#global-status");
   if (gs) {
     const label = gs.querySelector(".hchip-label");
@@ -599,6 +619,7 @@ function renderAuthGate() {
 }
 
 function showLanding() {
+  window.dispatchEvent(new Event("review-reset"));
   // Public front porch: hide the app chrome while signed out. Token-session
   // users and cookie users both converge here via showLogin()/hideLogin().
   const landing = $("#landing");
@@ -665,7 +686,7 @@ function updateDocLinkHints() {
   // When auth is on, /docs + /openapi.json are gated behind a session. Don't
   // advertise them as public links; show a sign-in-required note instead.
   const note = AUTH.auth_enabled;
-  ["#skill-docs-hint", "#help-docs-hint"].forEach((sel) => {
+  ["#help-docs-hint"].forEach((sel) => {
     const el = $(sel);
     if (el) el.classList.toggle("hidden", !note);
   });
@@ -788,6 +809,7 @@ function clearPrivateCaches() {
 }
 
 async function onLogout() {
+  window.dispatchEvent(new Event("review-reset"));
   localStorage.removeItem(API_TOKEN_STORAGE_KEY);
   await api("/api/logout", { method: "POST" });
   clearPrivateCaches();
@@ -805,6 +827,8 @@ function isNavTab(el) {
 }
 
 function initTabs() {
+  const gear = $("#settings-open");
+  if (gear) gear.addEventListener("click", () => activateTab("configure"));
   const tabs = $$(".tab").filter(isNavTab);
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => activateTab(tab.dataset.tab));
@@ -838,17 +862,26 @@ function syncMoreNavigation() {
   const more = $("#tabs-more");
   if (!more) return;
   const active = $$( ".tabs .tab[data-tab]" ).find((tab) => tab.dataset.tab === currentTab);
-  const inMore = !!active && !active.getClientRects().length && !active.classList.contains("hidden");
+  const gear = $("#settings-open");
+  // Settings lives behind the header gear, or in More where the gear is hidden.
+  const settingsInMore =
+    currentTab === "configure" && !!gear && !gear.getClientRects().length && !gear.classList.contains("hidden");
+  const inMore =
+    settingsInMore || (!!active && !active.getClientRects().length && !active.classList.contains("hidden"));
   more.classList.toggle("tab--active", inMore);
   const label = $("#tabs-more-label");
-  if (label) label.textContent = inMore ? active.querySelector(".tab-label").textContent : "More";
+  if (label) label.textContent = settingsInMore ? "Settings" : inMore ? active.querySelector(".tab-label").textContent : "More";
 }
 
 function activateTab(name) {
   currentTab = name;
-  const crumb = $("#workspace-current");
-  if (crumb) crumb.textContent = ({ dashboard: "Dashboard", configure: "Configure", memories: "Memories", tokens: "Users", audit: "Audit", skill: "Skill", help: "Help" })[name] || name;
   closeMemoryPreview();
+  closeSide();
+  if (!isRouting) {
+    // A tab click starts from the plain list; only links carry a memory id.
+    selectedMemoryId = null;
+    selectedMemoryDoc = null;
+  }
   document.body.classList.toggle("tab-dashboard", name === "dashboard");
   document.body.classList.toggle("tab-memories", name === "memories");
   $$(".tab").forEach((t) => {
@@ -863,22 +896,35 @@ function activateTab(name) {
   });
   const sidebar = $(".sidebar");
   if (sidebar) sidebar.classList.toggle("hidden", name !== "dashboard");
-  document.title = `Memex — ${name.charAt(0).toUpperCase() + name.slice(1)}`;
+  const gear = $("#settings-open");
+  if (gear) {
+    if (name === "configure") gear.setAttribute("aria-current", "page");
+    else gear.removeAttribute("aria-current");
+  }
+  const title =
+    { tokens: "Users", configure: "Settings" }[name] || name.charAt(0).toUpperCase() + name.slice(1);
+  document.title = `Memex — ${title}`;
   syncChromeMetrics();
   if (name === "dashboard") loadDashboard();
-  if (name === "configure") loadConfigTab();
+  if (name === "configure") {
+    // Raw secrets are fetched (and audit-logged) only when the form is opened.
+    // Once per boot, so switching tabs keeps unsaved edits.
+    ensureCredsLoaded();
+    loadConfigTab();
+  }
   if (name === "memories") loadMemories();
   if (name === "tokens") {
     loadRegister();
     loadWebhooks();
   }
   if (name === "audit") loadAudit();
-  if (name === "skill") loadSkillTab();
   if (name === "help") {
+    renderHelpSteps();
+    loadSkillPrompt();
     const ex = $("#help-token-example");
     if (ex) {
       ex.textContent =
-        `curl -H "Authorization: Bearer mem_…" \\\n  "http://${window.location.host}/api/memories?q=search"`;
+        `curl -H "Authorization: Bearer mem_…" \\\n  "${window.location.origin}/api/memories?q=search"`;
     }
   }
   // Keep the overflow menu in sync with the selected section.
@@ -899,124 +945,167 @@ function activateTab(name) {
   if (!isRouting && name !== "memories") setRoute(name, null, {}, { replace: false });
 }
 
-// ── Skill prompt tab ─────────────────────────────────────────────────────
-let skillPromptCache = "";
+// ── Side panel ───────────────────────────────────────────────────────────
+let sideOpener = null;
 
-async function loadSkillTab() {
-  const body = $("#skill-prompt-body");
-  const summary = $("#skill-api-summary");
-  const status = $("#skill-status");
-  const base = window.location.origin;
-  if ($("#skill-link-docs")) $("#skill-link-docs").href = `${base}/docs`;
-  if ($("#skill-link-openapi")) $("#skill-link-openapi").href = `${base}/openapi.json`;
-  if ($("#skill-link-guide")) $("#skill-link-guide").href = `${base}/api/guide`;
-  if ($("#skill-link-prompt-raw")) {
-    $("#skill-link-prompt-raw").href = `${base}/api/skill-prompt?format=text`;
-  }
-  if (body) body.textContent = "Loading…";
-  if (status) {
-    status.textContent = "";
-    status.className = "sklv-status muted small";
-  }
-
-  const [promptRes, guideRes] = await Promise.all([
-    api("/api/skill-prompt"),
-    api("/api/guide"),
-  ]);
-
-  if (promptRes.ok && promptRes.data.prompt) {
-    skillPromptCache = promptRes.data.prompt;
-    if (body) body.textContent = skillPromptCache;
-    const meta = $("#skill-prompt-meta");
-    if (meta) {
-      const lines = skillPromptCache.split("\n").length;
-      meta.textContent = `${lines} lines · from /api/skill-prompt`;
-    }
-  } else {
-    skillPromptCache = "";
-    if (body) body.textContent = `Could not load prompt: ${promptRes.error || "error"}`;
-    const meta = $("#skill-prompt-meta");
-    if (meta) meta.textContent = "";
-  }
-
-  if (guideRes.ok && guideRes.data.guide) {
-    renderSkillApiSummary(guideRes.data.guide);
-  } else if (summary) {
-    summary.innerHTML = `<p class="muted">${escapeHtml(guideRes.error || "Could not load API guide.")}</p>`;
-  }
+/** Show `content` (a node, or a form waiting in #side-store) in the side panel. */
+function openSide(title, content) {
+  const panel = $("#side-panel");
+  if (panel.classList.contains("hidden")) sideOpener = document.activeElement;
+  storeSideContent();
+  $("#side-title").textContent = title;
+  $("#side-body").replaceChildren(content);
+  panel.classList.remove("hidden");
+  $("#side-scrim").classList.remove("hidden");
+  document.body.classList.add("side-open");
+  [".app-header", ".app-shell"].forEach((sel) => { const el = $(sel); if (el) el.inert = true; });
+  panel.scrollTop = 0;
+  $("#side-title").focus({ preventScroll: true });
 }
 
-function skillEndpointLabel(method, path) {
-  if (path === "/api/stats") return "Stats";
-  if (method === "GET" && path === "/api/memories") return "Search";
-  if (method === "GET") return "Get";
-  if (method === "POST" && path.includes("bulk")) return "Bulk delete";
-  if (method === "POST") return "Store";
-  if (method === "PATCH") return "Update";
-  if (method === "DELETE") return "Delete";
-  return method;
+function storeSideContent() {
+  const kept = $("#side-body").firstElementChild;
+  if (kept && ["tok-form", "wh-form", "skill-prompt-body"].includes(kept.id)) $("#side-store").appendChild(kept);
 }
 
-function renderSkillApiSummary(guide) {
-  const el = $("#skill-api-summary");
-  if (!el) return;
-  const base = guide.base_url || window.location.origin;
-  const endpoints = (guide.endpoints || []).filter((e) => {
-    const p = e.path || "";
-    return p === "/api/stats" || p.startsWith("/api/memories");
+function closeSide() {
+  const panel = $("#side-panel");
+  if (!panel || panel.classList.contains("hidden")) return;
+  panel.classList.add("hidden");
+  $("#side-scrim").classList.add("hidden");
+  document.body.classList.remove("side-open");
+  [".app-header", ".app-shell"].forEach((sel) => { const el = $(sel); if (el) el.inert = false; });
+  storeSideContent();
+  $("#side-body").replaceChildren();
+  if (sideOpener && sideOpener.isConnected) sideOpener.focus();
+  sideOpener = null;
+}
+
+/** A definition list plus a row of buttons: [label, handler, "primary"?]. */
+function sideDetails(facts, actions = []) {
+  const box = document.createElement("div");
+  const list = document.createElement("dl");
+  list.className = "side-facts";
+  facts.filter(([, value]) => value != null && value !== "").forEach(([label, value]) => {
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.append(value);
+    list.append(dt, dd);
   });
-  const rows = endpoints
-    .map((e) => {
-      const label = skillEndpointLabel(e.method, e.path);
-      const path = (e.path || "").replace("{id}", "…");
-      return `<div class="sklv-ref-row">
-        <dt>${escapeHtml(label)}</dt>
-        <dd><code>${escapeHtml(e.method)} ${escapeHtml(path)}</code></dd>
-      </div>`;
-    })
+  box.appendChild(list);
+  if (actions.length) {
+    const row = document.createElement("div");
+    row.className = "page-actions";
+    actions.forEach(([label, onClick, primary]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn${primary ? " btn--accent" : ""}`;
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        closeSide();
+        onClick();
+      });
+      row.appendChild(btn);
+    });
+    box.appendChild(row);
+  }
+  return box;
+}
+
+/** Workspace [value, label] pairs, cached for a minute. */
+let workspaceList = [];
+let workspaceListAt = 0;
+async function listWorkspaces() {
+  if (ORG.ui && (ORG.bootstrap.workspaces || []).length) {
+    return ORG.bootstrap.workspaces.map((ws) => [ws.slug, ws.name || ws.slug]);
+  }
+  if (Date.now() - workspaceListAt < 60000) return workspaceList;
+  const { ok, data } = await api("/api/stats");
+  if (ok) {
+    workspaceListAt = Date.now();
+    workspaceList = Object.keys(data.stats.by_project || {})
+      .filter((name) => name && !/^\(?(null|unset|none)\)?$/i.test(name))
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => [name, name]);
+  }
+  return workspaceList;
+}
+
+// ── Help tab ─────────────────────────────────────────────────────────────
+let skillPromptCache = "";
+let helpApp = "Claude";
+
+function helpAppSteps() {
+  const url = `${window.location.origin}/api/mcp`;
+  const signIn = (app) => ({ title: "Sign in", text: `Use your Memex username and password when ${app} asks. To keep a token's limits, sign in with that API token instead.` });
+  return {
+    Claude: [
+      { title: "Open connector settings", text: "In Claude, add a custom connector." },
+      { title: "Paste this address", code: url },
+      signIn("Claude"),
+    ],
+    ChatGPT: [
+      { title: "Create a custom app", text: "In ChatGPT, add a custom MCP app and choose OAuth." },
+      { title: "Paste this address", code: url },
+      signIn("ChatGPT"),
+    ],
+    "Claude Code": [
+      { title: "Run this in your terminal", code: `claude mcp add --transport http memory ${url}` },
+      { title: "Sign in", text: "Type /mcp in Claude Code and choose memory." },
+    ],
+    "Cursor and others": [
+      { title: "Create a token", text: "Read and write is enough for most agents.", newToken: isAdminSession() },
+      { title: "Add this to your agent's MCP settings", code: tokenSnippets("YOUR_TOKEN").mcp },
+      { title: "Give your agent the instructions", text: "Copy them below. They explain when to save and when to search." },
+    ],
+  };
+}
+
+function renderHelpSteps() {
+  const apps = helpAppSteps();
+  $("#help-apps").innerHTML = Object.keys(apps)
+    .map((name) => `<button type="button" class="btn" data-help-app="${escapeHtml(name)}" aria-pressed="${name === helpApp}">${escapeHtml(name)}</button>`)
     .join("");
-  const guideUrl = `${base.replace(/\/$/, "")}/api/guide`;
-  el.innerHTML = `
-    <div class="sklv-meta">
-      <span class="sklv-meta-item"><span class="sklv-meta-k">Base</span> <code class="sklv-meta-v">${escapeHtml(base)}</code></span>
-    </div>
-    <dl class="sklv-ref">${rows || `<div class="muted small">No memory endpoints listed.</div>`}</dl>
-    <p class="sklv-hint muted small">Responses use <code>rows[]</code> for lists. Auth header: <code>Authorization: Bearer …</code></p>
-    <div class="sklv-scopes" aria-label="Token scopes">
-      <span class="sklv-scope">memory:read</span>
-      <span class="sklv-scope">memory:write</span>
-      <span class="sklv-scope">memory:delete</span>
-    </div>
-    <a class="sklv-more" href="${escapeHtml(guideUrl)}" target="_blank" rel="noopener">Full API guide →</a>`;
+  $("#help-steps").innerHTML = apps[helpApp]
+    .map((step, i) => `<li><span class="help-step-n" aria-hidden="true">${i + 1}</span><div><strong>${escapeHtml(step.title)}</strong>
+      ${step.text ? `<p class="muted">${escapeHtml(step.text)}</p>` : ""}
+      ${step.code ? `<div class="help-copy"><pre>${escapeHtml(step.code)}</pre><button type="button" class="btn" data-help-copy="${i}">Copy</button></div>` : ""}
+      ${step.newToken ? `<button type="button" class="btn" data-help-token>New token</button>` : ""}</div></li>`)
+    .join("");
+  $("#connector-local-hint").hidden =
+    window.location.protocol === "https:" || !["Claude", "ChatGPT"].includes(helpApp);
+}
+
+async function onHelpClick(e) {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.helpApp) {
+    helpApp = btn.dataset.helpApp;
+    renderHelpSteps();
+    $(`#help-apps [data-help-app="${CSS.escape(helpApp)}"]`)?.focus();
+  } else if (btn.dataset.helpCopy) {
+    const copied = await copyText(helpAppSteps()[helpApp][Number(btn.dataset.helpCopy)].code);
+    showToast(copied ? "Copied" : "Could not copy", copied ? "ok" : "err");
+  } else if ("helpToken" in btn.dataset) {
+    activateTab("tokens");
+    setUsersSectionView("tokens");
+    openSide("New token", $("#tok-form"));
+  }
+}
+
+async function loadSkillPrompt() {
+  if (skillPromptCache) return;
+  const { ok, data, error } = await api("/api/skill-prompt");
+  skillPromptCache = ok ? data.prompt || "" : "";
+  $("#skill-prompt-body").textContent = skillPromptCache || `Could not load the instructions: ${error || "empty reply"}`;
+  $("#skill-status").textContent = skillPromptCache ? "" : "Could not load the instructions. Open Help again to retry.";
+  $("#skill-copy-prompt").disabled = !skillPromptCache;
 }
 
 async function onCopySkillPrompt() {
-  const text = skillPromptCache || ($("#skill-prompt-body") || {}).textContent || "";
-  const status = $("#skill-status");
-  if (!text || text === "Loading…") {
-    if (status) {
-      status.textContent = "Nothing to copy yet.";
-      status.className = "sklv-status status-warn";
-    }
-    return;
-  }
-  const ok = await copyText(text);
-  if (status) {
-    status.textContent = ok ? "✓ Prompt copied — paste into your LLM or skill file." : "Could not copy.";
-    status.className = ok ? "sklv-status status-ok" : "sklv-status status-err";
-  }
-  showToast(ok ? "Skill prompt copied" : "Copy failed", ok ? "ok" : "err");
-}
-
-async function onCopyGuideUrl() {
-  const url = `${window.location.origin}/api/guide`;
-  const ok = await copyText(url);
-  const status = $("#skill-status");
-  if (status) {
-    status.textContent = ok ? `✓ Copied ${url}` : "Could not copy URL.";
-    status.className = ok ? "sklv-status status-ok" : "sklv-status status-err";
-  }
-  showToast(ok ? "Guide URL copied" : "Copy failed", ok ? "ok" : "err");
+  const copied = await copyText(skillPromptCache);
+  showToast(copied ? "Instructions copied" : "Could not copy", copied ? "ok" : "err");
 }
 
 // ── API Tokens tab ───────────────────────────────────────────────────────
@@ -1082,18 +1171,13 @@ function removeCachedTokenSecret(id) {
   writeTokenSecretCache(map);
 }
 
-function tokenStatusLabel(status) {
-  return status === "revoked" ? "paused" : status;
-}
 
 // ── Token presets / score preview / summary ─────────────────────────────
 const TOK_PRESETS = [
-  { id: "read", name: "Read only", desc: "search & read", scopes: ["memory:read"] },
-  { id: "read_write", name: "Read + write", desc: "store & update", scopes: ["memory:read", "memory:write"] },
-  { id: "full_memory", name: "Full memory", desc: "+ delete", scopes: ["memory:read", "memory:write", "memory:delete"] },
-  { id: "claude", name: "Claude", desc: "read + write", icon: "✳", scopes: ["memory:read", "memory:write"] },
-  { id: "cursor", name: "Cursor", desc: "read + write", icon: "▮", scopes: ["memory:read", "memory:write"] },
-  { id: "codex", name: "Codex", desc: "read + write", icon: "◆", scopes: ["memory:read", "memory:write"] },
+  { id: "read_write", name: "Read and write", desc: "Search, save and update", scopes: ["memory:read", "memory:write"] },
+  { id: "read", name: "Read only", desc: "Search and read", scopes: ["memory:read"] },
+  { id: "full_memory", name: "Read, write and delete", desc: "Can remove memories for good", scopes: ["memory:read", "memory:write", "memory:delete"] },
+  { id: "custom", name: "Choose exactly", desc: "Pick each permission yourself", scopes: [] },
 ];
 let tokSelectedPreset = "read_write";
 let tokPage = 1;
@@ -1102,124 +1186,38 @@ let tokCache = [];
 let tokUsage = {};
 
 function currentTokenScopes() {
-  const custom = $("#tok-custom-toggle");
-  if (custom && custom.checked) {
-    return $$(".tok-scope-check").filter((c) => c.checked).map((c) => c.value);
-  }
-  const p = TOK_PRESETS.find((x) => x.id === tokSelectedPreset);
-  return p ? p.scopes.slice() : [];
+  return $$(".tok-scope-check").filter((c) => c.checked).map((c) => c.value);
 }
 
 function renderTokenPresets() {
   const host = $("#tok-presets");
   if (!host) return;
-  host.innerHTML = "";
-  TOK_PRESETS.forEach((p) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "tokv-preset" + (p.id === tokSelectedPreset ? " tokv-preset--on" : "");
-    b.setAttribute("role", "radio");
-    b.setAttribute("aria-checked", p.id === tokSelectedPreset ? "true" : "false");
-    b.innerHTML =
-      (p.icon ? `<span class="tokv-preset-icon" aria-hidden="true">${p.icon}</span>` : "") +
-      `<span class="tokv-preset-name">${escapeHtml(p.name)}</span>` +
-      `<span class="tokv-preset-desc">${escapeHtml(p.desc)}</span>`;
-    b.addEventListener("click", () => {
-      tokSelectedPreset = p.id;
-      const custom = $("#tok-custom-toggle");
-      if (custom) custom.checked = false;
-      const cbox = $("#tok-custom");
-      if (cbox) cbox.classList.add("hidden");
-      renderTokenPresets();
-      renderTokenScopePreview();
-      renderTokenSummary();
-    });
-    host.appendChild(b);
+  host.innerHTML = TOK_PRESETS.map((p) => `<label class="side-choice">
+    <input type="radio" name="tok-preset" value="${p.id}"${p.id === tokSelectedPreset ? " checked" : ""} />
+    <span><b>${escapeHtml(p.name)}</b><small>${escapeHtml(p.desc)}</small></span></label>`).join("");
+  host.addEventListener("change", (e) => {
+    tokSelectedPreset = e.target.value;
+    $("#tok-custom").classList.toggle("hidden", tokSelectedPreset !== "custom");
   });
 }
 
-function renderTokenScopePreview() {
-  const host = $("#tok-scope-preview");
-  if (!host) return;
-  const scopes = currentTokenScopes();
-  host.innerHTML =
-    `<span class="tokv-preview-label">Grants</span>` +
-    (scopes.length
-      ? scopes.map((s) => `<span class="tokv-scope">${escapeHtml(s)}</span>`).join(" ")
-      : `<span class="tokv-scope tokv-scope--muted">no scopes</span>`);
+/** Scopes in plain words. */
+function tokenCanDo(scopes) {
+  const has = (s) => (scopes || []).includes(s);
+  const verbs = [has("memory:read") && "read", has("memory:write") && "write", has("memory:delete") && "delete"].filter(Boolean);
+  let text = verbs.length === 1 && verbs[0] === "read" ? "Read only"
+    : verbs.length > 1 ? `${verbs.slice(0, -1).join(", ")} and ${verbs[verbs.length - 1]}`
+      : verbs[0] || (has("capture:write") ? "Send drafts only" : "Nothing");
+  const extra = [has("admin") && "admin", has("workspace:manage") && "manage workspaces", has("tag:manage") && "manage tags"].filter(Boolean);
+  if (extra.length) text += `, ${extra.join(", ")}`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function tokenExpiryLabel() {
-  const exp = ($("#tok-expiry") || {}).value || "30";
-  if (exp === "never") return "no expiry";
-  if (exp === "custom") return `expires in ${($("#tok-expiry-days") || {}).value || "?"} days`;
-  return `expires in ${exp} days`;
+function unixAgo(ts) {
+  return ts ? relativeTime(new Date(ts * 1000).toISOString()) : "";
 }
 
-function renderTokenSummary() {
-  const scopes = currentTokenScopes();
-  const access = ($("#tok-access") || {}).value === "all" ? "all memories" : "own memories";
-  const ss = $("#tok-sum-scopes");
-  if (ss) ss.textContent = scopes.map((s) => s.replace("memory:", "")).join(" + ") || "none";
-  const sa = $("#tok-sum-access");
-  if (sa) sa.textContent = access;
-  const se = $("#tok-sum-expiry");
-  if (se) se.textContent = tokenExpiryLabel();
-}
 
-function tokenActionButtons(t, container) {
-  const mk = (label, cls, fn) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = cls;
-    b.textContent = label;
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      fn();
-    });
-    container.appendChild(b);
-  };
-  mk("Copy", "btn btn--ghost btn--xs", () => onCopyToken(t));
-  mk("Rotate", "btn btn--ghost btn--xs", () => onRotateToken(t));
-  mk("Edit", "btn btn--ghost btn--xs", () => onEditToken(t));
-  if (t.status === "active") mk("Pause", "btn btn--ghost btn--xs", () => onPauseToken(t.id, t.name));
-  else if (t.status === "revoked") mk("Resume", "btn btn--ghost btn--xs", () => onResumeToken(t.id, t.name));
-  mk("Delete", "btn btn--danger btn--xs", () => onDeleteToken(t.id, t.name));
-}
-
-function tokenLastUsed(t) {
-  return t.last_used_at
-    ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` @ ${t.last_used_ip}` : ""}`
-    : "never";
-}
-
-function renderTokenStats(tokens) {
-  const host = $("#tok-stats");
-  if (!host) return;
-  host.innerHTML = "";
-  const active = tokens.filter((t) => t.status === "active").length;
-  const paused = tokens.filter((t) => t.status === "revoked").length;
-  const expired = tokens.filter((t) => t.status === "expired").length;
-  const expiring = tokens.filter((t) => {
-    if (t.status !== "active" || !t.expires_at) return false;
-    const d = (t.expires_at * 1000 - Date.now()) / 86400000;
-    return d >= 0 && d <= 7;
-  }).length;
-  const stat = (n, label, cls) => {
-    if (n === 0 && label !== "active") return;
-    const s = document.createElement("span");
-    s.className = "users-stat-chip" + (cls ? ` ${cls}` : "");
-    s.innerHTML = `<span class="users-stat-chip__n">${n}</span> ${escapeHtml(label)}`;
-    host.appendChild(s);
-  };
-  stat(active, "Active", "users-stat-chip--ok");
-  if (expiring) stat(expiring, "Expiring soon", "users-stat-chip--warn");
-  if (paused) stat(paused, "Revoked", "users-stat-chip--muted");
-  if (expired) stat(expired, "Expired", "users-stat-chip--muted");
-  if (!host.childElementCount) {
-    host.innerHTML = '<span class="users-stat-chip users-stat-chip--muted">No tokens</span>';
-  }
-}
 
 // ── Users section (people + per-user tokens) ────────────────────────────
 const REG_PAGE_SIZE = TOK_PAGE_SIZE;
@@ -1262,58 +1260,8 @@ function regFmtDate(ts) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-function regFmtLast(ts) {
-  if (!ts) return "never";
-  return fmtTs(ts);
-}
 
-function regRegisterRowHTML(e, no) {
-  const isUser = e.kind === "user";
-  const type = isUser
-    ? '<span class="arv-stamp arv-stamp--user">user</span>'
-    : '<span class="arv-stamp arv-stamp--key">key</span>';
-  const standing = regDerivedStatus(e);
-  const nameMain = isUser
-    ? `${type} ${escapeHtml(e.username)}`
-    : `${type} ${escapeHtml(e.name)} <code class="arv-prefix">${escapeHtml(e.token_prefix || "")}</code>`;
-  const sub = isUser
-    ? [e.full_name, e.email].filter(Boolean).map(escapeHtml).join(" · ")
-    : "";
-  const idCell = isUser
-    ? `<button type="button" class="arv-id arv-id--btn" data-reg="details" data-name="${escapeHtml(e.username)}" title="Open ${escapeHtml(e.username)}’s record">${escapeHtml(regInitials(e.username))}</button>`
-    : `<span class="arv-id" aria-hidden="true">${escapeHtml(regInitials(e.name))}</span>`;
-  const acl = !isUser && e.scope_acl
-    ? ' <span class="tokv-badge tokv-badge--acl">scope acl</span>'
-    : "";
-  const access = isUser
-    ? `<span class="arv-role arv-role--${escapeHtml(e.role)}">${escapeHtml(e.role)}</span><span class="arv-access-sub">${escapeHtml(emailOrRoleNote(e))}</span>`
-    : `<span class="arv-scope">${escapeHtml((e.scopes || []).map((s) => s.replace("memory:", "")).join(" · ") || "—")}</span><span class="arv-access-sub">${escapeHtml(e.memory_access === "own" ? "own memories" : "all memories")}${acl ? " · acl" : ""}</span>`;
-  const standingHTML = `<span class="arv-status arv-status--${standing}${standing === "disabled" ? " arv-status--strike" : ""}">${standing}</span>`;
-  const record = isUser
-    ? `created ${regFmtDate(e.created_at)}<span class="arv-access-sub">sign-in ${escapeHtml(regFmtLast(e.last_login_at))}</span>`
-    : `created ${regFmtDate(e.created_at)}<span class="arv-access-sub">used ${escapeHtml(tokenLastUsed(e))}</span>`;
-  const actions = isUser
-    ? `<select class="arv-select arv-select--xs" data-reg="role" data-name="${escapeHtml(e.username)}" aria-label="Role for ${escapeHtml(e.username)}">
-        ${["viewer", "editor", "admin"].map((r) => `<option value="${r}"${r === e.role ? " selected" : ""}>${r}</option>`).join("")}
-      </select>
-      <button type="button" class="btn btn--ghost btn--xs" data-reg="details" data-name="${escapeHtml(e.username)}">Details</button>
-      <button type="button" class="btn btn--ghost btn--xs" data-reg="toggle" data-name="${escapeHtml(e.username)}">${e.disabled ? "Enable" : "Disable"}</button>
-      <button type="button" class="btn btn--danger btn--xs" data-reg="delete" data-name="${escapeHtml(e.username)}">Delete</button>`
-    : `<span class="arv-actions-inline" data-reg="token-actions" data-id="${escapeHtml(e.id)}"></span>`;
-  return `<tr class="arv-row${standing !== "active" && standing !== "expiring" ? " arv-row--quiet" : ""}" data-reg-kind="${isUser ? "user" : "key"}" data-reg-name="${escapeHtml(isUser ? e.username : e.name)}" data-reg-id="${escapeHtml(e.id || e.username)}">
-    <td class="arv-td arv-td--no">${String(no).padStart(2, "0")}</td>
-    <td class="arv-td"><div class="arv-entry">${idCell}<span class="arv-name-wrap"><span class="arv-name">${nameMain}${isUser ? "" : acl}</span>${sub ? `<span class="arv-access-sub">${sub}</span>` : ""}</span></div></td>
-    <td class="arv-td">${access}</td>
-    <td class="arv-td">${standingHTML}</td>
-    <td class="arv-td arv-td--record">${record}</td>
-    <td class="arv-td arv-td--actions"><div class="arv-actions">${actions}</div></td>
-  </tr>`;
-}
 
-function emailOrRoleNote(e) {
-  if (e.email) return e.email;
-  return e.full_name || "web sign-in";
-}
 
 function regPeopleDisplayName(u) {
   const full = (u.full_name || "").trim();
@@ -1326,78 +1274,70 @@ function regPeopleEmailLine(u) {
   return (u.email || "").trim();
 }
 
-const REG_PEOPLE_ROLE_HINT = {
-  viewer: "Memories · read",
-  editor: "Memories · read, write, delete",
-  admin: "Full admin · Configure, Users, Audit",
+const REG_ROLES = {
+  viewer: "Can read",
+  editor: "Can read, write and delete",
+  admin: "Admin",
 };
 
-function regPeopleRoleAssist(role) {
-  const key = ["viewer", "editor", "admin"].includes(role) ? role : "viewer";
-  const label = key.charAt(0).toUpperCase() + key.slice(1);
-  const hint = REG_PEOPLE_ROLE_HINT[key];
-  return `<span class="people-assist people-assist--${escapeHtml(key)}" title="${escapeHtml(hint)}">${escapeHtml(label)}</span>`;
+const REG_STATUS = {
+  active: ["Active", "ok"],
+  pending: ["Waiting for you", "warn"],
+  expiring: ["Expiring soon", "warn"],
+  disabled: ["Disabled", ""],
+  expired: ["Expired", ""],
+  revoked: ["Paused", ""],
+};
+
+function statusPill(label, tone) {
+  return `<span class="row-pill${tone ? ` row-pill--${tone}` : ""}">${escapeHtml(label)}</span>`;
 }
 
-function regPeopleRoleMenuItems(u) {
-  return ["viewer", "editor", "admin"]
-    .map(
-      (r) =>
-        `<button type="button" class="arv-menu-item${r === u.role ? " is-on" : ""}" role="menuitemradio" aria-checked="${r === u.role ? "true" : "false"}" data-reg="role-pick" data-name="${escapeHtml(u.username)}" data-role="${r}">${escapeHtml(r)}${r === u.role ? " ✓" : ""}</button>`
-    )
-    .join("");
+/** One clickable row: avatar, title, subtitle, then a pill over a note. */
+function listRowHTML({ kind, id, name, sub, pill, note }) {
+  return `<li><button type="button" class="list-row" data-reg="${kind}" data-id="${escapeHtml(id)}">
+    <span class="row-avatar" aria-hidden="true">${escapeHtml(regInitials(name))}</span>
+    <span class="row-main"><strong>${escapeHtml(name)}</strong><span class="muted">${escapeHtml(sub)}</span></span>
+    <span class="row-side">${pill}<span class="muted">${escapeHtml(note)}</span></span></button></li>`;
 }
 
 function regPeopleRowHTML(u) {
-  const standing = regDerivedStatus({ ...u, kind: "user" });
-  const quiet = standing !== "active" && standing !== "expiring";
-  const display = regPeopleDisplayName(u);
-  const email = regPeopleEmailLine(u);
-  const initials = escapeHtml(regInitials(display));
-  const standingLabel = standing === "active" ? "Active" : standing === "disabled" ? "Disabled" : standing;
-  const standingHTML = `<span class="people-status people-status--${standing}${standing === "disabled" ? " people-status--strike" : ""}">${escapeHtml(standingLabel)}</span>`;
-  const signIn = u.last_login_at ? escapeHtml(regFmtLast(u.last_login_at)) : "Never signed in";
-  const menu = `<div class="arv-menu-wrap">
-    <button type="button" class="btn btn--ghost btn--xs arv-menu-btn people-item__menu" data-reg="menu" data-name="${escapeHtml(u.username)}" aria-haspopup="menu" aria-expanded="false" title="Actions for ${escapeHtml(u.username)}" aria-label="Actions for ${escapeHtml(u.username)}">⋯</button>
-    <div class="arv-menu hidden" role="menu" aria-label="Actions for ${escapeHtml(u.username)}">
-      <button type="button" class="arv-menu-item" role="menuitem" data-reg="details" data-name="${escapeHtml(u.username)}">Details</button>
-      <div class="arv-menu-sep" role="separator"></div>
-      <p class="arv-menu-label">Role</p>
-      ${regPeopleRoleMenuItems(u)}
-      <div class="arv-menu-sep" role="separator"></div>
-      <button type="button" class="arv-menu-item" role="menuitem" data-reg="toggle" data-name="${escapeHtml(u.username)}">${u.disabled ? "Enable account" : "Disable account"}</button>
-      <button type="button" class="arv-menu-item arv-menu-item--danger" role="menuitem" data-reg="delete" data-name="${escapeHtml(u.username)}">Delete</button>
-    </div>
-  </div>`;
-  const roleLabel = ["viewer", "editor", "admin"].includes(u.role)
-    ? u.role.charAt(0).toUpperCase() + u.role.slice(1)
-    : "Viewer";
-  return `<li class="people-item arv-row arv-row--person${quiet ? " arv-row--quiet" : ""}" role="listitem" data-reg-kind="user" data-reg-name="${escapeHtml(u.username)}" data-reg-id="${escapeHtml(u.username)}">
-    <div class="people-item__identity">
-      <span class="people-avatar" aria-hidden="true">${initials}</span>
-      <div class="people-item__text">
-        <span class="people-item__name">${escapeHtml(display)} <span class="people-item__role-inline">${escapeHtml(roleLabel)}</span></span>
-        ${email ? `<span class="people-item__email">${escapeHtml(email)}</span>` : `<span class="people-item__email">@${escapeHtml(u.username)}</span>`}
-      </div>
-    </div>
-    <div class="people-item__role">${regPeopleRoleAssist(u.role)}</div>
-    <div class="people-item__standing">${standingHTML}</div>
-    <div class="people-item__record">
-      <span class="people-item__record-line">Joined ${regFmtDate(u.created_at)}</span>
-      <span class="people-item__record-line people-item__record-line--sub">${signIn}</span>
-    </div>
-    <div class="people-item__actions">${menu}</div>
-  </li>`;
+  const [label, tone] = REG_STATUS[regDerivedStatus({ ...u, kind: "user" })] || ["Active", "ok"];
+  return listRowHTML({
+    kind: "open-person", id: u.username, name: regPeopleDisplayName(u),
+    sub: `${regPeopleEmailLine(u) || `@${u.username}`} · ${REG_ROLES[u.role] || u.role}`,
+    pill: statusPill(label, tone),
+    note: u.last_login_at ? `Signed in ${unixAgo(u.last_login_at)}` : "Never signed in",
+  });
 }
 
-function standingLabel(standing) {
-  if (standing === "active") return "Active";
-  if (standing === "disabled") return "Disabled";
-  if (standing === "pending") return "Pending";
-  if (standing === "expiring") return "Expiring";
-  if (standing === "expired") return "Expired";
-  if (standing === "revoked") return "Revoked";
-  return standing;
+function openPersonPanel(username) {
+  const u = regUsers.find((x) => x.username === username);
+  if (!u) return;
+  const role = document.createElement("select");
+  role.className = "select";
+  role.setAttribute("aria-label", `Role for ${u.username}`);
+  Object.entries(REG_ROLES).forEach(([value, label]) => role.add(new Option(label, value)));
+  role.value = u.role;
+  role.addEventListener("change", () => {
+    closeSide();
+    onUpdateUserRole(u.username, role.value);
+  });
+  openSide(regPeopleDisplayName(u), sideDetails([
+    ["Username", u.username],
+    ["Email", regPeopleEmailLine(u)],
+    ["Can do", role],
+    ["Note", u.note],
+    ["Joined", regFmtDate(u.created_at)],
+    ["Last signed in", u.last_login_at ? fmtTs(u.last_login_at) : "Never"],
+  ], [
+    ["Edit note or password", () => openPersonModal(u.username), true],
+    ["Show their tokens", () => {
+      setUsersSectionView("tokens", u.username);
+    }],
+    [u.disabled ? "Enable account" : "Disable account", () => onSetUserDisabled(u.username, !u.disabled)],
+    ["Delete", () => onDeleteUser(u.username)],
+  ]));
 }
 
 function peopleRequestMatchesQuery(r, q) {
@@ -1407,131 +1347,111 @@ function peopleRequestMatchesQuery(r, q) {
 }
 
 function peopleRequestRowHTML(r) {
-  const sub = [r.full_name, r.email].filter(Boolean).join(" · ");
-  const note = (r.note || "").trim();
-  const noteLine = note.length > 56 ? `${note.slice(0, 53)}…` : note;
-  return `<li class="people-item people-item--request" role="listitem" data-req="${escapeHtml(r.id)}" data-reg-kind="request">
-    <div class="people-item__identity">
-      <span class="people-avatar" aria-hidden="true">${escapeHtml(regInitials(r.username))}</span>
-      <div class="people-item__text">
-        <span class="people-item__name">${escapeHtml(r.username)} <span class="people-status people-status--pending">Pending</span></span>
-        ${sub ? `<span class="people-item__meta">${escapeHtml(sub)}</span>` : ""}
-        ${noteLine ? `<span class="people-item__note">${escapeHtml(noteLine)}</span>` : ""}
-        <span class="people-item__meta">Asked ${escapeHtml(regFmtDate(r.requested_at))}</span>
-      </div>
-    </div>
-    <div class="people-item__role">
-      <div class="people-chips people-chips--grant" role="group" aria-label="Grant role for ${escapeHtml(r.username)}">
-        <button type="button" class="people-chip is-on" data-req-role-pick="${escapeHtml(r.id)}" data-role="viewer" aria-pressed="true">Viewer</button>
-        <button type="button" class="people-chip" data-req-role-pick="${escapeHtml(r.id)}" data-role="editor" aria-pressed="false">Editor</button>
-        <button type="button" class="people-chip" data-req-role-pick="${escapeHtml(r.id)}" data-role="admin" aria-pressed="false">Admin</button>
-      </div>
-      <input type="hidden" data-req-role="${escapeHtml(r.id)}" value="viewer" />
-    </div>
-    <div class="people-item__actions people-item__actions--req">
-      <button type="button" class="btn btn--accent users-pager-btn" data-req-approve="${escapeHtml(r.id)}">Approve</button>
-      <button type="button" class="btn btn--ghost users-pager-btn" data-req-deny="${escapeHtml(r.id)}">Deny</button>
-    </div>
-  </li>`;
+  const id = escapeHtml(r.id);
+  const sub = [r.full_name, r.email, (r.note || "").trim()].filter(Boolean).join(" · ");
+  return `<li class="list-row list-row--request">
+    <span class="row-avatar" aria-hidden="true">${escapeHtml(regInitials(r.username))}</span>
+    <span class="row-main"><strong>${escapeHtml(r.username)}</strong>
+      <span class="muted">${escapeHtml(sub || "Asked to join")} · asked ${escapeHtml(regFmtDate(r.requested_at))}</span></span>
+    <span class="page-actions">
+      <select class="select" data-req-role="${id}" aria-label="Role for ${escapeHtml(r.username)}">
+        ${Object.entries(REG_ROLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}
+      </select>
+      <button type="button" class="btn btn--accent" data-req-approve="${id}">Approve</button>
+      <button type="button" class="btn" data-req-deny="${id}">Deny</button>
+    </span></li>`;
 }
 
 function regTokenItemHTML(t) {
   const standing = regDerivedStatus({ ...t, kind: "key" });
-  const quiet = standing !== "active" && standing !== "expiring";
-  const scopes = (t.scopes || []).map((s) => s.replace("memory:", "")).join(" · ") || "—";
-  const access = t.memory_access === "own" ? "Own memories" : "All memories";
-  const acl = t.scope_acl ? " · ACL" : "";
-  const last = t.last_used_at ? escapeHtml(tokenLastUsed(t)) : "Never used";
-  const pauseLabel = t.status === "active" ? "Pause" : t.status === "revoked" ? "Resume" : "";
-  const pauseAct = t.status === "active" ? "pause" : t.status === "revoked" ? "resume" : "";
-  const menu = `<div class="arv-menu-wrap">
-    <button type="button" class="btn btn--ghost btn--xs arv-menu-btn people-item__menu" data-reg="menu" data-id="${escapeHtml(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Actions for ${escapeHtml(t.name)}" aria-label="Actions for ${escapeHtml(t.name)}">⋯</button>
-    <div class="arv-menu hidden" role="menu" aria-label="Actions for ${escapeHtml(t.name)}">
-      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="copy">Copy</button>
-      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="rotate">Rotate</button>
-      <button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="edit">Edit</button>
-      ${pauseAct ? `<button type="button" class="arv-menu-item" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="${pauseAct}">${pauseLabel}</button>` : ""}
-      <div class="arv-menu-sep" role="separator"></div>
-      <button type="button" class="arv-menu-item arv-menu-item--danger" role="menuitem" data-reg="tok-act" data-id="${escapeHtml(t.id)}" data-tok-act="delete">Delete</button>
-    </div>
-  </div>`;
-  return `<li class="people-item${quiet ? " arv-row--quiet" : ""}" role="listitem" data-reg-kind="key" data-reg-id="${escapeHtml(t.id)}" data-reg-name="${escapeHtml(t.name)}">
-    <div class="people-item__identity">
-      <span class="people-avatar" aria-hidden="true">${escapeHtml(regInitials(t.name))}</span>
-      <div class="people-item__text">
-        <span class="people-item__name">${escapeHtml(t.name)}</span>
-        <span class="people-item__meta"><code class="arv-prefix">${escapeHtml(t.token_prefix || "")}</code></span>
-      </div>
-    </div>
-    <div class="people-item__role">
-      <span class="people-assist people-assist--viewer" title="${escapeHtml(scopes)}">${escapeHtml(access)}${acl}</span>
-    </div>
-    <div class="people-item__standing"><span class="people-status people-status--${standing}">${escapeHtml(standingLabel(standing))}</span></div>
-    <div class="people-item__record">
-      <span class="people-item__record-line">Created ${regFmtDate(t.created_at)}</span>
-      <span class="people-item__record-line people-item__record-line--sub">${last}</span>
-    </div>
-    <div class="people-item__actions">${menu}</div>
-  </li>`;
+  let [label, tone] = REG_STATUS[standing] || [standing, ""];
+  if (standing === "expiring") {
+    const days = Math.max(0, Math.round((t.expires_at * 1000 - Date.now()) / 864e5));
+    label = days ? `Expires in ${days} day${days === 1 ? "" : "s"}` : "Expires today";
+  } else if (standing === "active" && !t.last_used_at && Date.now() / 1000 - t.created_at > 7 * 86400) {
+    [label, tone] = ["Never used", "warn"];
+  }
+  return listRowHTML({
+    kind: "open-token", id: t.id, name: t.name || "Unnamed",
+    sub: `${tokenCanDo(t.scopes)} · ${t.memory_access === "own" ? "Only its own memories" : "All memories"}`,
+    pill: statusPill(label, tone),
+    note: t.last_used_at ? `Used ${unixAgo(t.last_used_at)}` : `Created ${regFmtDate(t.created_at)}`,
+  });
 }
 
-function syncPeopleStatusChips() {
-  const status = regPeopleStatus || "";
-  $$("#arv-people-status-chips .people-chip").forEach((btn) => {
-    const v = btn.dataset.peopleStatus ?? "";
-    btn.classList.toggle("is-on", v === status);
-    btn.setAttribute("aria-pressed", v === status ? "true" : "false");
-  });
-  const sel = $("#arv-people-status");
-  if (sel) sel.value = status;
+function openTokenPanel(id) {
+  const t = tokCache.find((x) => x.id === id);
+  if (!t) return;
+  const joined = (list) => (list || []).join(", ");
+  const prefix = document.createElement("code");
+  prefix.textContent = t.token_prefix || "";
+  const acl = document.createElement("span");
+  acl.className = "tokv-badge--acl";
+  acl.textContent = "On";
+  openSide(t.name || "Unnamed token", sideDetails([
+    ["Status", (REG_STATUS[regDerivedStatus({ ...t, kind: "key" })] || [t.status])[0]],
+    ["Can do", tokenCanDo(t.scopes)],
+    ["Can see", t.memory_access === "own" ? "Only its own memories" : "All memories"],
+    ["Last used", t.last_used_at ? `${fmtTs(t.last_used_at)}${t.last_used_ip ? ` from ${t.last_used_ip}` : ""}` : "Never"],
+    ["Expires", t.expires_at ? fmtTs(t.expires_at) : "Never"],
+    ["Created", regFmtDate(t.created_at)],
+    ["Only projects", joined(t.allowed_projects)],
+    ["Only workspaces", t.workspace_access === "selected" ? joined(t.allowed_workspaces) || "None" : ""],
+    ["Only tags", joined(t.allowed_tags)],
+    ["Only scopes", joined(t.allowed_memory_scopes)],
+    ["Only from", joined(t.allowed_ips)],
+    ["Strict scopes", t.scope_acl ? acl : ""],
+    ["Starts with", prefix],
+  ], [
+    ["Edit", () => onEditToken(t), true],
+    ["Copy token", () => onCopyToken(t)],
+    ["Replace key", () => onRotateToken(t)],
+    ...(t.status === "active" ? [["Pause", () => onPauseToken(t.id, t.name)]] : []),
+    ...(t.status === "revoked" ? [["Resume", () => onResumeToken(t.id, t.name)]] : []),
+    ["Delete", () => onDeleteToken(t.id, t.name)],
+  ]));
 }
 
 function setPeopleStatusFilter(status) {
   regPeopleStatus = status || "";
   regPeoplePage = 1;
-  syncPeopleStatusChips();
   renderPeopleRegister();
 }
 
-function syncTokensStatusChips() {
-  const status = regTokensStatus || "";
-  $$("#arv-tokens-status-chips .people-chip").forEach((btn) => {
-    const v = btn.dataset.tokensStatus ?? "";
-    btn.classList.toggle("is-on", v === status);
-    btn.setAttribute("aria-pressed", v === status ? "true" : "false");
-  });
-  const sel = $("#arv-tokens-status");
-  if (sel) sel.value = status;
-}
 
 function setTokensStatusFilter(status) {
   regTokensStatus = status || "";
   regPage = 1;
-  syncTokensStatusChips();
   renderTokensRegister();
 }
 
-function setUsersSectionView(view) {
-  usersSectionView = view === "tokens" ? "tokens" : "people";
-  const people = $("#users-view-people");
-  const tokens = $("#users-view-tokens");
-  if (people) people.classList.toggle("hidden", usersSectionView !== "people");
-  if (tokens) tokens.classList.toggle("hidden", usersSectionView !== "tokens");
-  $$("#users-section-seg [data-users-view]").forEach((btn) => {
-    const on = btn.dataset.usersView === usersSectionView;
-    btn.classList.toggle("is-on", on);
-    btn.setAttribute("aria-selected", on ? "true" : "false");
+function setUsersSectionView(view, forUser) {
+  usersSectionView = ["tokens", "webhooks"].includes(view) ? view : "people";
+  const add = { people: "user-create-open", tokens: "tok-create-open", webhooks: "wh-create-open" };
+  Object.entries(add).forEach(([name, button]) => {
+    const on = name === usersSectionView;
+    $(`#users-view-${name}`).classList.toggle("hidden", !on);
+    $(`#${button}`).classList.toggle("hidden", !on);
   });
+  $$("#users-section-seg [data-users-view]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.usersView === usersSectionView));
+  });
+  if (forUser) {
+    tokForUser = forUser;
+    regPage = 1;
+    populateTokForUserPicker(forUser);
+  }
   if (usersSectionView === "tokens") loadTokens();
+  if (usersSectionView === "webhooks") loadWebhooks();
 }
 
-function populateTokForUserPicker() {
+function populateTokForUserPicker(pick) {
   const sel = $("#tok-for-user");
   if (!sel) return;
-  const prev = sel.value || tokForUser;
-  const opts = [{ v: "__unassigned__", l: "Unassigned (legacy)" }];
+  const prev = pick || sel.value || tokForUser;
+  const opts = [{ v: "__unassigned__", l: "Not tied to a person" }];
   if (sessionAdminUser) {
-    opts.push({ v: sessionAdminUser, l: `${sessionAdminUser} (env admin)` });
+    opts.push({ v: sessionAdminUser, l: `${sessionAdminUser} (server admin)` });
   }
   if (regUsersOk) {
     regUsers.forEach((u) => opts.push({ v: u.username, l: u.username }));
@@ -1579,7 +1499,7 @@ function renderPeopleRegister() {
     const nUsers = regUsersOk ? regUsers.length : 0;
     const nReq = regUsersOk ? regRequests.length : 0;
     const acc = `${nUsers} account${nUsers === 1 ? "" : "s"}`;
-    count.textContent = nReq ? `${acc} · ${nReq} pending` : acc;
+    count.textContent = nReq ? `${acc} · ${nReq} waiting` : acc;
   }
   const listCount = $("#arv-people-list-count");
   if (listCount) {
@@ -1588,6 +1508,7 @@ function renderPeopleRegister() {
       ? `${start}–${start + page.length - 1} of ${filtered.length}`
       : "0 of 0";
   }
+  $("#arv-people-pager").hidden = pages <= 1;
   const prev = $("#arv-people-page-prev");
   const next = $("#arv-people-page-next");
   if (prev) prev.disabled = regPeoplePage <= 1;
@@ -1603,7 +1524,6 @@ function renderPeopleRegister() {
   }
   const createBtn = $("#user-create-open");
   if (createBtn) createBtn.disabled = !regUsersOk;
-  syncPeopleStatusChips();
 }
 
 function renderTokensRegister() {
@@ -1624,7 +1544,7 @@ function renderTokensRegister() {
   const page = filtered.slice((regPage - 1) * REG_PAGE_SIZE, regPage * REG_PAGE_SIZE);
   tbody.innerHTML = page.map((e) => regTokenItemHTML(e)).join("");
   const count = $("#arv-tokens-count");
-  if (count) count.textContent = filtered.length;
+  if (count) count.textContent = `${filtered.length} token${filtered.length === 1 ? "" : "s"}`;
   const listCount = $("#tok-list-count");
   if (listCount) {
     const start = filtered.length ? (regPage - 1) * REG_PAGE_SIZE + 1 : 0;
@@ -1632,13 +1552,13 @@ function renderTokensRegister() {
       ? `${start}–${start + page.length - 1} of ${filtered.length}`
       : "0 of 0";
   }
+  $("#tok-pager").hidden = pages <= 1;
   const prev = $("#tok-page-prev");
   const next = $("#tok-page-next");
   if (prev) prev.disabled = regPage <= 1;
   if (next) next.disabled = regPage >= pages;
   const empty = $("#arv-tokens-empty");
   if (empty) empty.classList.toggle("hidden", filtered.length > 0);
-  syncTokensStatusChips();
 }
 
 function renderRegister() {
@@ -1657,24 +1577,17 @@ async function loadRequests() {
 }
 
 async function loadTokens() {
-  const host = window.location.host || "HOST:8080";
-  const example = $("#tok-usage-example");
-  if (example) {
-    example.textContent =
-      `curl -H "Authorization: Bearer mem_…" \\\n  "http://${host}/api/memories?q=search"`;
-  }
   const fu = encodeURIComponent(tokForUser || "__unassigned__");
   const { ok, data, error } = await api(`/api/tokens?for_user=${fu}`);
   if (!ok) {
     const body = $("#arv-tokens-body");
     if (body) {
-      body.innerHTML = `<li class="people-item"><p class="status-err small">✗ ${escapeHtml(error || "Failed to load")}</p></li>`;
+      body.innerHTML = `<li class="row-empty">Could not load tokens. ${escapeHtml(error || "")}</li>`;
     }
     return;
   }
   tokCache = data.tokens || [];
   tokUsage = data.usage || {};
-  renderTokenStats(tokCache);
   renderTokensRegister();
 }
 
@@ -1700,49 +1613,23 @@ async function loadWebhooks() {
     return;
   }
   const hooks = data.managed || [];
-  const bits = [];
-  bits.push(
-    data.env_url_set
-      ? "host URL on (MEMORY_WEBHOOK_URL)"
-      : "no MEMORY_WEBHOOK_URL"
-  );
-  bits.push(`${hooks.filter((h) => h.enabled).length}/${hooks.length} managed active`);
-  st.textContent = bits.join(" · ") + ".";
-  if (managed) {
-    managed.innerHTML = hooks.length
-      ? hooks
-          .map(
-            (h) =>
-              `<div class="tags-manage-item" data-wh-id="${escapeHtml(h.id)}">` +
-              `<label class="chk" style="gap:6px;align-items:center;">` +
-              `<input type="checkbox" data-wh-toggle ${h.enabled ? "checked" : ""} aria-label="Enabled" /> ` +
-              `<code>${escapeHtml(h.url)}</code></label>` +
-              `${h.secret_set ? `<span class="muted small" title="Sends X-Webhook-Secret">🔒</span>` : ""} ` +
-              `<span class="muted small">${h.events && h.events.length ? escapeHtml(h.events.join(", ")) : "all events"}</span> ` +
-              `<button type="button" class="btn btn--ghost btn--xs" data-wh-test>Test</button> ` +
-              `<button type="button" class="btn btn--ghost btn--xs danger" data-wh-del>Delete</button>` +
-              `</div>`
-          )
-          .join("")
-      : `<p class="muted small">No managed webhooks — add one below, or set MEMORY_WEBHOOK_URL on the host.</p>`;
-  }
+  const on = hooks.filter((h) => h.enabled).length;
+  st.textContent = `${hooks.length ? `${on} of ${hooks.length} on` : "No webhooks yet"}${data.env_url_set ? ", plus one set on the server" : ""}.`;
+  managed.innerHTML = hooks.length
+    ? hooks.map((h) => `<li class="list-row list-row--plain" data-wh-id="${escapeHtml(h.id)}">
+        <label class="page-check"><input type="checkbox" data-wh-toggle ${h.enabled ? "checked" : ""} aria-label="Send to ${escapeHtml(h.url)}" /></label>
+        <span class="row-main"><strong>${escapeHtml(h.url)}</strong><span class="muted">${h.events && h.events.length ? escapeHtml(h.events.join(", ")) : "All events"}${h.secret_set ? " · has a secret" : ""}</span></span>
+        <span class="page-actions"><button type="button" class="btn" data-wh-test>Send test</button><button type="button" class="btn" data-wh-del>Delete</button></span></li>`).join("")
+    : `<li class="row-empty">Add a webhook to tell another service when memories change.</li>`;
   const rows = data.recent || [];
-  if (log) {
-    log.innerHTML = rows.length
-      ? rows
-          .map(
-            (e) =>
-              `<div class="wh-row"><code>${escapeHtml(e.event)}</code> ` +
-              `<span class="${e.ok ? "wh-ok" : "wh-fail"}">${e.ok ? "✓ delivered" : e.skipped ? "skipped" : "✗ failed"}</span> ` +
-              `${e.webhook_id ? `<span class="muted small">${escapeHtml(e.webhook_id)}</span> ` : ""}` +
-              `<span class="muted small">${escapeHtml(fmtTs(e.ts))}</span></div>`
-          )
-          .join("")
-      : `<p class="muted small">No deliveries yet.</p>`;
-  }
+  log.innerHTML = rows.length
+    ? rows.map((e) => `<li class="list-row list-row--plain"><span class="row-main"><strong>${escapeHtml(e.event)}</strong>${e.webhook_id ? `<span class="muted">${escapeHtml((hooks.find((h) => h.id === e.webhook_id) || {}).url || e.webhook_id)}</span>` : ""}</span>
+        <span class="row-side">${e.ok ? statusPill("Delivered", "ok") : e.skipped ? statusPill("Skipped", "") : statusPill("Failed", "bad")}<span class="muted">${escapeHtml(unixAgo(e.ts))}</span></span></li>`).join("")
+    : `<li class="row-empty">Nothing sent yet.</li>`;
 }
 
-async function onAddWebhook() {
+async function onAddWebhook(e) {
+  e.preventDefault();
   const url = ($("#wh-new-url")?.value || "").trim();
   const events = ($("#wh-new-events")?.value || "")
     .split(",")
@@ -1750,7 +1637,7 @@ async function onAddWebhook() {
     .filter(Boolean);
   const secret = ($("#wh-new-secret")?.value || "").trim();
   if (!url) return setWhStatus("URL is required", "warn");
-  const { ok, data, error } = await api("/api/webhooks", {
+  const { ok, error } = await api("/api/webhooks", {
     method: "POST",
     body: JSON.stringify({ url, events, ...(secret ? { secret } : {}) }),
   });
@@ -1758,7 +1645,9 @@ async function onAddWebhook() {
   $("#wh-new-url").value = "";
   $("#wh-new-events").value = "";
   $("#wh-new-secret").value = "";
-  setWhStatus(`Added ${data.webhook.id}`, "ok");
+  setWhStatus("");
+  closeSide();
+  showToast("Webhook added", "ok");
   loadWebhooks();
 }
 
@@ -1771,11 +1660,11 @@ async function onWebhooksPanelClick(e) {
   if (btn.hasAttribute("data-wh-del")) {
     if (!confirm("Delete this webhook?")) return;
     const { ok, error } = await api(`/api/webhooks/${id}`, { method: "DELETE" });
-    if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
-    setWhStatus("Deleted", "ok");
+    if (!ok) return showToast(error || "Could not delete", "err");
+    showToast("Webhook deleted", "ok");
   } else {
     const { ok, data, error } = await api(`/api/webhooks/${id}/test`, { method: "POST" });
-    if (!ok) return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+    if (!ok) return showToast(error || "Could not send a test", "err");
     const d = (data.deliveries || [])[0] || {};
     showToast(d.ok ? "Test delivered" : "Test failed", d.ok ? "ok" : "warn");
   }
@@ -1792,9 +1681,9 @@ async function onWebhookToggle(e) {
   });
   if (!ok) {
     e.target.checked = !e.target.checked;
-    return setWhStatus(`✗ ${error || "Failed"}`, "warn");
+    return showToast(error || "Could not change the webhook", "err");
   }
-  setWhStatus(e.target.checked ? "Enabled" : "Disabled", "ok");
+  showToast(e.target.checked ? "Webhook turned on" : "Webhook turned off", "ok");
   loadWebhooks();
 }
 
@@ -2072,88 +1961,16 @@ async function onDeleteUser(username) {
   });
 }
 
-function closeArvPeopleMenus() {
-  $$("#tab-tokens .arv-menu").forEach((m) => m.classList.add("hidden"));
-  $$("#tab-tokens .arv-menu-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
-}
 
-function toggleArvPeopleMenu(btn) {
-  const wrap = btn.closest(".arv-menu-wrap");
-  const menu = wrap ? wrap.querySelector(".arv-menu") : null;
-  if (!menu) return;
-  const willOpen = menu.classList.contains("hidden");
-  closeArvPeopleMenus();
-  if (willOpen) {
-    menu.classList.remove("hidden");
-    btn.setAttribute("aria-expanded", "true");
-  }
-}
 
 function onRegisterPanelClick(ev) {
-  const btn = ev.target.closest("[data-reg]");
-  if (!btn) return;
-  const kind = btn.dataset.reg;
-  if (kind === "token-actions") return; // token buttons stop their own events
-  const row = btn.closest("[data-reg-name]");
-  const name = btn.dataset.name || (row ? row.dataset.regName : "");
-  if (kind === "menu") {
-    ev.stopPropagation();
-    toggleArvPeopleMenu(btn);
-    return;
-  }
-  if (kind === "role-pick") {
-    ev.stopPropagation();
-    closeArvPeopleMenus();
-    if (btn.dataset.role) onUpdateUserRole(name, btn.dataset.role);
-    return;
-  }
-  if (kind === "tok-act") {
-    ev.stopPropagation();
-    closeArvPeopleMenus();
-    const t = tokCache.find((tk) => tk.id === btn.dataset.id);
-    if (!t) return;
-    const act = btn.dataset.tokAct;
-    if (act === "copy") onCopyToken(t);
-    else if (act === "rotate") onRotateToken(t);
-    else if (act === "edit") onEditToken(t);
-    else if (act === "pause") onPauseToken(t.id, t.name);
-    else if (act === "resume") onResumeToken(t.id, t.name);
-    else if (act === "delete") onDeleteToken(t.id, t.name);
-    return;
-  }
-  closeArvPeopleMenus();
-  if (kind === "details") {
-    openPersonModal(name);
-  } else if (kind === "toggle") {
-    const u = regUsers.find((x) => x.username === name);
-    if (u) onSetUserDisabled(name, !u.disabled);
-  } else if (kind === "delete") {
-    onDeleteUser(name);
-  }
-}
-
-function onRegisterRoleChange(ev) {
-  const sel = ev.target.closest("[data-reg='role']");
-  if (!sel) return;
-  onUpdateUserRole(sel.dataset.name, sel.value);
+  const row = ev.target.closest("[data-reg]");
+  if (!row) return;
+  if (row.dataset.reg === "open-person") openPersonPanel(row.dataset.id);
+  else if (row.dataset.reg === "open-token") openTokenPanel(row.dataset.id);
 }
 
 async function onRequestsPanelClick(ev) {
-  const rolePick = ev.target.closest("[data-req-role-pick]");
-  if (rolePick) {
-    const rid = rolePick.dataset.reqRolePick;
-    const wrap = rolePick.closest(".people-item");
-    if (wrap) {
-      wrap.querySelectorAll("[data-req-role-pick]").forEach((b) => {
-        const on = b === rolePick;
-        b.classList.toggle("is-on", on);
-        b.setAttribute("aria-pressed", on ? "true" : "false");
-      });
-      const hid = wrap.querySelector(`[data-req-role="${rid}"]`);
-      if (hid) hid.value = rolePick.dataset.role || "viewer";
-    }
-    return;
-  }
   const approveId = ev.target.closest("[data-req-approve]");
   const denyId = ev.target.closest("[data-req-deny]");
   if (approveId) {
@@ -2249,11 +2066,10 @@ async function onCreateToken(e) {
     return;
   }
   const body = { name, allowed_ips: ips };
-  const custom = $("#tok-custom-toggle");
-  if (custom && custom.checked) {
+  if (tokSelectedPreset === "custom") {
     const scopes = currentTokenScopes();
     if (!scopes.length) {
-      status.textContent = "Select at least one scope.";
+      status.textContent = "Pick at least one permission.";
       status.className = "mem-status status-err";
       return;
     }
@@ -2261,8 +2077,7 @@ async function onCreateToken(e) {
   } else {
     body.preset = tokSelectedPreset;
   }
-  const access = $("#tok-access") ? $("#tok-access").value : "own";
-  if (access) body.memory_access = access;
+  body.memory_access = ($('input[name="tok-access"]:checked') || {}).value || "own";
   const projects = parseNameList(($("#tok-projects") || {}).value);
   const tags = parseNameList(($("#tok-tags") || {}).value);
   const memScopes = parseNameList(($("#tok-mem-scopes") || {}).value);
@@ -2290,8 +2105,8 @@ async function onCreateToken(e) {
     status.className = "mem-status status-err";
     return;
   }
-  status.textContent = "✓ Token created — copy the secret now.";
-  status.className = "mem-status status-ok";
+  status.textContent = "";
+  closeSide();
   showToast("Token created — copy the secret now", "ok");
   $("#tok-name").value = "";
   $("#tok-ips").value = "";
@@ -2314,7 +2129,7 @@ function parseNameList(raw) {
 function tokenSnippets(token) {
   const base = (window.location.origin || `http://${window.location.host}`).replace(/\/$/, "");
   const mcp =
-    `{\n  "memory": {\n    "url": "${base}",\n    "headers": { "Authorization": "Bearer ${token}" }\n  }\n}`;
+    `{\n  "memory": {\n    "url": "${base}/api/mcp",\n    "headers": { "Authorization": "Bearer ${token}" }\n  }\n}`;
   const curl = `curl -H "Authorization: Bearer ${token}" \\\n  "${base}/api/memories?limit=5"`;
   return { mcp, curl };
 }
@@ -2487,11 +2302,6 @@ async function onPauseToken(id, name) {
     method: "POST",
     body: {},
   });
-  const status = $("#tok-form-status");
-  if (status) {
-    status.textContent = ok ? `✓ Paused ${name}` : `✗ ${error}`;
-    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
-  }
   showToast(ok ? `Paused ${name}` : error || "Pause failed", ok ? "ok" : "err");
   loadTokens();
 }
@@ -2501,11 +2311,6 @@ async function onResumeToken(id, name) {
     method: "POST",
     body: {},
   });
-  const status = $("#tok-form-status");
-  if (status) {
-    status.textContent = ok ? `✓ Resumed ${name}` : `✗ ${error}`;
-    status.className = ok ? "mem-status status-ok" : "mem-status status-err";
-  }
   showToast(ok ? `Resumed ${name}` : error || "Resume failed", ok ? "ok" : "err");
   loadTokens();
 }
@@ -2520,11 +2325,6 @@ async function onDeleteToken(id, name) {
       const { ok, error } = await api(`/api/tokens/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
-      const status = $("#tok-form-status");
-      if (status) {
-        status.textContent = ok ? `✓ Deleted ${name}` : `✗ ${error}`;
-        status.className = ok ? "mem-status status-ok" : "mem-status status-err";
-      }
       if (ok) removeCachedTokenSecret(id);
       showToast(ok ? `Deleted ${name}` : error || "Delete failed", ok ? "ok" : "err");
       loadTokens();
@@ -2536,51 +2336,101 @@ async function onDeleteToken(id, name) {
 const AUDIT_PAGE_SIZE = 50;
 let auditLoadGen = 0;
 
+const AUDIT_CATEGORIES = ["memories", "signins", "tokens", "people", "settings"];
+
+// What happened, in words that follow a name. `n` is the count for bulk events.
+const many = (n) => `${n ?? "several"} ${n === 1 ? "memory" : "memories"}`;
+const AUDIT_TEXT = {
+  "auth.login": () => "signed in",
+  "auth.login_failed": () => "failed to sign in",
+  "auth.logout": () => "signed out",
+  "oauth.authorize": (r) => (r.outcome === "failure" ? "couldn't connect an app" : "connected an app"),
+  "oauth.token": () => "finished connecting an app",
+  "config.raw_read": () => "opened Settings",
+  "config.from_wrangler": () => "filled in settings from Wrangler",
+  "token.create": () => "created a token",
+  "token.update": () => "changed a token",
+  "token.revoke": () => "revoked a token",
+  "token.pause": () => "paused a token",
+  "token.resume": () => "resumed a token",
+  "token.rotate": () => "replaced a token's key",
+  "token.delete": () => "deleted a token",
+  "user.create": () => "added a person",
+  "user.update": () => "changed a person's account",
+  "user.delete": () => "removed a person",
+  "signup.request": () => "asked to join",
+  "signup.approve": () => "approved a request to join",
+  "signup.deny": () => "turned down a request to join",
+  "webhook.created": () => "added a webhook",
+  "webhook.updated": () => "changed a webhook",
+  "webhook.deleted": () => "deleted a webhook",
+  "webhook.test": () => "tested a webhook",
+  "memory.store": () => "saved a memory",
+  "memory.update": () => "updated a memory",
+  "memory.delete": () => "deleted a memory",
+  "memory.archive": () => "archived a memory",
+  "memory.unarchive": () => "restored a memory",
+  "memory.restore": () => "restored an earlier version of a memory",
+  "memory.link": () => "linked two memories",
+  "memory.import": () => "imported memories",
+  "memory.bulk_archive": (r, n) => `archived ${many(n)}`,
+  "memory.bulk_unarchive": (r, n) => `restored ${many(n)}`,
+  "memory.bulk_edit": (r, n) => `edited ${many(n)}`,
+  "memory.bulk_delete": (r, n) => `deleted ${many(n)}`,
+  "memory.purge_archived": () => "permanently deleted archived memories",
+  "organization.workspace_create": () => "created a workspace",
+  "organization.workspace_update": () => "changed a workspace",
+  "organization.workspace_archive": () => "archived a workspace",
+  "organization.workspace_unarchive": () => "restored a workspace",
+  "organization.workspace_remove": () => "removed a workspace",
+  "memory.tag_rename": () => "renamed a tag",
+  "memory.tag_delete": () => "deleted a tag",
+};
+
+function auditSentence(r) {
+  const d = r.details || {};
+  const raw = normalizeAuditActorDisplay(r.actor_name);
+  const names = { "?": "Someone", cli: "Command line", local: "This computer" };
+  const who = r.actor_kind === "token" ? raw : names[raw] || raw;
+  const say = AUDIT_TEXT[r.action];
+  // Unknown actions still read sensibly: "organization.view_create" → "view create".
+  const what = say ? say(r, d.count) : `ran “${String(r.action || "an action").split(".").slice(1).join(" ").replaceAll("_", " ") || r.action}”`;
+  let about = d.title || d.name || "";
+  if (!about && r.action === "config.raw_read") about = "Saved passwords and keys were loaded";
+  if (!about && r.action === "auth.login_failed" && d.username) about = `Username tried: ${d.username}`;
+  if (!about && r.resource_type === "workspace" && r.resource_id) about = String(r.resource_id);
+  return { title: `${who} ${what}`, about };
+}
+
 function readAuditFilters() {
   const sel = $("#audit-user");
   // Prefer the live select value; fall back to last known filter when the
   // select is mid-rebuild (empty options) so the name filter is not lost.
   const fromSel = sel && sel.options && sel.options.length ? sel.value : "";
-  const user = fromSel || auditUser || "";
-  const action = ($("#audit-action") || {}).value || "";
-  const days = ($("#audit-days") || {}).value || "30";
-  return { user, action, days };
-}
-
-function auditWindowLabel(days) {
-  const d = String(days || "30");
-  if (d === "1") return "24h";
-  if (d === "7") return "7 days";
-  return "30 days";
-}
-
-function auditRowMeta(r) {
-  const details = r.details || {};
-  const detailText = Object.entries(details)
-    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : String(v ?? "")}`)
-    .join(" · ");
-  const parts = [];
-  if (r.ts) parts.push(r.ts);
-  if (r.ip) parts.push(`IP ${r.ip}`);
-  if (detailText) parts.push(detailText);
-  return parts.join(" · ");
+  return {
+    user: fromSel || auditUser || "",
+    action: ($("#audit-action") || {}).value || "",
+    days: ($("#audit-days") || {}).value || "30",
+    failed: !!($("#audit-failed") || {}).checked,
+  };
 }
 
 async function loadAudit() {
   if (currentTab !== "audit") return;
-  const tbody = $("#audit-tbody");
+  const host = $("#audit-list");
   const status = $("#audit-status");
-  if (!tbody) return;
+  if (!host) return;
   const gen = ++auditLoadGen;
-  tbody.innerHTML = `<tr><td colspan="5" class="audv-empty muted">Loading…</td></tr>`;
-  if (status) status.textContent = "";
+  host.innerHTML = `<p class="row-empty">Loading…</p>`;
+  status.textContent = "";
 
-  const { user, action, days } = readAuditFilters();
+  const { user, action, days, failed } = readAuditFilters();
   auditUser = user;
   auditAction = action;
   const params = new URLSearchParams({ days, limit: String(AUDIT_PAGE_SIZE), page: String(auditPage) });
   if (user) params.set("user", user);
-  if (action) params.set("action", action);
+  if (action) params.set(AUDIT_CATEGORIES.includes(action) ? "category" : "action", action);
+  if (failed) params.set("outcome", "failure");
 
   const [listRes, actorsRes] = await Promise.all([
     api(`/api/audit?${params}`),
@@ -2588,70 +2438,77 @@ async function loadAudit() {
   ]);
   if (gen !== auditLoadGen) return; // stale response
 
-  if (!listRes.ok) {
-    tbody.innerHTML = `<tr><td colspan="5" class="audv-empty status-err">✗ ${escapeHtml(listRes.error)}</td></tr>`;
-    renderAuditActors(actorsRes, []);
-    updateAuditPager();
-    return;
-  }
-  const data = listRes.data;
-  if (data.enabled === false) {
-    tbody.innerHTML =
-      `<tr><td colspan="5" class="audv-empty muted">${escapeHtml(data.message || "Audit unavailable — storage not configured.")}</td></tr>`;
-    auditTotal = 0;
-    updateAuditPager();
-    renderAuditActors(actorsRes, []);
-    if (status) status.textContent = "Audit unavailable";
-    return;
-  }
-
-  auditTotal = data.total || 0;
+  const data = listRes.ok ? listRes.data : {};
   const rows = data.rows || [];
+  auditTotal = data.total || 0;
   renderAuditActors(actorsRes, rows);
-  if (!rows.length) {
-    tbody.innerHTML =
-      `<tr><td colspan="5" class="audv-empty muted">No audit events in this window.</td></tr>`;
-  } else {
-    tbody.innerHTML = "";
-    rows.forEach((r) => {
-      const tr = document.createElement("tr");
-      const meta = auditRowMeta(r);
-      if (meta) tr.title = meta;
-      tr.innerHTML = auditRowHtml(r);
-      tbody.appendChild(tr);
-    });
-  }
   updateAuditPager();
-  if (status) {
-    const pages = auditTotal === 0 ? 1 : Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
-    const windowLabel = auditWindowLabel(days);
-    status.textContent =
-      auditTotal === 0
-        ? `No events in the last ${windowLabel}.`
-        : `${auditTotal} event${auditTotal === 1 ? "" : "s"} · page ${auditPage} of ${pages} · ${windowLabel}`;
+  if (!listRes.ok || data.enabled === false) {
+    const why = listRes.ok ? data.message || "Storage isn't connected yet." : listRes.error;
+    host.innerHTML = `<div class="mem-state" role="alert"><h3>Could not load activity</h3><p>${escapeHtml(why || "")}</p></div>`;
+    return;
   }
+  status.textContent = `${auditTotal.toLocaleString()} event${auditTotal === 1 ? "" : "s"}`;
+  host.innerHTML = rows.length ? "" : `<p class="row-empty">${failed ? "No failures" : "Nothing happened"} in this period.</p>`;
+  let day = null;
+  let list = null;
+  // Fold runs of the same event on the same day into one row.
+  const runs = [];
+  rows.forEach((r) => {
+    const label = memoryDayLabel(r.ts);
+    const { title, about } = auditSentence(r);
+    const last = runs[runs.length - 1];
+    if (last && last.label === label && last.title === title && last.about === about && last.r.outcome === r.outcome) last.times.push(r.ts);
+    else runs.push({ r, label, title, about, times: [r.ts] });
+  });
+  runs.forEach(({ r, label, title, about, times }) => {
+    if (label !== day) {
+      day = label;
+      const heading = document.createElement("h3");
+      heading.className = "row-day";
+      heading.textContent = label;
+      list = document.createElement("ul");
+      list.className = "row-list";
+      host.append(heading, list);
+    }
+    const time = new Date(r.ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const li = document.createElement("li");
+    li.innerHTML = `<button type="button" class="list-row"><span class="row-main"><strong>${escapeHtml(title)}</strong>${about ? `<span class="muted">${escapeHtml(about)}</span>` : ""}</span>
+      <span class="row-side row-side--inline">${times.length > 1 ? statusPill(`${times.length} times`, "") : ""}${r.outcome === "failure" ? statusPill("Failed", "bad") : ""}<span class="muted">${escapeHtml(time)}</span></span></button>`;
+    li.firstElementChild.addEventListener("click", () => openAuditEvent(r, times));
+    list.appendChild(li);
+  });
 }
 
-function auditRowHtml(r) {
-  const resource = r.resource_type
-    ? `${r.resource_type}${r.resource_id ? "/" + String(r.resource_id).slice(0, 16) : ""}`
-    : "—";
-  const kind = r.actor_kind === "token" ? "token" : r.actor_kind === "admin" ? "admin" : "system";
-  const kindClass =
-    kind === "token" ? "audv-kind--token" : kind === "admin" ? "audv-kind--admin" : "audv-kind--system";
-  const failed = r.outcome === "failure";
-  const outcomeClass = failed ? "audv-outcome--fail" : "audv-outcome--ok";
-  const outcomeLabel = failed ? "failed" : "success";
-  const outcomeTitle = failed ? "failed" : "success";
-  return `
-    <td class="audv-time">${escapeHtml(relativeTime(r.ts))}</td>
-    <td class="audv-actor"><span class="audv-kind ${kindClass}">${escapeHtml(kind)}</span> ${escapeHtml(r.actor_name || "—")}</td>
-    <td class="audv-action-cell"><code class="audv-action">${escapeHtml(r.action || "—")}</code></td>
-    <td class="audv-resource muted small">${escapeHtml(resource)}</td>
-    <td class="audv-outcome-cell"><span class="audv-outcome ${outcomeClass}" title="${escapeHtml(outcomeTitle)}">${escapeHtml(outcomeLabel)}</span></td>`;
+function openAuditEvent(r, times = [r.ts]) {
+  const { title, about } = auditSentence(r);
+  const code = document.createElement("code");
+  code.textContent = r.action || "";
+  const extra = Object.entries(r.details || {})
+    .filter(([key, value]) => !["title", "name"].includes(key) && value != null && value !== "")
+    .map(([key, value]) => [key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()), Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value)]);
+  const actions = [["Show only events like this", () => {
+    const sel = $("#audit-action");
+    if (!Array.from(sel.options).some((o) => o.value === r.action)) sel.add(new Option(r.action, r.action));
+    sel.value = r.action;
+    auditPage = 1;
+    loadAudit();
+  }]];
+  if (r.resource_type === "memory" && r.resource_id && !["memory.delete", "memory.bulk_delete"].includes(r.action)) {
+    actions.unshift(["Open the memory", () => { activateTab("memories"); selectMemory(r.resource_id); }, true]);
+  }
+  openSide(title, sideDetails([
+    ["About", about],
+    ["When", new Date(r.ts).toLocaleString()],
+    ["Also at", times.slice(1).map((ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })).join(", ")],
+    ["Result", r.outcome === "failure" ? "Failed" : "Worked"],
+    ["IP address", r.ip],
+    ["App", r.user_agent],
+    ["Event code", code],
+    ["Item", r.resource_id ? `${r.resource_type || ""} ${r.resource_id}`.trim() : ""],
+    ...extra,
+  ], actions));
 }
-
-const AUDIT_ACTOR_CHIP_LIMIT = 8;
 
 function normalizeAuditActorDisplay(name) {
   let n = String(name ?? "").trim();
@@ -2665,40 +2522,10 @@ function normalizeAuditActorDisplay(name) {
   return n || "?";
 }
 
-function mergeAuditActors(actors) {
-  const map = new Map();
-  (actors || []).forEach((a) => {
-    const display = normalizeAuditActorDisplay(a.actor_name);
-    const kind = a.actor_kind || "";
-    const key = `${kind}\t${display.toLowerCase()}`;
-    const prev = map.get(key);
-    const n = Number(a.count) || 0;
-    const rawName = a.actor_name == null ? "" : String(a.actor_name);
-    if (prev) {
-      prev.count += n;
-      if (n >= (prev._peak || 0)) {
-        prev._peak = n;
-        prev.filter_name = rawName || display;
-      }
-    } else {
-      map.set(key, {
-        actor_name: display,
-        actor_kind: kind,
-        count: n,
-        filter_name: rawName || display,
-        _peak: n,
-      });
-    }
-  });
-  return Array.from(map.values())
-    .map(({ _peak, ...rest }) => rest)
-    .sort((a, b) => b.count - a.count);
-}
 
 function renderAuditActors(res, listRows = []) {
-  const host = $("#audit-chips");
   const sel = $("#audit-user");
-  if (!host || !sel) return;
+  if (!sel) return;
 
   let actors =
     res && res.ok && res.data && res.data.enabled !== false
@@ -2718,7 +2545,6 @@ function renderAuditActors(res, listRows = []) {
     actors = Array.from(counts.values()).sort((a, b) => b.count - a.count);
   }
 
-  const mergedActors = mergeAuditActors(actors);
   const dropdownActors = [...actors].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
 
   // Keep the active name filter even if that actor fell out of the summary.
@@ -2731,83 +2557,22 @@ function renderAuditActors(res, listRows = []) {
   sel.innerHTML = "";
   const allOpt = document.createElement("option");
   allOpt.value = "";
-  allOpt.textContent = "All actors";
+  allOpt.textContent = "Anyone";
   sel.appendChild(allOpt);
+  const listed = new Set();
   dropdownActors.forEach((a) => {
     const name = a.actor_name == null ? "" : String(a.actor_name);
-    if (!name) return;
+    if (!name || listed.has(name)) return;
+    listed.add(name);
     const o = document.createElement("option");
     o.value = name;
-    o.textContent = normalizeAuditActorDisplay(name);
+    o.textContent = name === "?" ? "Unknown" : name;
     if (name === cur) o.selected = true;
     sel.appendChild(o);
   });
   // Explicit restore (selected attribute alone is enough in most browsers).
   sel.value = cur;
 
-  host.innerHTML = "";
-  const allBtn = document.createElement("button");
-  allBtn.type = "button";
-  allBtn.className = "audv-actor-chip" + (cur ? "" : " is-active");
-  allBtn.textContent = "All";
-  allBtn.addEventListener("click", () => {
-    auditUser = "";
-    sel.value = "";
-    auditPage = 1;
-    loadAudit();
-  });
-  host.appendChild(allBtn);
-
-  const chipActors = mergedActors.slice(0, AUDIT_ACTOR_CHIP_LIMIT);
-  const extra = Math.max(0, mergedActors.length - chipActors.length);
-
-  chipActors.forEach((a) => {
-    const name = a.actor_name == null ? "" : String(a.actor_name);
-    const filterName = a.filter_name || name;
-    if (!name) return;
-    const el = document.createElement("button");
-    el.type = "button";
-    const active =
-      cur === filterName || cur === name || normalizeAuditActorDisplay(cur) === name;
-    el.className = "audv-actor-chip" + (active ? " is-active" : "");
-    el.innerHTML = `${escapeHtml(name)} <span class="audv-actor-count">${escapeHtml(String(a.count))}</span>`;
-    el.title = `Filter to ${name}`;
-    el.addEventListener("click", () => {
-      const on = auditUser === filterName || auditUser === name;
-      auditUser = on ? "" : filterName;
-      sel.value = auditUser;
-      auditPage = 1;
-      loadAudit();
-    });
-    host.appendChild(el);
-  });
-
-  if (extra > 0) {
-    const more = document.createElement("button");
-    more.type = "button";
-    more.className = "audv-actor-chip audv-actor-chip--more";
-    more.textContent = `${extra} more…`;
-    more.title = "Open the full actor list";
-    more.addEventListener("click", () => {
-      sel.focus();
-      try {
-        sel.showPicker();
-      } catch {
-        /* showPicker unsupported */
-      }
-    });
-    host.appendChild(more);
-  }
-
-  if (mergedActors.length) {
-    const hint = document.createElement("p");
-    hint.className = "audv-actors-hint muted small";
-    hint.textContent =
-      extra > 0
-        ? `${mergedActors.length} actors · Actor menu has the rest.`
-        : "Quick filter by actor in this window.";
-    host.appendChild(hint);
-  }
 }
 
 function updateAuditPager() {
@@ -2816,8 +2581,9 @@ function updateAuditPager() {
   const next = $("#audit-page-next");
   const pages = auditTotal === 0 ? 1 : Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
   if (info) {
-    info.textContent = auditTotal === 0 ? "No results" : `Page ${auditPage} of ${pages}`;
+    info.textContent = `Page ${auditPage} of ${pages}`;
   }
+  $("#audit-pager").hidden = pages <= 1;
   if (prev) prev.disabled = auditPage <= 1;
   if (next) next.disabled = auditPage >= pages || auditTotal === 0;
 }
@@ -2860,7 +2626,7 @@ const CFG_SECTION_META = {
   "Semantic search": { title: "Semantic search", desc: "Cloudflare Workers AI embeddings", test: null },
   "Telegram capture": {
     title: "Telegram capture",
-    desc: "Bot via telegram-gateway — paste mem_tok_… from the Tokens tab",
+    desc: "Bot via telegram-gateway — paste mem_tok_… from Users → Tokens",
     test: null,
   },
   "API limits": { title: "API limits", desc: "Rate limit and /metrics scrape token", test: null },
@@ -2888,7 +2654,7 @@ function createCfgInput(f) {
   if (f.attr === "telegram_gateway_token") input.placeholder = "tgw_…";
   if (f.attr === "telegram_allow_chat_ids") input.placeholder = "123456789";
   if (f.attr === "memory_api_base") input.placeholder = "https://llmcontext.duckdns.org";
-  if (f.attr === "memory_api_token") input.placeholder = "mem_tok_… from Tokens tab";
+  if (f.attr === "memory_api_token") input.placeholder = "mem_tok_…";
   if (f.attr === "rate_limit_per_min") input.placeholder = "0";
   return input;
 }
@@ -2977,13 +2743,24 @@ function buildCfgCard(section, fields, testTarget) {
     card.appendChild(btn);
   }
   if (section === "Semantic search") {
+    const test = document.createElement("button");
+    test.type = "button";
+    test.className = "cfgv-test btn btn--ghost btn--xs";
+    test.id = "test-embeddings";
+    test.dataset.test = "embedding";
+    test.textContent = "Test embeddings";
+    test.title = "Save, then check the embedding keys";
+    const actions = document.createElement("div");
+    actions.className = "cfgv-card-actions";
+    actions.appendChild(test);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "cfgv-test btn btn--ghost btn--xs";
     btn.id = "from-wrangler";
     btn.textContent = "Use Wrangler login";
     btn.title = "Fill Workers AI account from wrangler login. Ignores CF_API_TOKEN (R2 dashboard tokens hijack Wrangler).";
-    card.appendChild(btn);
+    actions.appendChild(btn);
+    card.appendChild(actions);
   }
   return card;
 }
@@ -3029,13 +2806,17 @@ function toggleRowSecret(input, btn) {
   const showing = input.type === "text";
   input.type = showing ? "password" : "text";
   btn.textContent = showing ? "Show" : "Hide";
+  btn.setAttribute("aria-label", showing ? "Show value" : "Hide value");
 }
 
 function setAllSecrets(show) {
   $$('input[data-secret="1"]').forEach((input) => {
     input.type = show ? "text" : "password";
     const eye = input.closest(".cfgv-input-wrap")?.querySelector(".cfgv-reveal");
-    if (eye) eye.textContent = show ? "Hide" : "Show";
+    if (eye) {
+      eye.textContent = show ? "Hide" : "Show";
+      eye.setAttribute("aria-label", show ? "Hide value" : "Show value");
+    }
   });
 }
 
@@ -3106,7 +2887,7 @@ function updateCompleteness(cfg) {
       warn.classList.remove("hidden");
       warnText.textContent =
         `Backends not configured — memories/search unavailable. Server: ${base}. ` +
-        "Open the Configure tab to connect MongoDB Atlas + Cloudflare R2.";
+        "Open Settings to connect MongoDB Atlas + Cloudflare R2.";
     }
   }
   updateSetupGuide(cfg);
@@ -3123,6 +2904,8 @@ function updateSetupGuide(cfg) {
   setStep("mongo", cfg.mongo_configured);
   setStep("r2", cfg.r2_configured);
   setStep("test", cfg.complete);
+  // Only useful during first-time setup.
+  guide.classList.toggle("hidden", !!cfg.complete);
 }
 
 async function loadCredsValues() {
@@ -3130,7 +2913,7 @@ async function loadCredsValues() {
   const { ok, data, error } = await api("/api/config/raw");
   if (!ok) {
     setStatus(`Could not load current values: ${error}`, "warn");
-    return;
+    return false;
   }
   SCHEMA.fields.forEach((f) => {
     const input = $(`#f-${f.attr}`);
@@ -3140,6 +2923,18 @@ async function loadCredsValues() {
   });
   updateEndpointHint();
   refreshConfigSummary();
+  return true;
+}
+
+/** Load the saved values into the form once; a failed load is retried next time. */
+function ensureCredsLoaded() {
+  if (!credsPromise) {
+    credsPromise = loadCredsValues().then((loaded) => {
+      if (!loaded) credsPromise = null;
+      return loaded === true;
+    });
+  }
+  return credsPromise;
 }
 
 async function refreshConfigSummary() {
@@ -3149,6 +2944,10 @@ async function refreshConfigSummary() {
 
 async function saveFormValues() {
   /** Persist the form to disk. Returns {ok, data, error}. */
+  // An unfilled form posts blanks, which would wipe the saved credentials.
+  if (!(await ensureCredsLoaded())) {
+    return { ok: false, data: null, error: "Current values not loaded, so nothing was saved." };
+  }
   const body = collectValues();
   return api("/api/config", { method: "POST", body });
 }
@@ -3182,17 +2981,6 @@ async function onSaveAndTest() {
   }
   setStatus(`✓ Saved to ${save.data.path}\n\nNow running Test All…`, "ok");
   runTest("all", { alreadySaved: true });
-}
-
-async function onTestEmbeddings() {
-  const save = await saveFormValues();
-  if (!save.ok) {
-    if (save.data && save.data.missing) markRequired(save.data.missing);
-    setStatus(`✗ ${save.error}`, "err");
-    return;
-  }
-  setStatus(`✓ Saved to ${save.data.path}\n\nTesting embeddings…`, "ok");
-  runTest("embedding", { alreadySaved: true });
 }
 
 async function onFromWrangler() {
@@ -3251,7 +3039,7 @@ function setChip(target, state) {
   if (!chip) return;
   const label = { mongo: "MongoDB", r2: "R2", embedding: "Embeddings" }[target] || target;
   const text = {
-    idle: `${label} idle`,
+    idle: `${label} not tested`,
     testing: `${label} testing…`,
     ok: `${label} connected`,
     fail: `${label} failed`,
@@ -3365,51 +3153,34 @@ function invalidateDashConfigCache() {
 function renderDashHealthFromStatus(statusRes) {
   const health = $("#dash-health");
   if (!health) return;
-  if (statusRes.ok && statusRes.data.status) {
-    const s = statusRes.data.status;
-    const row = (name, ok, msg, meta = "") => {
-      const text = meta || (ok ? "healthy" : "fail");
-      const pill =
-        text === "healthy"
-          ? "dash-status-meta--ok"
-          : ok
-            ? ""
-            : "dash-status-meta--fail";
-      return `<li class="dash-status-row">
-        <span class="dash-status-dot dash-status-dot--${ok ? "ok" : "fail"}"></span>
-        <span class="dash-status-name">${escapeHtml(name)}</span>
-        <span class="dash-status-meta ${pill}" title="${escapeHtml(msg || "")}">${escapeHtml(text)}</span>
-      </li>`;
-    };
-    let html = row("Memory store", s.mongo && s.mongo.ok, s.mongo && s.mongo.message);
-    html += row("Object store", s.r2 && s.r2.ok, s.r2 && s.r2.message);
-    const sem = s.semantic || {};
-    const semOk = Boolean(sem.configured && sem.effective_mode === "hybrid");
-    const semMeta = sem.configured
-      ? `${sem.effective_mode || "keyword"} · ${sem.current || 0}/${sem.total || 0} embedded` +
-        (sem.stale ? ` · ${sem.stale} stale` : "")
-      : "keyword only";
-    const semMsg = `${sem.message || ""}${sem.configured ? " · backfill: memory embed-backfill" : ""}`;
-    html += row("Semantic search", semOk, semMsg, semMeta);
-    html += row("API", true, "", "healthy");
-    if (s.public_base) {
-      html += `<li class="dash-status-row"><span class="dash-status-dot dash-status-dot--ok"></span>
-        <span class="dash-status-name">Public base</span>
-        <a class="dash-status-meta dash-status-meta--link" href="${escapeHtml(s.public_base)}" target="_blank" rel="noopener">${escapeHtml(s.public_base.replace(/^https?:\/\//, ""))}</a></li>`;
-    }
-    if (s.webhook_configured) {
-      html += row("Webhook", true, "", "on");
-    }
-    health.innerHTML = `<ul class="dash-status-list">${html}</ul>`;
-  } else {
-    health.innerHTML = `<span class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</span>`;
+  const s = statusRes.ok && statusRes.data ? statusRes.data.status : null;
+  if (!s) {
+    health.innerHTML = `<p class="muted small">${escapeHtml(statusRes.error || "Status unavailable")}</p>`;
+    return;
   }
+  const problems = [];
+  if (!(s.mongo && s.mongo.ok)) problems.push(`Memory store: ${(s.mongo && s.mongo.message) || "not reachable"}`);
+  if (!(s.r2 && s.r2.ok)) problems.push(`Object store: ${(s.r2 && s.r2.message) || "not reachable"}`);
+  const sem = s.semantic || {};
+  const count = (n, what) => `${n.toLocaleString()} ${n === 1 ? "memory" : "memories"} ${what}`;
+  if (sem.configured && sem.effective_mode !== "hybrid") {
+    problems.push(`Semantic search is off right now: ${sem.message || "falling back to keyword search"}`);
+  }
+  if (sem.missing) problems.push(`${count(sem.missing, "can't be found by meaning yet")}. Run: memory embed-backfill`);
+  if (sem.stale) problems.push(`${count(sem.stale, "changed since being indexed")}. Run: memory embed-backfill`);
+  const pill = problems.length
+    ? `<span class="today-pill today-pill--warn">! ${problems.length} to check</span>`
+    : `<span class="today-pill today-pill--ok">✓ All working</span>`;
+  const detail = problems.length
+    ? `<ul class="today-problems">${problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>`
+    : `<p class="muted">${sem.configured ? "Storage and search are connected." : "Storage is connected. Search uses keywords only."}</p>`;
+  health.innerHTML = pill + detail;
 }
 
 async function loadDashboardStatus({ quick = true, scheduleFull = true } = {}) {
   const health = $("#dash-health");
   if (health && quick) {
-    health.innerHTML = `<span class="muted small">Checking infrastructure…</span>`;
+    health.innerHTML = `<p class="muted">Checking…</p>`;
   }
   const statusRes = await api(quick ? "/api/status?quick=1" : "/api/status");
   renderDashHealthFromStatus(statusRes);
@@ -3435,6 +3206,7 @@ async function loadDashboard() {
 
   const dashWs = ORG.ui ? orgWorkspaceQuery() : "";
   const dashQs = dashWs ? `?workspace=${encodeURIComponent(dashWs)}` : "";
+  loadToday();
   const [statsRes, memRes, cfgRes] = await Promise.all([
     api(`/api/stats${dashQs}`),
     api(`/api/memories?limit=5${dashWs ? `&workspace=${encodeURIComponent(dashWs)}` : ""}`),
@@ -3444,22 +3216,20 @@ async function loadDashboard() {
   const cfgData = cfgRes.ok ? cfgRes.data : null;
   const statsData = statsRes.ok && statsRes.data ? statsRes.data.stats : null;
   if (cfgData) {
-    renderDashConfigChips(cfgData);
-    renderDashHeroSub(cfgData, statsData);
+    renderDashHeroSub({ cfg: cfgData });
     updateCompleteness(cfgData);
   } else if (isAdmin) {
-    renderDashConfigChips(null);
     const sub = $("#dash-sub");
     if (sub) sub.textContent = "Could not load configuration.";
   } else {
-    // Token session: /api/config is admin-only; show the (owner-scoped) count.
-    renderDashConfigChips(null);
-    renderDashHeroSub(null, statsData);
+    // Token session: /api/config is admin-only.
+    renderDashHeroSub({ cfg: null });
   }
 
   loadDashboardStatus();
-
-  renderDashboardStats(statsRes.ok ? statsRes.data.stats : null, statsRes.error);
+  if (statsData) renderDashHeroSub({ total: Number(statsData.total) || 0 });
+  renderAddedChart(statsData);
+  setupTodayWorkspace(statsData, memRes.ok ? memRes.data.rows || [] : []);
 
   const wrap = $("#dash-memories");
   if (!memRes.ok) {
@@ -3467,7 +3237,7 @@ async function loadDashboard() {
       <div class="empty-state-title">Could not load memories</div>
       <div class="empty-state-desc">${escapeHtml(memRes.error)}</div>
       <div class="empty-cta-row">
-        <button type="button" class="btn" data-cta="configure">Configure</button>
+        <button type="button" class="btn" data-cta="configure">Open settings</button>
         <button type="button" class="btn" data-cta="test">Test connections</button>
       </div>
     </div>`;
@@ -3479,7 +3249,6 @@ async function loadDashboard() {
     });
   } else {
     renderDashboardMemories(memRes.data.rows || []);
-    renderDashboardActivity(memRes.data.rows || []);
   }
 }
 
@@ -3491,292 +3260,316 @@ function formatChartDay(iso) {
   return `${Number(parts[2])} ${month}`;
 }
 
-function svgLine(points) {
-  const total = (points || []).reduce((sum, p) => sum + (p.n || 0), 0);
-  if (!points.length || !total) {
-    return { html: `<p class="muted small">No memories created in the last 30 days.</p>`, sub: "" };
+// ── Today ────────────────────────────────────────────────────────────────
+const TODAY_WS_KEY = "memory-today-workspace";
+let todaySeq = 0;
+let todayWsSeq = 0;
+
+function openReview(tool, options = {}) {
+  window.dispatchEvent(new CustomEvent("review-show", { detail: { tool, ...options } }));
+}
+
+function todayRow({ count, title, detail, action, onClick, primary }) {
+  const row = document.createElement("div");
+  row.className = "today-row";
+  row.innerHTML = `${count != null ? `<span class="today-count">${escapeHtml(String(count))}</span>` : ""}
+    <div class="today-row-body"><strong>${escapeHtml(title)}</strong><p class="muted">${escapeHtml(detail)}</p></div>
+    <button type="button" class="btn${primary ? " btn--accent" : ""}">${escapeHtml(action)}</button>`;
+  row.querySelector("button").addEventListener("click", onClick);
+  return row;
+}
+
+function todayMessage(host, message, retry) {
+  host.innerHTML = `<p class="muted">${escapeHtml(message)}</p>`;
+  if (!retry) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn";
+  btn.textContent = "Try again";
+  btn.addEventListener("click", retry);
+  host.appendChild(btn);
+}
+
+async function loadToday() {
+  const seq = ++todaySeq;
+  const review = $("#today-review");
+  const agents = $("#today-agents");
+  if (!review || !agents) return;
+  const { ok, data, error } = await api("/api/today");
+  if (seq !== todaySeq) return;
+  if (!ok) {
+    todayMessage(review, `Could not check: ${error}`, loadToday);
+    agents.innerHTML = `<li class="muted">Unavailable</li>`;
+    return;
   }
-  const W = 640;
-  const H = 140;
-  const padL = 8;
-  const padR = 8;
-  const padT = 8;
-  const padB = 4;
-  const max = Math.max(1, ...points.map((p) => p.n || 0));
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
-  const coords = points.map((p, i) => {
-    const x = padL + (points.length === 1 ? innerW / 2 : (i / (points.length - 1)) * innerW);
-    const y = padT + innerH - ((p.n || 0) / max) * innerH;
-    return { x, y };
-  });
-  const line = coords.map((c, i) => `${i ? "L" : "M"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-  const last = coords[coords.length - 1];
-  const base = (padT + innerH).toFixed(1);
-  const area = `M${coords[0].x.toFixed(1)},${base} ${coords
-    .map((c) => `L${c.x.toFixed(1)},${c.y.toFixed(1)}`)
-    .join(" ")} L${last.x.toFixed(1)},${base} Z`;
-  let peak = points[0];
-  points.forEach((p) => {
-    if ((p.n || 0) > (peak.n || 0)) peak = p;
-  });
-  const sub = `${total.toLocaleString()} memories · most on ${formatChartDay(peak.day)}`;
-  return {
-    html: `<svg class="dash-svg dash-svg--line" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Memories created over 30 days">
-    <path class="dash-svg-area" d="${area}"/>
-    <path class="dash-svg-line" d="${line}"/>
-    <line class="dash-svg-base" x1="${padL}" y1="${base}" x2="${(W - padR).toFixed(1)}" y2="${base}"/>
-  </svg>
-  <div class="dash-svg-axis-row">
-    <span>${escapeHtml(formatChartDay(points[0].day))}</span>
-    <span>${escapeHtml(formatChartDay(points[points.length - 1].day))}</span>
-  </div>`,
-    sub,
-  };
+  renderDashHeroSub({ added: data.added });
+  const rows = Object.entries(data.by_agent).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+  const top = rows.slice(0, 6);
+  const rest = rows.slice(6).reduce((sum, [, n]) => sum + n, 0);
+  if (rest) top.push([`${rows.length - 6} more`, rest]);
+  agents.innerHTML = top.length
+    ? top.map(([name, n]) => {
+        const label = /^\(?(unset|null|none)\)?$/i.test(name) || !name ? "No agent name" : name;
+        return `<li><span>${escapeHtml(label)}</span><strong>${n.toLocaleString()}</strong></li>`;
+      }).join("")
+    : `<li class="muted">Nothing saved in the last 24 hours.</li>`;
+  renderTodayReview(review, data);
 }
 
-function dashBarList(rows) {
-  if (!rows.length) return `<li class="muted small">No data yet.</li>`;
-  const max = Math.max(1, ...rows.map((r) => r.n || 0));
-  return rows
-    .map((r) => {
-      const pct = Math.max(4, Math.round(((r.n || 0) / max) * 100));
-      const fill = r.fill || "";
-      return `<li><span class="dash-bar-label">${escapeHtml(r.label)}</span>
-      <div class="dash-bar-track"><div class="dash-bar-fill ${fill}" style="width:${pct}%"></div></div>
-      <span class="dash-bar-num">${escapeHtml(String(r.n))}</span></li>`;
-    })
-    .join("");
-}
-
-function topStatRows(obj, n) {
-  return Object.entries(obj || {})
-    .filter(([k, v]) => k && k !== "null" && v)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, n)
-    .map(([label, count]) => ({ label, n: count }));
-}
-
-function renderDashboardCharts(stats) {
-  const act = $("#dash-chart-activity");
-  const actSub = $("#dash-chart-activity-sub");
-  const types = $("#dash-chart-types");
-  const mix = $("#dash-chart-mix");
-  if (!stats) {
-    [act, types, mix].forEach((el) => {
-      if (el) el.innerHTML = `<p class="muted small">No stats yet.</p>`;
+function renderTodayReview(host, data) {
+  host.replaceChildren();
+  if (data.drafts) {
+    host.appendChild(todayRow({
+      count: data.drafts, title: "Drafts waiting", detail: "Captured from chats, not saved yet",
+      action: "Review drafts", primary: true, onClick: () => openReview("inbox"),
+    }));
+  }
+  const { count, items, days } = data.expiring;
+  if (count) {
+    const list = document.createElement("ul");
+    list.className = "today-expiring";
+    list.hidden = true;
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "workspace-link";
+      open.textContent = item.title || "(untitled)";
+      open.addEventListener("click", () => openReview("selected", { memoryId: item.id }));
+      const when = document.createElement("span");
+      when.className = "muted small";
+      when.textContent = new Date(item.expires_at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+      li.append(open, when);
+      list.appendChild(li);
     });
-    if (actSub) actSub.textContent = "";
-    return;
+    if (count > items.length) {
+      const more = document.createElement("li");
+      more.className = "muted small";
+      more.textContent = `Showing the first ${items.length} of ${count}.`;
+      list.appendChild(more);
+    }
+    const row = todayRow({
+      count, title: "Expiring soon", detail: `Deleted for good within ${days} days unless you change the date`,
+      action: "Check dates",
+      onClick: (e) => {
+        list.hidden = !list.hidden;
+        e.currentTarget.setAttribute("aria-expanded", String(!list.hidden));
+        e.currentTarget.textContent = list.hidden ? "Check dates" : "Hide dates";
+      },
+    });
+    row.querySelector("button").setAttribute("aria-expanded", "false");
+    host.append(row, list);
   }
-  const drawn = svgLine(stats.created_by_day || []);
-  if (act) act.innerHTML = drawn.html;
-  if (actSub) actSub.textContent = drawn.sub;
-  const order = ["task", "note", "fact", "reference", "decision", "code", "preference", "conversation"];
-  const byType = stats.by_type || {};
-  const typeRows = [];
-  order.forEach((t) => {
-    if (byType[t]) typeRows.push({ label: t, n: byType[t], fill: `dash-bar-fill--${t}` });
-  });
-  Object.keys(byType).forEach((t) => {
-    if (!order.includes(t) && byType[t]) typeRows.push({ label: t, n: byType[t] });
-  });
-  if (types) types.innerHTML = dashBarList(typeRows);
-  const combined = [
-    ...topStatRows(stats.by_project, 5).map((r) => ({ ...r, fill: "dash-bar-fill--task" })),
-    ...topStatRows(stats.by_agent, 5).map((r) => ({ ...r, fill: "dash-bar-fill--decision" })),
-  ]
-    .sort((a, b) => b.n - a.n)
-    .slice(0, 5);
-  if (mix) mix.innerHTML = dashBarList(combined);
+  if (!host.children.length) todayMessage(host, "Nothing needs your review right now.");
 }
 
-function renderDashboardStats(stats, err) {
-  const grid = $("#dash-stats");
-  if (!grid) return;
-  grid.innerHTML = "";
-  const add = (value, label, detail, icon) => {
-    const item = document.createElement("div");
-    item.className = "workspace-metric";
-    item.innerHTML = `<span class="workspace-metric-icon" aria-hidden="true">${icon}</span>
-      <span class="workspace-metric-label">${escapeHtml(label)}</span>
-      <strong>${escapeHtml(String(value))}</strong>
-      <span class="workspace-metric-detail">${escapeHtml(detail)}</span>`;
-    grid.appendChild(item);
+function setupTodayWorkspace(stats, recent) {
+  const select = $("#today-workspace");
+  const host = $("#today-workspace-body");
+  if (!select || !host) return;
+  const unset = new Set(["", "null", "unset", "(unset)", "none"]);
+  const names = (ORG.ui && (ORG.bootstrap.workspaces || []).length
+    ? ORG.bootstrap.workspaces.map((ws) => [ws.slug, ws.name || ws.slug])
+    : Object.keys((stats && stats.by_project) || {}).map((name) => [name, name])
+  ).filter(([value]) => !unset.has(String(value).toLowerCase()));
+  names.sort((a, b) => a[1].localeCompare(b[1]));
+  const known = new Set(names.map(([value]) => value));
+  // The last choice, else wherever the newest memory was saved.
+  const latest = recent.map((r) => r.workspace_slug || r.project).find((name) => known.has(name));
+  const choice = [select.value, localStorage.getItem(TODAY_WS_KEY), latest].find((name) => known.has(name))
+    || (names[0] && names[0][0]) || "";
+  select.replaceChildren(...names.map(([value, label]) => new Option(label, value)));
+  select.value = choice;
+  select.disabled = !names.length;
+  if (!choice) {
+    todayWsSeq++;
+    todayMessage(host, stats ? "No workspaces yet. Save a memory with a workspace to see it here." : "Could not load workspaces.");
+    return;
+  }
+  loadTodayWorkspace();
+}
+
+async function loadTodayWorkspace() {
+  const seq = ++todayWsSeq;
+  const workspace = $("#today-workspace").value;
+  const host = $("#today-workspace-body");
+  host.innerHTML = `<p class="muted">Checking…</p>`;
+  const query = `?workspace=${encodeURIComponent(workspace)}`;
+  const [conflicts, handoffs] = await Promise.all([
+    api(`/api/quality/conflicts${query}`),
+    api(`/api/handoffs${query}`),
+  ]);
+  if (seq !== todayWsSeq) return; // another workspace was picked meanwhile
+  if (!conflicts.ok && !handoffs.ok) {
+    todayMessage(host, `Could not check ${workspace}: ${handoffs.error || conflicts.error}`, loadTodayWorkspace);
+    return;
+  }
+  host.replaceChildren();
+  const note = (message) => {
+    const p = document.createElement("p");
+    p.className = "muted today-note";
+    p.textContent = message;
+    host.appendChild(p);
   };
-  if (!stats) {
-    add("—", err ? "Stats unavailable" : "Total memories", "", "▤");
-    renderDashboardCharts(null);
-    return;
+  if (!conflicts.ok) note("Could not check for conflicts.");
+  else if (!conflicts.data.enabled) note("Conflict checking is turned off on this server.");
+  else if (conflicts.data.items.length) {
+    const n = conflicts.data.items.length;
+    host.appendChild(todayRow({
+      count: n, title: n === 1 ? "Possible conflict" : "Possible conflicts",
+      detail: "Decisions that disagree about the same thing", action: "Compare",
+      onClick: () => openReview("conflicts", { workspace }),
+    }));
+  } else note("No conflicting decisions.");
+  if (!handoffs.ok) note("Could not load open sessions.");
+  else if (!handoffs.data.sessions.length) note("No open sessions to resume.");
+  else {
+    handoffs.data.sessions.slice(0, 5).forEach((session) => {
+      host.appendChild(todayRow({
+        title: session.session_id, detail: `Saved ${relativeTime(session.created_at)}`, action: "Resume",
+        onClick: () => openReview("sessions", { workspace, sessionId: session.id }),
+      }));
+    });
+    const extra = handoffs.data.sessions.length - 5;
+    if (extra > 0) {
+      host.appendChild(todayRow({
+        title: `${extra} more open`, detail: "Older sessions in this workspace", action: "See all",
+        onClick: () => openReview("sessions", { workspace }),
+      }));
+    }
   }
-  const active = Number(stats.active != null ? stats.active : stats.total) || 0;
-  const archived = Number(stats.archived) || 0;
-  const decisions = Number((stats.by_type || {}).decision) || 0;
-  const spaces = ORG.ui && Array.isArray(ORG.bootstrap.workspaces)
-    ? ORG.bootstrap.workspaces.length
-    : Object.keys(stats.by_project || {}).filter((key) => key && !["null", "unset", "(unset)"].includes(key)).length;
-  add((active + archived).toLocaleString(), "Total memories", `${active.toLocaleString()} active · ${archived.toLocaleString()} archived`, "▤");
-  add(decisions.toLocaleString(), "Decisions", "Active decisions", "◇");
-  add(spaces.toLocaleString(), "Workspaces", "With memories", "▱");
-  renderDashboardCharts(stats);
 }
 
-function memoryCardEl(r, { selected = false, bulk = true } = {}) {
-  const useMemv = !!$("#mem-body")?.classList.contains("memv-pane");
-  // A non-interactive list item: the checkbox, the open button and the menu
-  // are sibling controls (never nested inside another button/option).
+function renderAddedChart(stats) {
+  const host = $("#dash-chart-activity");
+  const sub = $("#dash-chart-activity-sub");
+  if (!host) return;
+  const points = (stats && stats.created_by_day) || [];
+  const total = points.reduce((sum, p) => sum + (p.n || 0), 0);
+  if (sub) sub.textContent = total ? `${total.toLocaleString()} in the last 30 days` : "Last 30 days";
+  if (!total) {
+    host.innerHTML = `<p class="muted">${stats ? "Nothing added in the last 30 days." : "Could not load the chart."}</p>`;
+    return;
+  }
+  const max = Math.max(...points.map((p) => p.n || 0));
+  const text = (p) => `${formatChartDay(p.day)}: ${(p.n || 0).toLocaleString()} added`;
+  host.innerHTML = `<div class="today-tip" hidden></div>
+    <div class="today-plot">${points.map((p) => `<button type="button" tabindex="-1" aria-label="${escapeHtml(text(p))}"><span style="height:${((p.n || 0) / max) * 100}%"></span></button>`).join("")}</div>
+    <div class="today-axis"><span>${escapeHtml(formatChartDay(points[0].day))}</span><span>${escapeHtml(formatChartDay(points[points.length - 1].day))}</span></div>
+    <details><summary>Show as table</summary><div class="today-table"><table><thead><tr><th>Day (UTC)</th><th>Added</th></tr></thead><tbody>${points.map((p) => `<tr><td>${escapeHtml(formatChartDay(p.day))}</td><td>${(p.n || 0).toLocaleString()}</td></tr>`).join("")}</tbody></table></div></details>`;
+  const tip = host.querySelector(".today-tip");
+  const plot = host.querySelector(".today-plot");
+  const bars = [...plot.children];
+  bars[bars.length - 1].tabIndex = 0; // one tab stop; arrow keys move between days
+  const show = (e) => {
+    const bar = e.target.closest("button");
+    if (!bar) return;
+    tip.textContent = bar.getAttribute("aria-label");
+    tip.hidden = false;
+    const half = tip.offsetWidth / 2;
+    const middle = bar.offsetLeft + bar.offsetWidth / 2;
+    tip.style.left = `${Math.min(host.offsetWidth - half, Math.max(half, middle))}px`;
+  };
+  const hide = () => { tip.hidden = true; };
+  plot.addEventListener("pointerover", show);
+  plot.addEventListener("pointerleave", hide);
+  plot.addEventListener("focusin", show);
+  plot.addEventListener("focusout", hide);
+  plot.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    const next = step && bars[bars.indexOf(e.target) + step];
+    if (!next) return;
+    e.preventDefault();
+    e.target.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+}
+
+function memoryRowEl(r) {
+  // A non-interactive list item: the checkbox and the open button are sibling
+  // controls (never nested inside another button).
   const wrap = document.createElement("div");
-  wrap.className = (useMemv ? "memv-row memv-row--" : "mem-card mem-card--") + (r.type || "note") +
-    (selected ? (useMemv ? " memv-row--on" : " is-selected") : "");
+  const isOpen = r.id === selectedMemoryId;
+  wrap.className = `mem-item${isOpen ? " is-open" : ""}`;
   wrap.dataset.id = r.id || "";
   wrap.setAttribute("role", "listitem");
-  const current = selected ? ` aria-current="true"` : "";
-  const type = r.type || "note";
-  const title = r.title || r.snippet || "(untitled)";
-  const snippet = r.snippet && r.title ? r.snippet : "";
-  const when = relativeTime(r.updated_at || r.created_at);
-  const tags = (r.tags || []).slice(0, 4);
-  const checked = selectedMemIds.has(r.id) ? "checked" : "";
   const q = (($("#mem-query") || {}).value || "").trim();
-  if (useMemv) {
-    const tagStr = tags.length ? tags.join(", ") : "";
-    const sub = [type, tagStr, r.scope].filter(Boolean).join(" · ");
-    wrap.innerHTML = `
-      ${bulk ? `<input type="checkbox" class="mem-card-check memv-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
-      <button type="button" class="memv-row-open mem-row-open"${current}>
-        <span class="memv-dot" aria-hidden="true"></span>
-        <span class="memv-row-main">
-          <span class="memv-row-title">${highlightEscaped(title, q)}</span>
-          <span class="memv-row-sub muted small">${escapeHtml(sub)}</span>
-        </span>
-        <span class="memv-row-time muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
-      </button>
-      <div class="mem-card-menu" role="menu" hidden>
-        <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
-        <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
-        <button type="button" role="menuitem" data-action="download">Download .md</button>
-        <button type="button" role="menuitem" data-action="edit">Edit</button>
-        <button type="button" role="menuitem" data-action="${r.archived_at ? "unarchive" : "archive"}">${r.archived_at ? "Restore" : "Archive"}</button>
-        <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
-      </div>`;
-  } else {
-    wrap.innerHTML = `
-    <div class="mem-card-top">
-      <span style="display:inline-flex;align-items:center;gap:6px">
-        ${bulk ? `<input type="checkbox" class="mem-card-check" data-id="${escapeHtml(r.id || "")}" ${checked} aria-label="Select" />` : ""}
-        <span class="badge badge--${escapeHtml(type)}">${escapeHtml(type)}</span>
-      </span>
-      <span class="mem-card-right">
-        <span class="muted small" title="${escapeHtml(r.updated_at || r.created_at || "")}">${escapeHtml(when)}</span>
-        <button type="button" class="mem-card-menu-btn" aria-haspopup="menu" aria-label="Memory actions" title="Actions">⋯</button>
-      </span>
-    </div>
-    <button type="button" class="mem-card-title mem-row-open"${current}>${highlightEscaped(title, q)}</button>
-    ${snippet ? `<div class="mem-card-snippet">${highlightEscaped(snippet, q)}</div>` : ""}
-    <div class="mem-card-meta">
-      ${r.scope ? `<span class="chip chip-idle">${escapeHtml(r.scope)}</span>` : ""}
-      ${r.agent ? `<span class="chip chip-idle">${escapeHtml(r.agent)}</span>` : ""}
-      ${tags.map((t) => `<span class="chip chip-idle">#${escapeHtml(t)}</span>`).join("")}
-    </div>
-    <div class="mem-card-menu" role="menu" hidden>
-      <button type="button" role="menuitem" data-action="copy-id">Copy ID</button>
-      <button type="button" role="menuitem" data-action="copy-md">Copy content</button>
-      <button type="button" role="menuitem" data-action="download">Download .md</button>
-      <button type="button" role="menuitem" data-action="edit">Edit</button>
-      <button type="button" role="menuitem" data-action="${r.archived_at ? "unarchive" : "archive"}">${r.archived_at ? "Restore" : "Archive"}</button>
-      <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
-    </div>`;
-  }
-  const check = wrap.querySelector(".mem-card-check");
-  if (check) {
-    check.addEventListener("click", (e) => e.stopPropagation());
-    check.addEventListener("change", () => {
-      if (check.checked) selectedMemIds.add(r.id);
-      else selectedMemIds.delete(r.id);
-      updateBulkDeleteBtn();
-    });
-  }
-  const menuBtn = wrap.querySelector(".mem-card-menu-btn");
-  if (menuBtn) {
-    menuBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const menu = wrap.querySelector(".mem-card-menu");
-      const wasHidden = menu && menu.hidden;
-      closeCardMenus();
-      if (menu && wasHidden) menu.hidden = false;
-    });
-  }
-  wrap.querySelectorAll(".mem-card-menu [data-action]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeCardMenus();
-      runCardAction(r, btn.dataset.action);
-    });
+  const title = r.title || r.snippet || "(untitled)";
+  const snippet = r.title ? r.snippet || "" : "";
+  const meta = [r.project || r.workspace_slug, r.agent, ...(r.tags || []).slice(0, 2).map((t) => `#${t}`)].filter(Boolean);
+  const flags = [r.pinned ? "Pinned" : "", r.archived_at ? "Archived" : ""].filter(Boolean);
+  const added = r.created_at || r.updated_at;
+  wrap.innerHTML = `
+    <input type="checkbox" class="mem-card-check" ${selectedMemIds.has(r.id) ? "checked" : ""} aria-label="Select ${escapeHtml(title)}" />
+    <button type="button" class="memv-row-open mem-row-open"${isOpen ? ` aria-current="true"` : ""}>
+      <span class="mem-item-title">${highlightEscaped(title, q)}</span>
+      ${snippet ? `<span class="mem-item-snippet">${highlightEscaped(snippet, q)}</span>` : ""}
+      <span class="mem-item-meta"><span class="mem-item-type">${escapeHtml(r.type || "note")}</span>${flags.map((f) => `<span class="mem-item-flag">${f}</span>`).join("")}${meta.map((m) => `<span>${escapeHtml(m)}</span>`).join("")}</span>
+    </button>
+    <span class="mem-item-time" title="${escapeHtml(added ? new Date(added).toLocaleString() : "")}">${escapeHtml(relativeTime(added))}</span>`;
+  wrap.querySelector(".mem-card-check").addEventListener("change", (e) => {
+    if (e.target.checked) selectedMemIds.add(r.id);
+    else selectedMemIds.delete(r.id);
+    updateBulkDeleteBtn();
+  });
+  // Pointer: anywhere on the row opens it. Keyboard: the row's own button.
+  wrap.addEventListener("click", (e) => {
+    if (!e.target.closest(".mem-card-check")) selectMemory(r.id);
   });
   return wrap;
 }
 
-function closeCardMenus() {
-  $$(".mem-card-menu").forEach((m) => { m.hidden = true; });
-}
-
-async function runCardAction(r, action) {
-  const id = r.id;
-  if (!id) return;
-  if (action === "copy-id") {
-    const ok = await copyText(id);
-    showToast(ok ? "ID copied" : "Copy failed", ok ? "ok" : "err");
-    return;
-  }
-  if (action === "copy-md") {
-    const res = await api(`/api/memories/${encodeURIComponent(id)}`);
-    if (!res.ok) { showToast(res.error || "Load failed", "err"); return; }
-    const content = (res.data.memory || {}).content || "";
-    const ok = await copyText(content);
-    showToast(ok ? "Content copied" : "Copy failed", ok ? "ok" : "err");
-    return;
-  }
-  if (action === "download") {
-    const res = await api(`/api/memories/${encodeURIComponent(id)}/download`);
-    if (!res.ok) { showToast(res.error || "Download failed", "err"); return; }
-    const md = res.data.markdown || "";
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${id}.md`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    showToast("Download started", "ok");
-    return;
-  }
-  if (action === "archive" || action === "unarchive") {
-    const res = await api(`/api/memories/${encodeURIComponent(id)}/${action}`, {
-      method: "POST",
-    });
-    if (!res.ok) { showToast(res.error || "Action failed", "err"); return; }
-    showToast(action === "archive" ? "Archived" : "Restored", "ok");
-    loadMemories();
-    loadDashboard();
-    return;
-  }
-  if (action === "edit" || action === "delete") {
-    await selectMemory(id);
-    if (action === "edit") onEditMemory();
-    else onDeleteMemory();
-    return;
-  }
+function memoryDayLabel(iso) {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return "Undated";
+  const start = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(date)) / 864e5);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year });
 }
 
 function updateBulkDeleteBtn() {
-  const btn = $("#mem-bulk-delete");
-  const editBtn = $("#mem-bulk-edit");
   const n = selectedMemIds.size;
-  if (btn) {
-    btn.disabled = n === 0;
-    btn.textContent = n ? `Delete selected (${n})` : "Delete selected";
-  }
-  if (editBtn) editBtn.disabled = n === 0;
+  const bar = $("#mem-bulk-bar");
+  if (bar) bar.hidden = n === 0;
+  document.body.classList.toggle("mem-has-selection", n > 0);
+  const count = $("#mem-bulk-count");
+  if (count) count.textContent = `${n} selected`;
+  const archive = $("#mem-bulk-archive");
+  if (archive) archive.textContent = ($("#mem-status-filter") || {}).value === "archived" ? "Restore" : "Archive";
   updateOrgBulkBar();
+}
+
+function clearMemSelection() {
+  selectedMemIds.clear();
+  $$(".mem-list .mem-card-check").forEach((box) => { box.checked = false; });
+  updateBulkDeleteBtn();
+}
+
+async function onBulkArchive() {
+  const ids = Array.from(selectedMemIds);
+  if (!ids.length) return;
+  const restore = ($("#mem-status-filter") || {}).value === "archived";
+  const send = (action, list) => api(`/api/memories/${action}`, { method: "POST", body: { ids: list } });
+  const { ok, error } = await send(restore ? "bulk-unarchive" : "bulk-archive", ids);
+  if (!ok) {
+    showToast(error || "Could not update the selected memories", "err");
+    return;
+  }
+  clearMemSelection();
+  loadMemories();
+  const label = `${ids.length} ${ids.length === 1 ? "memory" : "memories"} ${restore ? "restored" : "archived"}`;
+  if (restore) showToast(label, "ok");
+  else {
+    showUndoToast(label, async () => {
+      const undo = await send("bulk-unarchive", ids);
+      showToast(undo.ok ? "Restored" : undo.error || "Could not restore", undo.ok ? "ok" : "err");
+      loadMemories();
+    });
+  }
 }
 
 function renderDashboardMemories(rows) {
@@ -3786,7 +3579,7 @@ function renderDashboardMemories(rows) {
       <div class="empty-state-title">No memories yet</div>
       <div class="empty-state-desc">Configure backends, then store your first memory.</div>
       <div class="empty-cta-row">
-        <button type="button" class="btn" data-cta="configure">Configure</button>
+        <button type="button" class="btn" data-cta="configure">Open settings</button>
         <button type="button" class="btn" data-cta="test">Test connections</button>
         <button type="button" class="btn btn--accent" data-cta="store">Store memory</button>
       </div>
@@ -3826,62 +3619,15 @@ function renderDashboardMemories(rows) {
   });
 }
 
-function renderDashboardActivity(rows) {
-  const list = $("#dash-activity");
-  if (!list) return;
-  list.innerHTML = "";
-  if (!rows.length) {
-    list.innerHTML = `<p class="dash-timeline-empty muted small">No recent activity.</p>`;
-    return;
-  }
-  const ol = document.createElement("ol");
-  ol.className = "dash-timeline-list";
-  rows.slice(0, 5).forEach((r) => {
-    const type = r.type || "note";
-    const title = r.title || r.snippet || "(untitled)";
-    const when = shortRelativeTime(r.updated_at || r.created_at);
-    const whenFull = relativeTime(r.updated_at || r.created_at);
-    const verb = memoryActivityVerb(r);
-    const metaParts = [
-      `<span class="dash-timeline-verb">${escapeHtml(verb)}</span>`,
-      `<span class="badge badge--${escapeHtml(type)} badge--xs">${escapeHtml(type)}</span>`,
-    ];
-    if (r.agent) metaParts.push(`<span class="dash-timeline-agent">${escapeHtml(r.agent)}</span>`);
-    const tagStr = (r.tags || []).slice(0, 2).join(", ");
-    if (tagStr) metaParts.push(`<span class="dash-timeline-tags">${escapeHtml(tagStr)}</span>`);
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `dash-timeline-item dash-timeline-item--${escapeHtml(type)}`;
-    btn.dataset.id = r.id || "";
-    btn.innerHTML = `<span class="dash-timeline-rail" aria-hidden="true">
-        <span class="dash-timeline-time" title="${escapeHtml(whenFull)}">${escapeHtml(when)}</span>
-        <span class="dash-timeline-dot"></span>
-      </span>
-      <span class="dash-timeline-body">
-        <span class="dash-timeline-title">${escapeHtml(title)}</span>
-        <span class="dash-timeline-meta">${metaParts.join("")}</span>
-      </span>
-      <span class="dash-timeline-chevron" aria-hidden="true">›</span>`;
-    btn.addEventListener("click", () => {
-      activateTab("memories");
-      selectMemory(r.id);
-    });
-    li.appendChild(btn);
-    ol.appendChild(li);
-  });
-  list.appendChild(ol);
-}
-
 // ── Memories tab ─────────────────────────────────────────────────────────
 function populateMemoryFilters() {
-  const fill = (sel, values, defaultVal, keep = false) => {
+  const fill = (sel, values, defaultVal, keep = false, allLabel = "all") => {
     if (!sel) return;
     const prev = sel.value;
     sel.innerHTML = "";
     const all = document.createElement("option");
     all.value = "all";
-    all.textContent = "all";
+    all.textContent = allLabel;
     sel.appendChild(all);
     values.forEach((v) => {
       const o = document.createElement("option");
@@ -3893,51 +3639,83 @@ function populateMemoryFilters() {
     // Keep a route-applied filter if the schema still offers it.
     if (keep && prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   };
-  fill($("#mem-type"), SCHEMA.types, "all", true);
-  fill($("#mem-scope"), SCHEMA.scopes, "all", true);
+  fill($("#mem-type"), SCHEMA.types, "all", true, "Any type");
+  fill($("#mem-scope"), SCHEMA.scopes, "all", true, "Any scope");
   fill($("#store-type"), SCHEMA.types, "note");
   fill($("#store-scope"), SCHEMA.scopes, SCHEMA.defaults.default_scope || "global");
 }
 
-function syncMemStatusSeg() {
-  const val = (($("#mem-status-filter") || {}).value || "active");
-  $$("#mem-status-seg [data-status]").forEach((btn) => {
-    btn.classList.toggle("is-on", btn.dataset.status === val);
-  });
+/** Set a facet select, adding the value when it is not listed (yet). */
+function setFacetValue(sel, value) {
+  if (!sel) return;
+  const want = value || "";
+  if (want && !Array.from(sel.options).some((o) => o.value === want)) sel.add(new Option(want, want));
+  sel.value = want;
+}
+
+let memFacetsAt = 0;
+async function loadMemoryFacets() {
+  /** Workspace and agent choices, refreshed at most once a minute. */
+  if (Date.now() - memFacetsAt < 60000) return;
+  memFacetsAt = Date.now();
+  const { ok, data } = await api("/api/stats");
+  if (!ok) { memFacetsAt = 0; return; }
+  const fill = (sel, counts, label) => {
+    if (!sel) return;
+    const current = sel.value;
+    const names = Object.keys(counts || {})
+      .filter((name) => name && !/^\(?(null|unset|none)\)?$/i.test(name))
+      .sort((a, b) => a.localeCompare(b));
+    sel.replaceChildren(new Option(label, ""), ...names.map((name) => new Option(name, name)));
+    setFacetValue(sel, current);
+  };
+  fill($("#mem-workspace"), data.stats.by_project, "Any workspace");
+  fill($("#mem-agent"), data.stats.by_agent, "Any agent");
+}
+
+function memFiltersActive() {
+  const s = readMemState();
+  return !!(s.q || s.type !== "all" || s.scope !== "all" || s.days || s.agent || s.workspace ||
+    s.tags.length || s.status !== "active");
+}
+
+function clearMemFilters() {
+  applyMemState({ layout: memoriesView, page_size: readMemState().page_size });
+  memPage = 1;
+  loadMemories();
 }
 
 function updateFilterChips() {
+  /** Reflect the route state in the filter row; chips cover what it can't show. */
+  setFacetValue($("#mem-workspace"), memRouteOnly.workspace);
+  const s = readMemState();
+  const defaults = { "mem-type": "all", "mem-scope": "all", "mem-status-filter": "active", "mem-mode": "hybrid" };
+  ["mem-workspace", "mem-type", "mem-agent", "mem-days", "mem-status-filter", "mem-scope", "mem-mode"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.classList.toggle("is-set", el.value !== (defaults[id] || ""));
+  });
+  const clear = $("#mem-clear");
+  if (clear) clear.hidden = !memFiltersActive();
+  const extra = [s.scope !== "all", s.mode !== "hybrid"].filter(Boolean).length;
+  const toggle = $("#mem-filters-toggle");
+  if (toggle) {
+    const open = toggle.getAttribute("aria-expanded") === "true";
+    toggle.textContent = open ? "Fewer filters" : extra ? `More filters (${extra})` : "More filters";
+  }
   const host = $("#mem-filter-chips");
   if (!host) return;
-  const query = ($("#mem-query") || {}).value || "";
-  const type = ($("#mem-type") || {}).value || "all";
-  const scope = ($("#mem-scope") || {}).value || "all";
-  const chips = [];
-  if (query.trim()) chips.push({ key: "q", label: `q: ${query.trim()}` });
-  if (type && type !== "all") chips.push({ key: "type", label: `type: ${type}` });
-  if (scope && scope !== "all") chips.push({ key: "scope", label: `scope: ${scope}` });
-  // Route-only filters (from a bookmarked URL) stay visible and clearable.
-  if (memRouteOnly.workspace) chips.push({ key: "workspace", label: `workspace: ${memRouteOnly.workspace}` });
-  if (memRouteOnly.tags.length) {
-    const joiner = memRouteOnly.tag_match === "all" ? " + " : " | ";
-    chips.push({ key: "tags", label: `tags: ${memRouteOnly.tags.join(joiner)}` });
-  }
   host.innerHTML = "";
-  chips.forEach((c) => {
-    const el = document.createElement("span");
-    el.className = "filter-chip";
-    el.innerHTML = `${escapeHtml(c.label)} <button type="button" aria-label="Clear ${escapeHtml(c.key)}">×</button>`;
-    el.querySelector("button").addEventListener("click", () => {
-      if (c.key === "q") $("#mem-query").value = "";
-      if (c.key === "type") $("#mem-type").value = "all";
-      if (c.key === "scope") $("#mem-scope").value = "all";
-      if (c.key === "workspace") memRouteOnly.workspace = "";
-      if (c.key === "tags") { memRouteOnly.tags = []; memRouteOnly.tag_match = "any"; }
-      memPage = 1;
-      loadMemories();
-    });
-    host.appendChild(el);
+  if (!s.tags.length) return;
+  const el = document.createElement("span");
+  el.className = "filter-chip";
+  el.innerHTML = `Tags: ${escapeHtml(s.tags.join(s.tag_match === "all" ? " and " : " or "))} <button type="button" aria-label="Clear tags">×</button>`;
+  el.querySelector("button").addEventListener("click", () => {
+    memRouteOnly.tags = [];
+    memRouteOnly.tag_match = "any";
+    memPage = 1;
+    loadMemories();
   });
+  host.appendChild(el);
 }
 
 function updatePager() {
@@ -3949,11 +3727,10 @@ function updatePager() {
   const start = memTotal === 0 ? 0 : (memPage - 1) * memPageSize + 1;
   const end = Math.min(memPage * memPageSize, memTotal);
   if (info) {
-    info.textContent =
-      memTotal === 0
-        ? "No results"
-        : `Page ${memPage} of ${memTotalPages} · ${start}–${end} of ${memTotal}`;
+    info.textContent = `${start.toLocaleString()}–${end.toLocaleString()} of ${memTotal.toLocaleString()}`;
   }
+  const pager = $("#mem-pager");
+  if (pager) pager.hidden = memTotalPages <= 1;
   const atStart = memPage <= 1;
   const atEnd = memPage >= memTotalPages || memTotal === 0;
   if (first) first.disabled = atStart;
@@ -3969,6 +3746,7 @@ function goMemPage(page) {
   }
   memPage = p;
   loadMemories();
+  window.scrollTo({ top: 0 });
 }
 
 async function loadMemories(opts = {}) {
@@ -3989,8 +3767,9 @@ async function loadMemories(opts = {}) {
 
   $("#mem-progress").classList.remove("hidden");
   $("#mem-refresh").disabled = true;
-  setMemStatus("Loading…", "dim");
+  setMemStatus("");
   updateFilterChips();
+  loadMemoryFacets();
 
   const list = $("#mem-list");
   if (list) {
@@ -3998,19 +3777,20 @@ async function loadMemories(opts = {}) {
   }
 
   const params = RouteState.toApiParams(state);
-  const { ok, data, error } = await api(`/api/memories?${params}`);
+  const { ok, data, error, status } = await api(`/api/memories?${params}`);
   // A newer request (different context) superseded this one; drop it.
   if (RouteState.contextKey(readMemState()) !== ctx) return;
   $("#mem-progress").classList.add("hidden");
   $("#mem-refresh").disabled = false;
 
+  const unreachable = !ok && (status === 0 || status === 503 || (data && data.code === "store_unreachable"));
+  $("#mem-page")?.classList.toggle("is-down", !ok);
   if (!ok) {
-    setMemStatus(error, "err");
-    if (list) {
-      list.innerHTML = `<div class="empty-state"><div class="empty-state-title">Could not load</div>
-        <div class="empty-state-desc">${escapeHtml(error)}</div></div>`;
-    }
+    memoryRowsCache = [];
+    memTotal = 0;
+    memTotalPages = 1;
     updatePager();
+    if (list) renderMemoryLoadError(list, { unreachable, status, error, detail: data && data.detail });
     return;
   }
   memoryRowsCache = data.rows || [];
@@ -4033,22 +3813,28 @@ async function loadMemories(opts = {}) {
 
   renderMemoryRows(memoryRowsCache);
   updatePager();
-  const shown = memoryRowsCache.length;
   const chip = $("#mem-count-chip");
-  if (chip) {
-    chip.hidden = false;
-    chip.textContent =
-      memTotal === 0
-        ? "0"
-        : `${Number(memTotal).toLocaleString()} · page ${memPage}/${memTotalPages}`;
-  }
-  setMemStatus(
-    memTotal === 0
-      ? "No memories."
-      : `Showing ${shown} of ${memTotal} · page ${memPage}/${memTotalPages}`,
-    "info"
-  );
+  if (chip) chip.textContent = `${Number(memTotal).toLocaleString()} ${memTotal === 1 ? "memory" : "memories"}`;
   if (memoriesView === "graph") loadGraphPane();
+}
+
+function renderMemoryLoadError(list, { unreachable, status, error, detail }) {
+  const offline = status === 0;
+  const title = unreachable ? (offline ? "Can't reach the server" : "Can't reach your memory store") : "Could not load memories";
+  const text = offline
+    ? "Check your connection, then try again."
+    : unreachable
+      ? "Your memories haven't been changed. The database isn't answering right now, which usually clears up within a minute."
+      : error || "Something went wrong.";
+  list.innerHTML = `<div class="mem-state" role="alert">
+    ${unreachable ? `<span class="today-pill today-pill--warn">! Not connected</span>` : ""}
+    <h3>${escapeHtml(title)}</h3><p>${escapeHtml(text)}</p>
+    <button type="button" class="btn btn--accent" id="mem-retry">Try again</button>
+    ${isAdminSession() && !offline ? `<button type="button" class="btn" id="mem-error-settings">Open settings</button>` : ""}
+    ${detail ? `<p class="mem-state-detail">Details: ${escapeHtml(detail)}</p>` : ""}
+  </div>`;
+  $("#mem-retry").addEventListener("click", () => loadMemories({ replace: true }));
+  $("#mem-error-settings")?.addEventListener("click", () => activateTab("configure"));
 }
 
 function renderMemoryRows(rows) {
@@ -4056,84 +3842,65 @@ function renderMemoryRows(rows) {
   if (!list) return;
   list.innerHTML = "";
   if (!rows.length) {
-    const q = (($("#mem-query") || {}).value || "").trim();
-    const type = (($("#mem-type") || {}).value || "all");
-    const scope = (($("#mem-scope") || {}).value || "all");
-    const hasFilters = !!q || (type && type !== "all") || (scope && scope !== "all") ||
-      !!memRouteOnly.workspace || memRouteOnly.tags.length > 0;
-    list.innerHTML = `<div class="empty-state"><div class="empty-state-title">No memories found</div>
-      <div class="empty-state-desc">${hasFilters ? "No results match your current filters." : "Store your first memory to get started."}</div>
-      <div class="empty-cta-row">
-        ${hasFilters ? `<button type="button" class="btn" id="mem-empty-clear">Clear filters</button>` : ""}
-        <button type="button" class="btn btn--accent" id="mem-empty-store">Store memory</button>
-      </div></div>`;
-    const clear = $("#mem-empty-clear");
-    if (clear) {
-      clear.addEventListener("click", () => {
-        const qEl = $("#mem-query"); if (qEl) qEl.value = "";
-        const tEl = $("#mem-type"); if (tEl) tEl.value = "all";
-        const sEl = $("#mem-scope"); if (sEl) sEl.value = "all";
-        memRouteOnly = { ...memRouteOnly, workspace: "", tags: [], tag_match: "any" };
-        memPage = 1;
-        loadMemories();
-      });
-    }
-    const b = $("#mem-empty-store");
-    if (b) b.addEventListener("click", openStoreModal);
+    const filtered = memFiltersActive();
+    list.innerHTML = `<div class="mem-state">
+      <h3>${filtered ? "No memories match" : "No memories yet"}</h3>
+      <p>${filtered ? "Try fewer words or clear the filters." : "Save your first memory to get started."}</p>
+      <button type="button" class="btn${filtered ? "" : " btn--accent"}" id="mem-empty-action">${filtered ? "Clear search and filters" : "New memory"}</button>
+    </div>`;
+    $("#mem-empty-action").addEventListener("click", filtered ? clearMemFilters : openStoreModal);
     updateBulkDeleteBtn();
     return;
   }
+  // Search results are ordered by relevance, so day headings only fit the
+  // newest-first list.
+  const searching = !!readMemState().q;
+  let label = null;
+  let group = null;
   rows.forEach((r) => {
-    const card = memoryCardEl(r, { selected: r.id === selectedMemoryId });
-    // Pointer: anywhere on the row opens it. Keyboard: Enter/Space on the
-    // row's own open button (native button activation). Checkbox and menu
-    // controls are siblings that never trigger the row.
-    card.addEventListener("click", (e) => {
-      const t = e.target;
-      if (t && t.closest && t.closest(".mem-card-check, .mem-card-menu, .mem-card-menu-btn")) return;
-      selectMemory(r.id);
-    });
-    list.appendChild(card);
+    const next = searching ? "Best matches" : memoryDayLabel(r.created_at);
+    if (next !== label) {
+      label = next;
+      group = document.createElement("section");
+      group.className = "mem-day";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", label);
+      group.innerHTML = `<h3 aria-hidden="true">${escapeHtml(label)}</h3><div class="mem-day-rows" role="presentation"></div>`;
+      list.appendChild(group);
+    }
+    group.lastElementChild.appendChild(memoryRowEl(r));
   });
   updateBulkDeleteBtn();
 }
 
 async function selectMemory(id) {
+  if (!leaveMemoryEdit()) return;
   selectedMemoryId = id;
   selectedMemoryContent = "";
   selectedMemoryDoc = null;
   if (currentTab === "memories" && !isRouting) {
     syncMemRoute({ replace: false });
   }
-  ["mem-delete", "mem-edit", "mem-download", "mem-view-md"].forEach((sid) => {
-    const el = $(`#${sid}`);
-    if (el) el.disabled = false;
-  });
+  refreshDetailActions(); // nothing to act on until it loads
 
-  $$(".mem-list .mem-card, .mem-list .memv-row").forEach((c) => {
-    const on = c.dataset.id === id;
-    c.classList.toggle("is-selected", on);
-    c.classList.toggle("memv-row--on", on);
-    const open = c.querySelector(".mem-row-open");
-    if (open) {
-      if (on) open.setAttribute("aria-current", "true");
-      else open.removeAttribute("aria-current");
-    }
-  });
+  markOpenMemory(id);
 
   const detail = $("#mem-detail");
   detail.classList.add("muted");
   detail.textContent = "Loading content…";
   setMemDetailHeader(null, { loading: true });
-  const more = $(".mem-detail-more");
-  if (more) more.removeAttribute("open");
-
-  if (isMobilePreview()) openMemoryPreview();
+  ["mem-related", "mem-links"].forEach((sid) => { const el = $(`#${sid}`); if (el) el.innerHTML = ""; });
+  $("#mem-detail-more")?.removeAttribute("open");
+  const scroller = $("#mem-detail-scroll");
+  if (scroller) scroller.scrollTop = 0;
+  openMemoryPreview();
 
   try {
     const { ok, data, error } = await api(`/api/memories/${encodeURIComponent(id)}`);
+    if (selectedMemoryId !== id) return; // another memory was opened meanwhile
     if (!ok) {
-      detail.textContent = `Could not load content: ${error}`;
+      setMemDetailHeader(null);
+      detail.textContent = `Could not load this memory. ${error}`;
       showToast(error || "Load failed", "err");
       return;
     }
@@ -4148,13 +3915,8 @@ async function selectMemory(id) {
     const rawToggle = $("#mem-raw-toggle");
     if (rawToggle) {
       rawToggle.dataset.raw = "false";
-      rawToggle.textContent = "Raw";
-      rawToggle.classList.remove("memv-link--on");
+      rawToggle.textContent = "Show as plain text";
       rawToggle.disabled = !doc.content;
-    }
-    const metaBtn = $("#mem-meta-toggle");
-    if (metaBtn) {
-      metaBtn.classList.toggle("memv-link--on", !metaCollapsed);
     }
     refreshDetailActions();
     renderMemoryDetail();
@@ -4232,7 +3994,7 @@ function renderMemoryDetail() {
   const metaBtn = $("#mem-meta-toggle");
   if (metaBtn) {
     metaBtn.setAttribute("aria-expanded", metaCollapsed ? "false" : "true");
-    metaBtn.classList.toggle("memv-link--on", !metaCollapsed);
+    metaBtn.textContent = metaCollapsed ? "Show details" : "Hide details";
   }
   if (previewMode === "raw") {
     html += `<pre class="md-raw">${escapeHtml(doc.content || "")}</pre>`;
@@ -4250,8 +4012,7 @@ function toggleMemRaw() {
   if (!btn || !detail || !selectedMemoryDoc) return;
   previewMode = previewMode === "raw" ? "rendered" : "raw";
   btn.dataset.raw = previewMode === "raw" ? "true" : "false";
-  btn.textContent = previewMode === "raw" ? "Rendered" : "Raw";
-  btn.classList.toggle("memv-link--on", previewMode === "raw");
+  btn.textContent = previewMode === "raw" ? "Show formatted" : "Show as plain text";
   renderMemoryDetail();
 }
 
@@ -4279,8 +4040,8 @@ async function onDeleteMemory() {
   selectedMemoryId = null;
   selectedMemoryContent = "";
   $("#mem-delete").disabled = true;
-  $("#mem-detail").textContent = "Select a memory to preview.";
-  $("#mem-detail").classList.add("muted");
+  selectedMemoryDoc = null;
+  $("#mem-detail").textContent = "";
   setMemDetailHeader(null);
   closeMemoryPreview();
   loadMemories();
@@ -4492,7 +4253,7 @@ function startInlineEdit() {
   const wrap = $("#mem-inline-edit-wrap");
   const ta = $("#mem-inline-textarea");
   const scroll = $("#mem-detail-scroll");
-  const toolbar = $(".mem-detail-toolbar");
+  const toolbar = $("#mem-detail-actions");
   if (!wrap || !ta || !selectedMemoryDoc) return;
   ta.value = selectedMemoryDoc.content || "";
   wrap.classList.remove("hidden");
@@ -4508,7 +4269,7 @@ function startInlineEdit() {
 function cancelInlineEdit() {
   const wrap = $("#mem-inline-edit-wrap");
   const scroll = $("#mem-detail-scroll");
-  const toolbar = $(".mem-detail-toolbar");
+  const toolbar = $("#mem-detail-actions");
   if (wrap) wrap.classList.add("hidden");
   if (scroll) scroll.classList.remove("hidden");
   if (toolbar) toolbar.classList.remove("hidden");
@@ -4557,8 +4318,10 @@ function refreshDetailActions() {
     arch.disabled = !has;
     arch.textContent = has && selectedMemoryDoc.archived_at ? "Restore" : "Archive";
   }
-  const hist = $("#mem-history");
-  if (hist) hist.disabled = !has;
+  ["mem-history", "mem-priority", "mem-edit"].forEach((id) => {
+    const el = $(`#${id}`);
+    if (el) el.disabled = !has;
+  });
 }
 
 async function onToggleArchiveMemory() {
@@ -4745,7 +4508,7 @@ async function openDuplicatesModal() {
   if (!list) return;
   if (!groups.length) {
     list.innerHTML =
-      '<p class="muted small">No duplicates found. Semantic search must be configured and memories embedded (Configure → Semantic search, then backfill).</p>';
+      '<p class="muted small">No duplicates found. Semantic search must be configured and memories embedded (Settings → Semantic search, then backfill).</p>';
     return;
   }
   list.innerHTML = groups
@@ -4957,6 +4720,7 @@ function restoreOrgWorkspaceFallback() {
 }
 
 function setOrgWorkspace(slug, { load = true } = {}) {
+  window.dispatchEvent(new Event("review-reset"));
   memRouteOnly.workspace = slug || "";
   memRouteOnly.view = "";
   rememberOrgWorkspace(memRouteOnly.workspace);
@@ -5508,11 +5272,10 @@ async function onUnlinkMemory(rid) {
 
 function setMemoriesView(mode) {
   memoriesView = mode === "graph" ? "graph" : "list";
-  const wrap = $("#tab-memories .memv");
-  wrap?.classList.toggle("is-graph", memoriesView === "graph");
+  $("#mem-page")?.classList.toggle("is-graph", memoriesView === "graph");
   $("#mem-graph-pane")?.classList.toggle("hidden", memoriesView !== "graph");
   $$("#mem-view-seg [data-view]").forEach((btn) => {
-    btn.classList.toggle("is-on", btn.dataset.view === memoriesView);
+    btn.setAttribute("aria-pressed", String(btn.dataset.view === memoriesView));
   });
   if (memoriesView === "graph") {
     closeMemoryPreview();
@@ -5656,6 +5419,7 @@ function debounce(fn, ms) {
 
 // ── Wire everything up ───────────────────────────────────────────────────
 let BOOTED = false;
+let credsPromise = null;
 
 async function init() {
   initTheme();
@@ -5695,7 +5459,8 @@ async function init() {
 
 async function boot() {
   if (BOOTED) {
-    await loadCredsValues();
+    credsPromise = null;
+    refreshConfigSummary();
     routeFromHash();
     return;
   }
@@ -5710,11 +5475,13 @@ async function boot() {
   // Configure interactions.
   $("#creds-form").addEventListener("submit", onSave);
   $("#save-and-test").addEventListener("click", onSaveAndTest);
-  if ($("#test-embeddings")) $("#test-embeddings").addEventListener("click", onTestEmbeddings);
-  ["from-wrangler", "from-wrangler-footer"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("click", onFromWrangler);
-  });
+  const fromWrangler = $("#from-wrangler");
+  if (fromWrangler) fromWrangler.addEventListener("click", onFromWrangler);
+  $("#tab-help").addEventListener("click", onHelpClick);
+  $("#skill-copy-prompt").addEventListener("click", onCopySkillPrompt);
+  $("#skill-read").addEventListener("click", () => openSide("Agent instructions", $("#skill-prompt-body")));
+  ["side-close", "side-scrim"].forEach((id) => $(`#${id}`).addEventListener("click", closeSide));
+  $$("[data-side-close]").forEach((btn) => btn.addEventListener("click", closeSide));
   $("#reload-creds").addEventListener("click", loadCredsValues);
   $("#show-secrets").addEventListener("change", (e) => setAllSecrets(e.target.checked));
   const copyCfgPath = $("#copy-config-path");
@@ -5751,9 +5518,8 @@ async function boot() {
       const wrap = $("#mem-filters");
       if (!wrap) return;
       const hidden = wrap.classList.toggle("hidden");
-      const open = !hidden;
-      filtersToggle.setAttribute("aria-expanded", open ? "true" : "false");
-      filtersToggle.textContent = open ? "Hide filters" : "Filters";
+      filtersToggle.setAttribute("aria-expanded", String(!hidden));
+      updateFilterChips();
     });
   }
   $("#mem-query").addEventListener("input", debounce(() => resetAndLoad({ replace: true }), 400));
@@ -5765,23 +5531,15 @@ async function boot() {
   if ($("#mem-days")) $("#mem-days").addEventListener("change", resetAndLoad);
   if ($("#mem-agent")) $("#mem-agent").addEventListener("change", resetAndLoad);
   if ($("#mem-status-filter")) {
-    $("#mem-status-filter").addEventListener("change", () => {
-      syncMemStatusSeg();
+    $("#mem-status-filter").addEventListener("change", resetAndLoad);
+  }
+  if ($("#mem-workspace")) {
+    $("#mem-workspace").addEventListener("change", (e) => {
+      memRouteOnly.workspace = e.target.value;
       resetAndLoad();
     });
   }
-  const statusSeg = $("#mem-status-seg");
-  if (statusSeg) {
-    statusSeg.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-status]");
-      if (!btn) return;
-      const sel = $("#mem-status-filter");
-      if (sel) sel.value = btn.dataset.status;
-      syncMemStatusSeg();
-      resetAndLoad();
-    });
-    syncMemStatusSeg();
-  }
+  if ($("#mem-clear")) $("#mem-clear").addEventListener("click", clearMemFilters);
   if ($("#mem-mode")) $("#mem-mode").addEventListener("change", resetAndLoad);
   if ($("#mem-page-size")) {
     $("#mem-page-size").addEventListener("change", () => {
@@ -5855,6 +5613,11 @@ async function boot() {
     });
   }
   if ($("#mem-bulk-delete")) $("#mem-bulk-delete").addEventListener("click", onBulkDelete);
+  if ($("#mem-bulk-archive")) $("#mem-bulk-archive").addEventListener("click", onBulkArchive);
+  if ($("#mem-bulk-cancel")) $("#mem-bulk-cancel").addEventListener("click", clearMemSelection);
+  if ($("#mem-priority")) {
+    $("#mem-priority").addEventListener("click", () => openReview("selected", { memoryId: selectedMemoryId }));
+  }
   if ($("#mem-bulk-edit")) $("#mem-bulk-edit").addEventListener("click", openBulkEditModal);
   if ($("#mem-tags-btn")) $("#mem-tags-btn").addEventListener("click", openTagsModal);
   if ($("#mem-dupes-btn")) $("#mem-dupes-btn").addEventListener("click", openDuplicatesModal);
@@ -5868,9 +5631,12 @@ async function boot() {
   $$("[data-close-bulk-edit]").forEach((el) =>
     el.addEventListener("click", () => $("#bulk-edit-modal")?.classList.add("hidden"))
   );
-  if ($("#mem-back")) $("#mem-back").addEventListener("click", closeMemoryPreview);
-  window.matchMedia("(max-width: 768px)").addEventListener("change", (ev) => {
-    if (!ev.matches) closeMemoryPreview();
+  ["mem-back", "mem-scrim"].forEach((id) => $(`#${id}`)?.addEventListener("click", dismissMemory));
+  // Menus close after a choice or a click elsewhere.
+  document.addEventListener("click", (e) => {
+    $$("#tab-memories details.mem-menu[open]").forEach((menu) => {
+      if (!menu.contains(e.target) || e.target.closest(".mem-menu-list button")) menu.open = false;
+    });
   });
   if ($("#store-content")) {
     $("#store-content").addEventListener("input", debounce(updateStorePreview, 120));
@@ -5878,34 +5644,9 @@ async function boot() {
   // Token create form: preset cards, custom scopes, live preview + summary.
   if ($("#tok-presets")) {
     renderTokenPresets();
-    renderTokenScopePreview();
-    renderTokenSummary();
-    const custom = $("#tok-custom-toggle");
-    if (custom) {
-      custom.addEventListener("change", () => {
-        const cbox = $("#tok-custom");
-        if (cbox) cbox.classList.toggle("hidden", !custom.checked);
-        renderTokenScopePreview();
-        renderTokenSummary();
-      });
-    }
-    $$(".tok-scope-check").forEach((c) =>
-      c.addEventListener("change", () => {
-        renderTokenScopePreview();
-        renderTokenSummary();
-      })
-    );
-    if ($("#tok-access")) $("#tok-access").addEventListener("change", renderTokenSummary);
-    if ($("#tok-expiry")) {
-      $("#tok-expiry").addEventListener("change", (e) => {
-        const cf = $("#tok-expiry-custom-field");
-        if (cf) cf.classList.toggle("hidden", e.target.value !== "custom");
-        renderTokenSummary();
-      });
-    }
-    if ($("#tok-expiry-days")) {
-      $("#tok-expiry-days").addEventListener("input", renderTokenSummary);
-    }
+    $("#tok-expiry").addEventListener("change", (e) => {
+      $("#tok-expiry-custom-field").classList.toggle("hidden", e.target.value !== "custom");
+    });
   }
 
   // Dashboard quick actions.
@@ -5916,10 +5657,19 @@ async function boot() {
     runTest("all");
   });
   $("#browse-memories-btn").addEventListener("click", () => activateTab("memories"));
-  const dashActivityAll = $("#dash-activity-all");
-  if (dashActivityAll) {
-    dashActivityAll.addEventListener("click", () => activateTab("memories"));
+  const todayWorkspace = $("#today-workspace");
+  if (todayWorkspace) {
+    todayWorkspace.addEventListener("change", () => {
+      localStorage.setItem(TODAY_WS_KEY, todayWorkspace.value);
+      loadTodayWorkspace();
+    });
   }
+  // Acting on something in the review window changes these counts.
+  window.addEventListener("review-closed", () => {
+    if (currentTab !== "dashboard" || !AUTH.authenticated) return;
+    loadToday();
+    if ($("#today-workspace")?.value) loadTodayWorkspace();
+  });
   const dashSearch = $("#dash-search-form");
   if (dashSearch) {
     dashSearch.addEventListener("submit", (e) => {
@@ -5938,7 +5688,6 @@ async function boot() {
       if (go === "configure") activateTab("configure");
       else if (go === "memories") activateTab("memories");
       else if (go === "tokens") activateTab("tokens");
-      else if (go === "skill") activateTab("skill");
     });
   });
 
@@ -5946,7 +5695,15 @@ async function boot() {
   $("#tok-form").addEventListener("submit", onCreateToken);
   $("#tok-refresh").addEventListener("click", loadTokens);
   if ($("#wh-test")) $("#wh-test").addEventListener("click", onTestWebhook);
-  if ($("#wh-add")) $("#wh-add").addEventListener("click", onAddWebhook);
+  $("#wh-form").addEventListener("submit", onAddWebhook);
+  $("#wh-create-open").addEventListener("click", () => openSide("Add webhook", $("#wh-form")));
+  $("#tok-create-open").addEventListener("click", () => {
+    const owner = tokForUser === "__unassigned__" ? "" : tokForUser;
+    $("#tok-owner-note").textContent = owner
+      ? `Lets an agent or script use your memory. It will belong to ${owner}.`
+      : "Lets an agent or script use your memory.";
+    openSide("New token", $("#tok-form"));
+  });
   if ($("#wh-managed")) {
     $("#wh-managed").addEventListener("click", onWebhooksPanelClick);
     $("#wh-managed").addEventListener("change", onWebhookToggle);
@@ -5982,13 +5739,7 @@ async function boot() {
       }, 120)
     );
   }
-  if ($("#arv-people-status-chips")) {
-    $("#arv-people-status-chips").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-people-status]");
-      if (!btn) return;
-      setPeopleStatusFilter(btn.dataset.peopleStatus ?? "");
-    });
-  }
+  $("#arv-people-status").addEventListener("change", (e) => setPeopleStatusFilter(e.target.value));
   if ($("#arv-tokens-search")) {
     $("#arv-tokens-search").addEventListener(
       "input",
@@ -5999,26 +5750,10 @@ async function boot() {
       }, 120)
     );
   }
-  if ($("#arv-tokens-status-chips")) {
-    $("#arv-tokens-status-chips").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-tokens-status]");
-      if (!btn) return;
-      setTokensStatusFilter(btn.dataset.tokensStatus ?? "");
-    });
-  }
+  $("#arv-tokens-status").addEventListener("change", (e) => setTokensStatusFilter(e.target.value));
   if ($("#arv-people-body")) {
     $("#arv-people-body").addEventListener("click", onRegisterPanelClick);
     $("#arv-people-body").addEventListener("click", onRequestsPanelClick);
-  }
-  if (!window.__arvPeopleMenuDismiss) {
-    window.__arvPeopleMenuDismiss = true;
-    document.addEventListener("click", (ev) => {
-      if (ev.target.closest("#tab-tokens .arv-menu-wrap")) return;
-      closeArvPeopleMenus();
-    });
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") closeArvPeopleMenus();
-    });
   }
   if ($("#arv-tokens-body")) {
     $("#arv-tokens-body").addEventListener("click", onRegisterPanelClick);
@@ -6094,14 +5829,6 @@ async function boot() {
   // Public signup (landing CTA)
   if ($("#landing-signup")) $("#landing-signup").addEventListener("click", openSignupModal);
   if ($("#arv-signup-form")) $("#arv-signup-form").addEventListener("submit", onSignupSubmit);
-  if ($("#tok-copy-curl")) {
-    $("#tok-copy-curl").addEventListener("click", async () => {
-      const pre = $("#tok-usage-example");
-      if (!pre) return;
-      const ok = await copyText(pre.textContent.trim());
-      showToast(ok ? "curl copied" : "Copy failed", ok ? "ok" : "err");
-    });
-  }
   $("#tok-copy-secret").addEventListener("click", onCopyTokenSecret);
   $("#tok-copy-secret-again").addEventListener("click", onCopyTokenSecretAgain);
   if ($("#tok-copy-mcp")) {
@@ -6144,6 +5871,7 @@ async function boot() {
     });
     $("#audit-action").addEventListener("change", auditReload);
     $("#audit-days").addEventListener("change", auditReload);
+    $("#audit-failed").addEventListener("change", auditReload);
     $("#audit-page-prev").addEventListener("click", () => {
       auditPage = Math.max(1, auditPage - 1);
       loadAudit();
@@ -6154,13 +5882,6 @@ async function boot() {
     });
   }
 
-  // Skill prompt tab.
-  if ($("#skill-copy-prompt")) {
-    $("#skill-copy-prompt").addEventListener("click", onCopySkillPrompt);
-    $("#skill-refresh").addEventListener("click", loadSkillTab);
-    $("#skill-copy-guide-url").addEventListener("click", onCopyGuideUrl);
-  }
-
   // Store modal.
   $("#store-form").addEventListener("submit", onStoreSubmit);
   $("#store-form").addEventListener("input", () => { storeDirty = true; });
@@ -6168,7 +5889,6 @@ async function boot() {
   // Close any open overflow menus when clicking elsewhere.
   document.addEventListener("click", (e) => {
     if (e.target && e.target.closest && e.target.closest(".mem-card-menu-btn")) return;
-    closeCardMenus();
     const moreMenu = $("#tabs-more-menu");
     if (moreMenu && !moreMenu.hidden && e.target && e.target.closest && !e.target.closest("#tabs-more, #tabs-more-menu")) {
       moreMenu.hidden = true;
@@ -6235,36 +5955,48 @@ async function boot() {
   // Left sidebar menu + customization.
 
   document.addEventListener("keydown", (e) => {
+    if ($("#review-hub")?.open) return;
     const tag = (e.target && e.target.tagName) || "";
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
+    if (document.body.classList.contains("side-open")) {
+      if (e.key === "Escape" && !$(".modal:not(.hidden), .arv-scrim:not(.hidden)")) closeSide();
+      return;
+    }
     if (e.key === "Escape") {
+      // Close one layer at a time: dialog, then menu, then the side panel.
+      const dialogOpen = $$(".modal:not(.hidden)").length > 0;
+      const menu = $("#tab-memories details.mem-menu[open]");
       closeStoreModal();
       closeTokenSecret();
-      closeMemoryPreview();
-      $("#mem-md-modal")?.classList.add("hidden");
+      ["mem-md-modal", "mem-history-modal"].forEach((id) => $(`#${id}`)?.classList.add("hidden"));
+      if (!dialogOpen && menu) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      } else if (!dialogOpen && document.body.classList.contains("mem-preview-open")) {
+        dismissMemory();
+      }
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      $("#dash-search-input")?.focus();
+      $("#review-open")?.click();
       return;
     }
     // `/` focuses search; `n` opens store; `j`/`k` move through the memory list.
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (e.key === "/") {
         e.preventDefault();
-        $("#dash-search-input")?.focus();
+        $(currentTab === "memories" ? "#mem-query" : "#dash-search-input")?.focus();
       } else if (e.key.toLowerCase() === "n") {
         e.preventDefault();
         openStoreModal();
       } else if (currentTab === "memories" && memoryRowsCache.length) {
-        if (e.key.toLowerCase() === "j") {
+        const step = { j: 1, k: -1 }[e.key.toLowerCase()];
+        if (step) {
           e.preventDefault();
-          memFocusIndex = Math.min(memFocusIndex + 1, memoryRowsCache.length - 1);
-          selectMemory(memoryRowsCache[memFocusIndex].id);
-        } else if (e.key.toLowerCase() === "k") {
-          e.preventDefault();
-          memFocusIndex = Math.max(memFocusIndex - 1, 0);
-          selectMemory(memoryRowsCache[memFocusIndex].id);
+          const at = memoryRowsCache.findIndex((r) => r.id === selectedMemoryId);
+          const from = at >= 0 ? at : step > 0 ? -1 : 1;
+          const next = Math.min(memoryRowsCache.length - 1, Math.max(0, from + step));
+          if (next !== at) selectMemory(memoryRowsCache[next].id);
         }
       }
     }
@@ -6273,9 +6005,9 @@ async function boot() {
   bindOrganizationUi();
   await refreshOrganization();
 
-  // Populate current values + global status, then honour the URL hash
+  // Populate global status, then honour the URL hash
   // (auto-loads the Memories first page, a memory id, filters, etc.).
-  await loadCredsValues();
+  if (isAdminSession()) await refreshConfigSummary();
   routeFromHash();
 }
 

@@ -14,7 +14,7 @@ require an admin login; see ``web/auth.py``.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import io
 import json
@@ -37,7 +37,8 @@ from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
+from pymongo.errors import ConnectionFailure
 
 # Pure helpers (no tkinter dependency) — see web/helpers.py for rationale.
 from . import auth, oauth
@@ -83,6 +84,7 @@ from ..metrics import (
 from ..rate_limit import check as rate_limit_check
 from ..r2 import R2Client, R2Error
 from ..schema import is_valid_scope, is_valid_type
+from ..retrieval import actor_key, observed
 from ..server import (
     create_server as create_mcp_server,
     reset_request_identity,
@@ -207,8 +209,20 @@ async def lifespan(_app: FastAPI):
     except Exception:  # noqa: BLE001
         log.debug("audit: index setup skipped at startup", exc_info=True)
     mcp_server = _mcp_proxy.start()
-    async with mcp_server.session_manager.run():
-        yield
+    import asyncio
+    from ..digest import worker
+    from .collaboration import resolve as resolve_principal
+    stop = asyncio.Event()
+    task = None
+    if os.getenv("MEMORY_DIGEST_WORKER", "1") == "1":
+        task = asyncio.create_task(worker(lambda: _store(), resolve_principal, stop))
+    try:
+        async with mcp_server.session_manager.run():
+            yield
+    finally:
+        stop.set()
+        if task:
+            await task
 
 
 app = FastAPI(
@@ -225,6 +239,15 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+@app.middleware("http")
+async def private_response_cache_policy(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/api/", "/oauth/")) or request.url.path == "/metrics":
+        if "no-store" not in response.headers.get("Cache-Control", "").lower():
+            response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 app.include_router(oauth.router)
 # Expose static assets (index.html is served separately at "/" so we control
 # the exact root response; CSS/JS live under /static).
@@ -286,6 +309,11 @@ DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
+    if request.scope["path"] == "/api/mcp":
+        # Serve the canonical resource URL directly. The mount would answer 307,
+        # and MCP clients may drop the POST body or bearer token on a redirect.
+        request.scope["path"] = "/api/mcp/"
+        request.scope["raw_path"] = b"/api/mcp/"
     path = request.url.path
     started = time.perf_counter()
     if not auth.is_enabled() and not auth.open_mode_allows(
@@ -386,6 +414,21 @@ def _err(message: str, **data: Any) -> Dict[str, Any]:
     return out
 
 
+STORE_UNREACHABLE = "The memory store isn't answering right now. Try again in a minute."
+
+
+def _unexpected(exc: Exception) -> Dict[str, Any]:
+    """Error body for an unplanned failure.
+
+    Driver connection errors list every database host, so log those and send
+    clients a plain message instead.
+    """
+    if isinstance(exc, ConnectionFailure):
+        log.warning("memory store unreachable: %s", exc)
+        return _err(STORE_UNREACHABLE, code="store_unreachable", detail=_type(exc).__name__)
+    return _err(f"{_type(exc).__name__}: {exc}")
+
+
 # ── Request models ────────────────────────────────────────────────────────
 # Field names mirror Config attributes (see config.py). All strings optional
 # so a partial save round-trips; the backend coerces TTL to int.
@@ -419,6 +462,7 @@ class TestBody(BaseModel):
 
 
 class StoreMemoryBody(BaseModel):
+    visibility: None = None  # Private writes require the collaboration API.
     content: str = ""
     title: Optional[str] = None
     type: Optional[str] = None
@@ -428,10 +472,14 @@ class StoreMemoryBody(BaseModel):
     project: Optional[str] = None
     workspace: Optional[str] = None
     memory_id: Optional[str] = None  # explicit id (used by delete-undo)
+    importance: Optional[Literal["normal", "important", "critical"]] = None
+    pinned: Optional[StrictBool] = None
+    expires_at: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None  # index-only; omit to store {}
 
 
 class UpdateMemoryBody(BaseModel):
+    visibility: None = None  # Private writes require the collaboration API.
     content: Optional[str] = None
     title: Optional[str] = None
     type: Optional[str] = None
@@ -441,6 +489,9 @@ class UpdateMemoryBody(BaseModel):
     project: Optional[str] = None
     workspace: Optional[str] = None
     expected_version: Optional[int] = None
+    importance: Optional[Literal["normal", "important", "critical"]] = None
+    pinned: Optional[StrictBool] = None
+    expires_at: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None  # omit to leave metadata unchanged
 
 
@@ -697,7 +748,7 @@ FIELDS = [
         "Memory API token",
         "memory_api_token",
         True,
-        "mem_tok_… from Tokens tab (memory:read + memory:write)",
+        "mem_tok_… from Users → Tokens (memory:read + memory:write)",
         "Telegram capture",
     ),
     (
@@ -1208,6 +1259,7 @@ def create_token(body: CreateTokenBody, request: Request) -> Dict[str, Any]:
         rec, plaintext = TokenStore().create(
             name=body.name,
             scopes=scopes,
+            capture_actor=actor_key(_access_context(request)) if scopes == ["capture:write"] else None,
             expires_in_days=body.expires_in_days,
             expires_at=body.expires_at,
             allowed_ips=body.allowed_ips,
@@ -1572,6 +1624,10 @@ def _audit_since(days: int) -> datetime:
 def audit_log(
     user: str = Query("", description="Filter by actor name (exact)"),
     action: str = Query("", description="Filter by action, e.g. memory.store"),
+    category: Optional[Literal["memories", "signins", "tokens", "people", "settings"]] = Query(
+        None, description="Filter by kind of activity (ignored when action is set)"
+    ),
+    outcome: Optional[Literal["success", "failure"]] = Query(None, description="Filter by result"),
     days: int = Query(30, description="Window in days (max 30)"),
     limit: int = Query(50, description="Page size 1–200"),
     page: int = Query(1, description="1-based page"),
@@ -1589,6 +1645,8 @@ def audit_log(
         result = _audit().list(
             actor_name=(user or "").strip() or None,
             action=(action or "").strip() or None,
+            category=category,
+            outcome=outcome,
             since=_audit_since(act_days),
             limit=limit_n,
             skip=skip_n,
@@ -1991,6 +2049,32 @@ def webhooks_test_one(hook_id: str, request: Request) -> Dict[str, Any]:
     return _ok(deliveries=results)
 
 
+class ContextBody(BaseModel):
+    task: str
+    workspace: Optional[str] = None
+    project: Optional[str] = None
+    token_budget: int = 3000
+
+
+@app.post("/api/context", tags=["memories"])
+def task_context(body: ContextBody, request: Request):
+    """Return cited task excerpts. Requires memory:read and one workspace or project."""
+    from ..context import build_context, ContextInputError
+    access = _access_context(request)
+    if access is None:
+        return _forbidden("Authentication required")
+    try:
+        return _ok(**build_context(_store(), body.task, workspace=body.workspace,
+                                   project=body.project, token_budget=body.token_budget, client="http",
+                                   access=access))
+    except AccessDenied as exc:
+        return _forbidden(str(exc))
+    except (ContextInputError, organization.OrganizationValidationError) as exc:
+        return _bad_request(str(exc))
+    except (ConfigError, StoreError):
+        return _err("Context unavailable")
+
+
 @app.get(
     "/api/memories",
     tags=["memories"],
@@ -2145,7 +2229,7 @@ def list_memories(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     total_pages = max(1, (total + limit - 1) // limit) if total else 1
     if total == 0:
         total_pages = 1
@@ -2154,6 +2238,7 @@ def list_memories(
         if after or (not query and next_cursor)
         else page_n < total_pages and total > 0
     )
+    observed(store, rows, _access_context(request), "http", "search" if query else "list")
     return _ok(
         rows=rows,
         count=len(rows),
@@ -2216,6 +2301,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
             workspace=workspace,
             memory_id=(body.memory_id or "").strip() or None,
             owner=_actor_owner(request),
+            importance=body.importance, pinned=body.pinned, expires_at=body.expires_at,
             metadata=body.metadata,
             access=_access_context(request),
         )
@@ -2228,7 +2314,7 @@ def store_memory(body: StoreMemoryBody, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     title = (doc.get("title") or "").strip()
     _record_audit(
         request,
@@ -2325,6 +2411,7 @@ def update_memory(
             workspace=body.workspace,
             expected_version=expected_version,
             expected_etag=expected_etag,
+            importance=body.importance, pinned=body.pinned, expires_at=body.expires_at,
             metadata=body.metadata,
             access=_access_context(request),
         )
@@ -2341,7 +2428,7 @@ def update_memory(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     title = (doc.get("title") or "").strip()
     _record_audit(
         request,
@@ -2469,7 +2556,7 @@ def purge_archived(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.purge_archived",
@@ -2510,7 +2597,7 @@ def _set_archived(memory_id: str, request: Request, *, archived: bool) -> Dict[s
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     action = "memory.archive" if archived else "memory.unarchive"
     _record_audit(request, action=action, resource_type="memory", resource_id=memory_id)
     _fire_webhook("memory.archived" if archived else "memory.unarchived", {"id": memory_id})
@@ -2555,7 +2642,7 @@ def memory_history(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(versions=rows)
 
 
@@ -2580,7 +2667,7 @@ def memory_version(memory_id: str, version: int, request: Request) -> Dict[str, 
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(version=snap)
 
 
@@ -2605,7 +2692,7 @@ def memory_restore(memory_id: str, request: Request, body: RestoreBody) -> Dict[
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.restore",
@@ -2638,7 +2725,7 @@ def _link_apply(memory_id: str, request: Request, related_id: str, *, add: bool)
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.link" if add else "memory.unlink",
@@ -2689,7 +2776,7 @@ def memory_related(memory_id: str, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(related=rows)
 
 
@@ -2725,7 +2812,7 @@ def memory_graph(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(graph=g)
 
 
@@ -2860,7 +2947,7 @@ def list_workspaces(request: Request, include_archived: bool = False) -> Any:
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/workspaces", tags=["organization"])
@@ -2908,7 +2995,7 @@ def create_workspace(body: WorkspaceCreateBody, request: Request) -> Any:
     except Exception as exc:  # noqa: BLE001
         if "duplicate key" in str(exc).lower():
             return JSONResponse(status_code=409, content=_err("workspace already exists"))
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/workspaces/{slug}", tags=["organization"])
@@ -2927,7 +3014,7 @@ def get_workspace(slug: str, request: Request) -> Any:
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.patch("/api/workspaces/{slug}", tags=["organization"])
@@ -2969,7 +3056,7 @@ def patch_workspace(slug: str, body: WorkspacePatchBody, request: Request) -> An
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/workspaces/{slug}/archive", tags=["organization"])
@@ -3005,7 +3092,7 @@ def workspace_status(slug: str, request: Request) -> Any:
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/workspaces/{slug}/remove", tags=["organization"])
@@ -3181,7 +3268,7 @@ def remove_workspace(slug: str, body: WorkspaceRemoveBody, request: Request) -> 
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 # ── Tags ──────────────────────────────────────────────────────────────────
@@ -3198,7 +3285,7 @@ def list_tags(request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     definitions = []
     if _org_api_on():
         try:
@@ -3232,7 +3319,7 @@ def rename_tag(body: TagRenameBody, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.tag_rename",
@@ -3260,7 +3347,7 @@ def delete_tag(body: TagDeleteBody, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.tag_delete",
@@ -3303,7 +3390,7 @@ def create_organization_tag(body: OrganizationTagBody, request: Request) -> Any:
     except Exception as exc:  # noqa: BLE001
         if "duplicate key" in str(exc).lower():
             return JSONResponse(status_code=409, content=_err("tag already exists"))
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/tags/{slug}", tags=["organization"])
@@ -3326,7 +3413,7 @@ def get_organization_tag(slug: str, request: Request) -> Any:
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.patch("/api/tags/{slug}", tags=["organization"])
@@ -3360,7 +3447,7 @@ def patch_organization_tag(slug: str, body: OrganizationTagBody, request: Reques
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 def _view_visible(record: Dict[str, Any], identity: Any, principal: str) -> bool:
@@ -3543,7 +3630,7 @@ def remove_organization_tag(body: OrganizationTagRemoveBody, request: Request) -
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/views", tags=["organization"])
@@ -3571,7 +3658,7 @@ def list_saved_views(request: Request) -> Any:
             visible.append(rec)
         return _ok(views=visible)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/views", tags=["organization"])
@@ -3621,7 +3708,7 @@ def create_saved_view(body: SavedViewBody, request: Request) -> Any:
     except organization.OrganizationValidationError as exc:
         return _bad_request(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/views/{view_id}", tags=["organization"])
@@ -3641,7 +3728,7 @@ def get_saved_view(view_id: str, request: Request) -> Any:
         rec.pop("_id", None)
         return _ok(view=rec)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.patch("/api/views/{view_id}", tags=["organization"])
@@ -3681,7 +3768,7 @@ def patch_saved_view(view_id: str, body: SavedViewBody, request: Request) -> Any
         _record_audit(request, action="organization.view_update", resource_type="saved_view", resource_id=view_id)
         return _ok(view={k: v for k, v in {**rec, **updates}.items() if k != "_id"})
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.delete("/api/views/{view_id}", tags=["organization"])
@@ -3703,7 +3790,7 @@ def delete_saved_view(view_id: str, request: Request) -> Any:
         _record_audit(request, action="organization.view_delete", resource_type="saved_view", resource_id=view_id)
         return _ok(deleted=True)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/organization", tags=["organization"])
@@ -3744,7 +3831,7 @@ def organization_bootstrap(request: Request) -> Any:
                    migration_state=migration_state, ui_enabled=_org_ui_on(),
                    unassigned_count=unassigned_count, all_count=all_count)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.get("/api/admin/organization/diagnostics", tags=["organization"])
@@ -3770,7 +3857,7 @@ def organization_diagnostics(request: Request) -> Any:
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/admin/mutations/recover", tags=["organization"])
@@ -3792,7 +3879,7 @@ def recover_organization_mutations(body: MutationRecoveryBody, request: Request)
     except ConfigError as exc:
         return _err(f"Not configured: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
 
 
 @app.post("/api/memories/bulk-edit", tags=["memories"], summary="Bulk edit memories")
@@ -3879,7 +3966,7 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     if result["count"]:
         _record_audit(
             request, action="memory.bulk_edit", resource_type="memory", details={"count": result["count"]}
@@ -3914,7 +4001,7 @@ def stats(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(stats=result)
 
 
@@ -4118,6 +4205,7 @@ def batch_get_memories(body: BatchGetBody, request: Request) -> Dict[str, Any]:
             errors.append({"id": mid, "error": "not found"})
         except Exception as exc:  # noqa: BLE001
             errors.append({"id": mid, "error": str(exc)})
+    observed(store, memories, _access_context(request), "http", "batch")
     return _ok(memories=memories, errors=errors, count=len(memories))
 
 
@@ -4185,7 +4273,8 @@ def get_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
+    observed(store, [doc], _access_context(request), "http", "get")
     return _ok(memory=doc)
 
 
@@ -4219,7 +4308,7 @@ def download_memory(
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     return _ok(**result)
 
 
@@ -4243,7 +4332,7 @@ def delete_memory(memory_id: str, request: Request) -> Dict[str, Any]:
     except (StoreError, NotFound) as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"{_type(exc).__name__}: {exc}")
+        return _unexpected(exc)
     _record_audit(
         request,
         action="memory.delete",
@@ -4446,6 +4535,8 @@ _ASSET_FILES = (
     "reading-room.css",
     "app.js",
     "memory-route-state.js",
+    "product-ui.js",
+    "product-ui.css",
     "top-navigation.css",
     "sw.js",
     "manifest.webmanifest",
@@ -4537,8 +4628,21 @@ def store_unavailable_handler(_request, _exc):  # type: ignore[no-untyped-def]
     )
 
 
+@app.exception_handler(ConnectionFailure)
+def store_unreachable_handler(_request, exc):  # type: ignore[no-untyped-def]
+    return JSONResponse(status_code=503, content=_unexpected(exc))
+
+
 @app.exception_handler(404)
 def not_found_handler(_request, _exc):  # type: ignore[no-untyped-def]
     # Single-page app: unknown non-/api routes fall back to index.html so deep
     # links work. (API routes are not under this handler's typical paths.)
     return JSONResponse(status_code=404, content=_err("Not found"))
+
+
+# Resolve the store per request so configuration changes take effect immediately.
+from .. import quality
+from . import capture as capture_routes, collaboration as collaboration_routes, product
+
+for routes in (quality, capture_routes, collaboration_routes, product):
+    routes.register(app, lambda: _store(), _access_context)

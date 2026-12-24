@@ -17,6 +17,7 @@ APP_DIR="${APP_DIR:-/opt/memory}"
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'ROLLBACK FAILED: %s\n' "$*" >&2; exit 1; }
 
+GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/server/memory_mcp/release_guard.py"
 cd "$REPO_DIR"
 git fetch origin master --quiet
 git cat-file -e "$GOOD^{commit}" 2>/dev/null || die "commit $GOOD not found in $REPO_DIR"
@@ -28,6 +29,7 @@ WORK=$(mktemp -d)
 chmod 755 "$WORK"  # mktemp defaults to 700; tar would carry that onto $APP_DIR and break the ubuntu service user (bit 2026-11-28)
 trap 'rm -rf "$WORK"' EXIT
 git archive "$GOOD" | tar -x -C "$WORK" || die "checkout of $GOOD failed"
+python3 -I "$GUARD" "$WORK" || die "release is not privacy compatible"
 say "=== syncing $GOOD to $A1:$APP_DIR ==="
 
 tar czf - -C "$WORK" . | ssh "$A1" "cd $APP_DIR && tar xzf -" || die "tar-sync failed"

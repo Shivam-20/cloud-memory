@@ -45,3 +45,11 @@ def test_service_worker_deletes_data_caches_on_message() -> None:
     assert "CLEAR_PRIVATE_CACHE" in sw
     assert 'startsWith("memory-data-")' in sw
     assert "caches.delete" in sw
+
+
+def test_all_private_api_routes_bypass_service_worker_cache():
+    sw = _sw_js()
+    private = sw.index('if (url.pathname.startsWith("/api/")) return;')
+    assert private < sw.index('event.respondWith(')
+    assert 'caches.open(DATA)' not in sw
+    assert 'k !== SHELL && k !== DATA' not in sw

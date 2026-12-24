@@ -124,7 +124,8 @@ def test_mirror_roundtrip(store, tmp_path):
     import mongomock
 
     s, _ = store
-    doc = s.store(content="mirror body", title="Mirror me", type="note")
+    doc = s.store(content="mirror body", title="Mirror me", type="note",
+                  pinned=True, importance="important", expires_at="2099-01-01T00:00:00Z")
     dest = tmp_path / "mirror"
     out = export_dir(s, dest)
     assert out["count"] >= 1
@@ -139,7 +140,10 @@ def test_mirror_roundtrip(store, tmp_path):
     s2._r2 = s._r2  # noqa: SLF001
     res = import_dir(s2, dest)
     assert res["count"] >= 1
-    assert s2.get(doc["id"])["title"] == "Mirror me"
+    got = s2.get(doc["id"])
+    assert got["title"] == "Mirror me"
+    assert got["pinned"] and got["importance"] == "important"
+    assert got["expires_at"].startswith("2099")
 
 
 def test_phase5_config_roundtrip(tmp_path, monkeypatch):

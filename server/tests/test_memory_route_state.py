@@ -65,3 +65,22 @@ def test_memory_rows_have_no_nested_interactive_controls() -> None:
     assert 'id="mem-list" class="mem-list" role="list"' in html
     assert 'role="listbox"' not in html.split('id="mem-list"', 1)[1].split(">", 1)[0]
     assert "#tab-memories .memv-row-open" in _read("reading-room.css")
+
+
+def test_memories_list_with_side_panel() -> None:
+    html, js = _read("index.html"), _read("app.js")
+    page = html.split('id="tab-memories"', 1)[1].split('id="tab-tokens"', 1)[0]
+    # Graph, duplicates and tags live in the page's More menu.
+    menu = page.split('id="mem-more"', 1)[1].split("</details>", 1)[0]
+    for control in ('data-view="graph"', 'id="mem-dupes-btn"', 'id="mem-tags-btn"'):
+        assert control in menu
+    # The reader is a labelled dialog outside the part that becomes inert.
+    chrome, panel = page.split('id="mem-bulk-bar"', 1)
+    assert 'id="mem-chrome"' in chrome and 'id="mem-detail-wrap"' not in chrome
+    assert 'role="dialog" aria-modal="true" aria-labelledby="mem-detail-title"' in panel
+    # Every id the script looks up on this page exists exactly once.
+    for name in ("mem-workspace", "mem-agent", "mem-days", "mem-scope", "mem-mode", "mem-clear",
+                 "mem-history", "mem-priority", "mem-meta-toggle", "mem-raw-toggle", "mem-delete",
+                 "mem-link-add", "mem-inline-save", "mem-bulk-archive", "org-library", "org-bulk-bar"):
+        assert html.count(f'id="{name}"') == 1, name
+    assert 'searching ? "Best matches" : memoryDayLabel(r.created_at)' in js

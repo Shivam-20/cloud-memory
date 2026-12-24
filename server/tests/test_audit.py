@@ -302,3 +302,26 @@ def test_audit_redacts_token_secret(auth_audit_web) -> None:
     assert "token" not in ev["details"]
     assert pt not in ev["details"].values()
     assert pt not in ev["user_agent"] if ev["user_agent"] else True
+
+def test_audit_filters_by_category_and_outcome(audit_web) -> None:
+    client, _s, a_store = audit_web
+    for action, outcome in (
+        ("auth.login", "success"), ("auth.login_failed", "failure"),
+        ("oauth.authorize", "failure"), ("memory.store", "success"),
+        # Must match whole prefixes only: "authority" is not a sign-in.
+        ("authority.change", "success"),
+    ):
+        a_store.record(audit_mod.AuditEvent(
+            action=action, actor_name="x", actor_kind="admin", outcome=outcome))
+
+    def actions(query: str) -> set:
+        body = client.get(f"/api/audit?{query}").json()
+        assert body["total"] == len(body["rows"])
+        return {row["action"] for row in body["rows"]}
+
+    assert actions("category=signins") == {"auth.login", "auth.login_failed", "oauth.authorize"}
+    assert actions("category=signins&outcome=failure") == {"auth.login_failed", "oauth.authorize"}
+    assert actions("outcome=failure&category=memories") == set()
+    # An exact action wins over a category.
+    assert actions("action=memory.store&category=signins") == {"memory.store"}
+    assert client.get("/api/audit?category=nope").status_code == 422

@@ -63,11 +63,17 @@ def bind_test_client(client: Optional[Any], db: str = "test_memory") -> None:
         _done.clear()
 
 
+def _check_recovery(db: Any) -> Any:
+    if db.system_restore_journal.find_one({"_id": "restore"}, {"_id": 1}):
+        raise StoreUnavailable("Offline recovery in progress")
+    return db
+
+
 def get_db() -> Any:
     """The configured database, or ``StoreUnavailable`` when Mongo isn't set."""
     global _client, _client_key, _db_name
     if _test_client is not None:
-        return _test_client[_test_db or "test_memory"]
+        return _check_recovery(_test_client[_test_db or "test_memory"])
     key = _settings_key()
     with _lock:
         if _client is not None and key == _client_key:
@@ -76,7 +82,13 @@ def get_db() -> Any:
         if not cfg.is_mongo_configured():
             raise StoreUnavailable("MongoDB is not configured")
         old = _client
-        _client = MongoClient(cfg.mongodb_uri, **MONGO_CLIENT_KWARGS)
+        candidate = MongoClient(cfg.mongodb_uri, **MONGO_CLIENT_KWARGS)
+        try:
+            _check_recovery(candidate[cfg.mongodb_db])
+        except Exception:
+            candidate.close()
+            raise
+        _client = candidate
         _client_key = key
         _db_name = cfg.mongodb_db
         _done.clear()

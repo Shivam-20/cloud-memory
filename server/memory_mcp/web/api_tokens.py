@@ -47,7 +47,7 @@ TOUCH_INTERVAL_SEC = 60
 TOKEN_PREFIX = "mem_"
 MANAGEMENT_SCOPES = frozenset({"workspace:manage", "tag:manage"})
 ALL_SCOPES = frozenset(
-    {"memory:read", "memory:write", "memory:delete", "admin", *MANAGEMENT_SCOPES}
+    {"memory:read", "memory:write", "memory:delete", "admin", "capture:write", *MANAGEMENT_SCOPES}
 )
 SCOPE_PRESETS: Dict[str, List[str]] = {
     "read": ["memory:read"],
@@ -183,6 +183,8 @@ def normalize_scopes(scopes: Sequence[str]) -> List[str]:
     bad = [s for s in cleaned if s not in ALL_SCOPES]
     if bad:
         raise ValueError(f"Unknown scopes: {', '.join(bad)}")
+    if "capture:write" in cleaned and len(cleaned) != 1:
+        raise ValueError("Draft-only tokens cannot have other scopes")
     if not cleaned:
         raise ValueError("At least one scope is required")
     if MANAGEMENT_SCOPES.intersection(cleaned) and "memory:read" not in cleaned:
@@ -334,6 +336,7 @@ class TokenRecord:
     allowed_ips: List[str]
     created_by: str
     for_user: str = ""
+    capture_actor: Optional[str] = None
     memory_access: str = DEFAULT_MEMORY_ACCESS
     allowed_projects: Optional[List[str]] = None
     allowed_tags: Optional[List[str]] = None
@@ -402,6 +405,8 @@ class AuthIdentity:
     allowed_workspaces: Optional[List[str]] = None
     allowed_tag_slugs: Optional[List[str]] = None
     permissions: Optional[List[str]] = None
+    principal_id: Optional[str] = None
+    capture_actor: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.allowed_projects = list(self.allowed_projects or [])
@@ -487,6 +492,7 @@ def _doc_to_record(doc: Dict[str, Any]) -> TokenRecord:
         allowed_ips=_str_list(doc.get("allowed_ips")),
         created_by=doc.get("created_by") or "",
         for_user=doc.get("for_user") or "",
+        capture_actor=doc.get("capture_actor"),
         memory_access=doc.get("memory_access") or DEFAULT_MEMORY_ACCESS,
         allowed_projects=legacy_projects,
         allowed_tags=allowed_tags,
@@ -513,6 +519,7 @@ def _record_to_doc(rec: TokenRecord) -> Dict[str, Any]:
         "allowed_ips": list(rec.allowed_ips),
         "created_by": rec.created_by,
         "for_user": rec.for_user,
+        "capture_actor": rec.capture_actor,
         "memory_access": rec.memory_access,
         "allowed_projects": list(rec.allowed_projects or []),
         "workspace_access": rec.workspace_access,
@@ -555,6 +562,7 @@ class TokenStore:
         allowed_ips: Optional[Sequence[str]] = None,
         created_by: str = "admin",
         for_user: str = "",
+        capture_actor: Optional[str] = None,
         memory_access: str = DEFAULT_MEMORY_ACCESS,
         allowed_projects: Optional[Sequence[str]] = None,
         workspace_access: Optional[str] = None,
@@ -568,6 +576,8 @@ class TokenStore:
         if not name:
             raise ValueError("name is required")
         scope_list = normalize_scopes(scopes)
+        if ("capture:write" in scope_list) != bool(capture_actor):
+            raise ValueError("Draft-only tokens require pairing from a signed-in account")
         ip_list = normalize_ips(allowed_ips)
         access = normalize_memory_access(memory_access)
         workspace_mode, workspace_list, project_list = _new_workspace_fields(
@@ -604,6 +614,7 @@ class TokenStore:
             allowed_ips=ip_list,
             created_by=created_by or "admin",
             for_user=(for_user or "").strip(),
+            capture_actor=capture_actor,
             memory_access=access,
             allowed_projects=project_list,
             allowed_tags=tag_list,
@@ -704,7 +715,10 @@ class TokenStore:
                 raise ValueError("name cannot be empty")
             rec.name = name
         if scopes is not None:
-            rec.scopes = normalize_scopes(scopes)
+            updated = normalize_scopes(scopes)
+            if ("capture:write" in updated) != ("capture:write" in rec.scopes):
+                raise ValueError("Create a new token to change draft-only status")
+            rec.scopes = updated
         if memory_access is not None:
             rec.memory_access = normalize_memory_access(memory_access)
         if workspace_access is not None or allowed_workspaces is not None or allowed_projects is not None:

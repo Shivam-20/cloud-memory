@@ -26,7 +26,8 @@ from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 from . import schema
 from .config import Config
-from .store import MemoryStore, StoreError, encode_cursor
+from .store import MemoryStore, StoreError, encode_cursor, _validate_id
+from .quality import _date, _key
 
 EXPORT_VERSION = 2
 _PAGE = 500
@@ -48,7 +49,7 @@ def _all_docs(store: MemoryStore) -> List[Dict[str, Any]]:
     docs: List[Dict[str, Any]] = []
     after = None
     while True:
-        page = store.list(status="all", limit=_PAGE, after=after)
+        page = store.list(status="all", limit=_PAGE, after=after, include_archived_workspaces=True)
         if not page:
             break
         docs.extend(page)
@@ -123,6 +124,69 @@ def _json_member(z: zipfile.ZipFile, name: str, total_so_far: int) -> Tuple[Any,
         raise BackupError(f"{name} is not valid UTF-8 JSON: {exc}") from exc
 
 
+def _quality_rows(store, docs):
+    """Attach records to their source only. Exclude deleted bodies and review excerpts."""
+    by_id = {d["id"]: d for d in docs}
+    ids = list(by_id)
+    for coll, name, field in (
+        (store._history, "history", "memory_id"),
+        (store._db.quality_events, "events", "memory_id"),
+        (store._db.quality_edges, "edges", "source"),
+    ):
+        for item in coll.find({field: {"$in": ids}}, {"_id": 0}):
+            by_id[item[field]].setdefault("quality", {}).setdefault(name, []).append(item)
+    for review in store._db.quality_reviews.find({"sources.id": {"$in": ids}}):
+        sources = review.get("sources") or []
+        if len(sources) == 2 and all(r["id"] in by_id for r in sources):
+            by_id[sources[0]["id"]].setdefault("quality", {}).setdefault("reviews", []).append(review)
+    keys = {_key([{"_id": d["id"], "version": d["version"]}]): d for d in docs}
+    for dismissal in store._db.quality_dismissals.find({"_id": {"$in": list(keys)}}):
+        keys[dismissal["_id"]].setdefault("quality", {})["dismissals"] = [dismissal]
+
+
+def _prepare_restore(view):
+    """Validate attachments and decode Mongo timestamps before the first write."""
+    mid = _validate_id(view["id"])
+    fields = {key: view[key] for key in ("version", "related_ids") if key in view}
+    if type(fields.get("version", 1)) is not int or fields.get("version", 1) < 1:
+        raise ValueError("Invalid version")
+    for link in fields.get("related_ids") or []:
+        _validate_id(link)
+    for key in ("created_at", "updated_at", "archived_at"):
+        if view.get(key):
+            fields[key] = _date(view[key])
+    quality = view.get("quality", {})
+    for kind, records in quality.items():
+        if kind not in ("history", "edges", "events", "reviews", "dismissals") or not isinstance(records, list):
+            raise ValueError("Invalid quality attachment")
+        for item in records:
+            if kind in ("history", "events") and item["memory_id"] != mid:
+                raise ValueError("Wrong history source")
+            if kind == "edges":
+                if item["source"] != mid or _validate_id(item["target"]) == mid:
+                    raise ValueError("Invalid replacement")
+                _date(item["effective_at"])
+            if kind in ("reviews", "dismissals") and not isinstance(item["_id"], str):
+                raise ValueError("Invalid review key")
+            for key in ("created_at", "updated_at", "saved_at", "expires_at", "effective_at",
+                        "reversed_at", "reviewed_at", "at"):
+                if item.get(key) is not None:
+                    item[key] = _date(item[key])
+    return fields
+
+
+def _restore_quality(store, view, fields):
+    quality = view.get("quality", {})
+    for name, coll in (("edges", store._db.quality_edges), ("history", store._history),
+                       ("events", store._db.quality_events), ("reviews", store._db.quality_reviews),
+                       ("dismissals", store._db.quality_dismissals)):
+        for row in quality.get(name, []):
+            coll.insert_one(row)
+    if quality:
+        # Keep partial imports archived until all replacement filters are in place.
+        store._coll.update_one({"_id": view["id"]}, {"$set": {"archived_at": fields.get("archived_at")}})
+
+
 def export_bytes(cfg: Config, store: MemoryStore | None = None) -> bytes:
     """Build a checksummed zip of every memory, or fail without an archive."""
     store = store or MemoryStore(cfg)
@@ -147,8 +211,13 @@ def export_bytes(cfg: Config, store: MemoryStore | None = None) -> bytes:
         )
         docs.append(view)
 
+    _quality_rows(store, docs)
+    index_bytes = json.dumps(docs, indent=2, default=str).encode()
+    if len(index_bytes) > MAX_MEMBER_BYTES:
+        raise BackupError("Index and history exceed the per-member size limit")
     manifest = {
         "version": EXPORT_VERSION,
+        "index_sha256": _sha256(index_bytes),
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "count": len(docs),
         "entries": entries,
@@ -158,7 +227,7 @@ def export_bytes(cfg: Config, store: MemoryStore | None = None) -> bytes:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for path, body in members:
                 z.writestr(path, body)
-            z.writestr("index.json", json.dumps(docs, indent=2, default=str))
+            z.writestr("index.json", index_bytes)
             z.writestr("manifest.json", json.dumps(manifest, indent=2))
     except Exception as exc:  # noqa: BLE001 — never emit a partial backup
         raise BackupError(f"failed to write archive: {exc}") from exc
@@ -176,6 +245,8 @@ def _strict_members(z: zipfile.ZipFile) -> Tuple[List[Dict[str, Any]], Dict[str,
     index, total = _json_member(z, "index.json", total)
     if not isinstance(manifest, dict):
         raise BackupError("manifest.json must be an object")
+    if "index_sha256" in manifest and _sha256(z.read("index.json")) != manifest["index_sha256"]:
+        raise BackupError("index.json checksum mismatch")
     if manifest.get("version") != EXPORT_VERSION:
         raise BackupError("legacy or unsupported archive; import with strict=False")
     if not isinstance(index, list):
@@ -345,6 +416,10 @@ def import_bytes(
     finally:
         z.close()
 
+    try:
+        prepared = {v["id"]: _prepare_restore(v) for v in index if v.get("id")}
+    except (ValueError, StoreError, KeyError, TypeError, AttributeError) as exc:
+        raise BackupError("Invalid restore metadata") from exc
     imported: List[str] = []
     skipped: List[str] = []
     errors: List[Dict[str, str]] = list(prior_errors)
@@ -365,8 +440,15 @@ def import_bytes(
             content = view.get("snippet") or view.get("title") or "(empty)"
             errors.append({"id": mid, "error": "empty content; used index fallback"})
         try:
+            fields = prepared[mid]
+            staged = {**fields, "archived_at": datetime.now(timezone.utc)} if view.get("quality") else fields
             store.store(
                 content=content,
+                metadata=view.get("metadata"),
+                _restore_fields=staged,
+                importance=view.get("importance"),
+                pinned=view.get("pinned"),
+                expires_at=view.get("expires_at"),
                 title=view.get("title") or meta.get("title"),
                 type=view.get("type") or meta.get("type") or schema.DEFAULT_TYPE,
                 tags=view.get("tags") or meta.get("tags") or [],
@@ -377,6 +459,7 @@ def import_bytes(
                 memory_id=mid,
                 owner=view.get("owner") or meta.get("owner"),
             )
+            _restore_quality(store, view, fields)
             imported.append(mid)
         except StoreError:
             skipped.append(mid)

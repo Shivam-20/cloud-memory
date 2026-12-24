@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Review capture</title>
+<style>
+body{font:14px/1.45 system-ui;width:335px;margin:18px;color:#25312e}
+input,textarea,button{box-sizing:border-box;border:1px solid #bdc9c5;border-radius:6px;padding:8px;font:inherit;margin:4px 0 10px}
+textarea,input{width:100%}button{background:#eff3f1;cursor:pointer}button.primary{background:#225746;color:white}
+h1{font-size:19px}p{overflow-wrap:anywhere}button:disabled{opacity:.5}
+</style>
+<h1>Review capture</h1>
+<section id="setup">
+<label>Memory origin<input id="origin" type="url" placeholder="https://memory.example.org"></label>
+<label>Capture-only token<input id="token" type="password" autocomplete="off"></label>
+<button id="pair" class="primary">Pair for this browser session</button>
+</section>
+<section id="paired" hidden><p id="destination"></p><button id="logout">Sign out</button></section>
+<section id="draft" hidden>
+<label>Title<input id="title" maxlength="250"></label>
+<label>Selected text<textarea rows="7" id="content" maxlength="64000"></textarea></label>
+<label>Source<input id="evidence"></label>
+<p>Screening may miss secrets. Check these fields before sending.</p>
+<button id="redact">Redact</button>
+<button class="primary" id="send" disabled>Send draft</button>
+</section>
+<p role="status" id="status"></p>
+<script type="module" src="popup.mjs"></script>

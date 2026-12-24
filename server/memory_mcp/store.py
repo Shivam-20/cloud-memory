@@ -38,7 +38,7 @@ from pymongo.errors import (
 )
 
 from . import organization, schema
-from .access import AccessDenied, MemoryAccessContext
+from .access import AccessDenied, MemoryAccessContext, can_access
 from .config import Config
 from .embeddings import cosine, get_embedder
 from .r2 import R2Client, R2Conflict, R2Error
@@ -72,8 +72,37 @@ class Conflict(StoreError):
     """Raised when a conditional update (version / ETag) does not match."""
 
 
+def _priority(importance: str, pinned: bool) -> dict:
+    if importance not in ("normal", "important", "critical"):
+        raise StoreError("importance must be normal, important or critical")
+    if not isinstance(pinned, bool):
+        raise StoreError("pinned must be a boolean")
+    return {"importance": importance, "pinned": pinned}
+
+
+def _expiry(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise StoreError("expires_at must be an ISO timestamp") from exc
+        if value.tzinfo is None:
+            raise StoreError("expires_at requires a timezone")
+    if value is not None and not isinstance(value, datetime):
+        raise StoreError("expires_at must be a datetime")
+    return value
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _date(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime):
+        raise ValueError("Expected an ISO date or timestamp")
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _doc_version(doc: Dict[str, Any]) -> int:
@@ -211,7 +240,8 @@ def _mongo_host(uri: str) -> str:
 class MemoryStore:
     """Coordinates Mongo index + R2 content for the memory skill."""
 
-    def __init__(self, cfg: Config, *, mongo_client: Optional[MongoClient] = None):
+    def __init__(self, cfg: Config, *, mongo_client: Optional[MongoClient] = None,
+                 recovery: bool = False):
         if not cfg.is_complete():
             raise StoreError("Configuration incomplete: " + ", ".join(cfg.missing()))
         self._cfg = cfg
@@ -222,6 +252,8 @@ class MemoryStore:
             cfg.mongodb_uri, **MONGO_CLIENT_KWARGS
         )
         self._db = self._client[cfg.mongodb_db]
+        if not recovery and self._db.system_restore_journal.find_one({"_id": "restore"}, {"_id": 1}):
+            raise StoreError("Offline recovery in progress")
         self._coll = self._db[cfg.memory_collection]
         self._history = self._db[f"{cfg.memory_collection}_history"]
         self._mutations = self._db["memory_mutations"]
@@ -254,6 +286,8 @@ class MemoryStore:
             name="scope_project_type",
         )
         coll.create_index([("tags", ASCENDING)], name="tags")
+        coll.create_index([("pinned", ASCENDING), ("created_at", -1), ("_id", -1)],
+                          name="context_pins", partialFilterExpression={"pinned": True})
         coll.create_index([("r2_key", ASCENDING)], name="r2_key_unique", unique=True)
         coll.create_index(
             [("expires_at", ASCENDING)], name="expires_ttl", expireAfterSeconds=0
@@ -390,13 +424,19 @@ class MemoryStore:
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        expires_at: Optional[datetime] = None,
+        importance: Optional[str] = None,
+        pinned: Optional[bool] = None,
+        expires_at: datetime | str | None = None,
         memory_id: Optional[str] = None,
+        _restore_fields: Optional[dict] = None,
         owner: Optional[str] = None,
         access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         """Create a new memory: write .md to R2, then index in Mongo."""
         self.ensure_indexes()
+        priority = _priority("normal" if importance is None else importance,
+                             False if pinned is None else pinned)
+        expires_at = _expiry(expires_at)
         content = (content or "").strip()
         if not content:
             raise StoreError("content is required")
@@ -496,8 +536,15 @@ class MemoryStore:
             "owner": owner,
             "created_at": now,
             "updated_at": now,
+            **priority,
             "expires_at": expires_at,
         }
+        if _restore_fields:
+            if access is not None:
+                raise AccessDenied("Restore is restricted to the backup service")
+            for field in ("related_ids", "created_at", "updated_at"):
+                if field in _restore_fields:
+                    meta[field] = _restore_fields[field]
         md = schema.render_markdown(meta, content)
 
         # 1. R2 first.
@@ -512,12 +559,17 @@ class MemoryStore:
                 raise StoreError(
                     f"memory already exists or was concurrently created: {mid}"
                 ) from exc
+            existing_meta.setdefault("importance", "normal")
+            existing_meta.setdefault("pinned", False)
+            proposed_meta, _ = schema.parse_markdown(md)
+            for parsed in (existing_meta, proposed_meta):
+                parsed["related_ids"] = parsed.get("related_ids") or []
             comparable = (
                 "id", "title", "type", "tags", "scope", "project", "agent",
-                "source", "owner", "related_ids", "expires_at",
+                "source", "owner", "related_ids", "expires_at", "importance", "pinned",
             )
             if existing_content.strip() != content or any(
-                existing_meta.get(field) != meta.get(field)
+                existing_meta.get(field) != proposed_meta.get(field)
                 for field in comparable
             ):
                 raise StoreError(
@@ -551,6 +603,11 @@ class MemoryStore:
             tag_slugs=org_fields.get("tag_slugs"),
             organization_schema_version=org_fields.get("organization_schema_version", 0),
         )
+        doc.update(priority)
+        if _restore_fields:
+            for field in ("related_ids", "version", "created_at", "updated_at", "archived_at"):
+                if field in _restore_fields:
+                    doc[field] = _restore_fields[field]
         vec = self._embed(title, content)
         if vec is not None:
             doc["embedding"] = vec
@@ -605,13 +662,15 @@ class MemoryStore:
                 cursor = cursor.skip(skip_n)
             for doc in cursor.limit(limit_n):
                 results.append(self._preview(doc, with_score=True))
-        except (OperationFailure, TypeError):
+        except (OperationFailure, TypeError, NotImplementedError):
             # mongomock / no $text index → escaped regex scan.
             results.clear()
             regex = _safe_regex(q)
             fb = dict(base_filt)
             if regex:
-                fb["$or"] = [{"content": regex}, {"title": regex}, {"tags": regex}]
+                # Workspace selectors may already contain a top-level $or.
+                matches = {"$or": [{"content": regex}, {"title": regex}, {"tags": regex}]}
+                fb = _with_constraint(fb, matches)
             cursor = self._coll.find(fb, {"embedding": 0})
             if skip_n:
                 cursor = cursor.skip(skip_n)
@@ -677,6 +736,28 @@ class MemoryStore:
             out.append(row)
         return out
 
+    def _current_filter(self, filt: Dict[str, Any]) -> Dict[str, Any]:
+        """Resolve replacements before pagination, including broken chains."""
+        now = _now()
+        hidden = self._db.quality_edges.distinct(
+            "source", {"reversed_at": None, "effective_at": {"$lte": now}}
+        )
+        # Inputs may include offsets or date-only strings. Compare instants, not strings.
+        dated = {"type": "decision", "$or": [
+            {"metadata.effective_at": {"$ne": None}},
+            {"metadata.effective_until": {"$ne": None}},
+        ]}
+        for row in self._coll.find(_with_constraint(filt, dated), {
+                "metadata.effective_at": 1, "metadata.effective_until": 1}):
+            meta = row.get("metadata") or {}
+            try:
+                if ((meta.get("effective_at") and _date(meta["effective_at"]) > now)
+                        or (meta.get("effective_until") and _date(meta["effective_until"]) <= now)):
+                    hidden.append(row["_id"])
+            except ValueError:
+                hidden.append(row["_id"])
+        return _with_constraint(filt, {"_id": {"$nin": hidden}}) if hidden else filt
+
     def search(
         self,
         query: str,
@@ -694,6 +775,7 @@ class MemoryStore:
         owner: Optional[str] = None,
         status: str = "active",
         mode: str = "hybrid",
+        include_superseded: bool = False,
         constraint: Optional[Dict[str, Any]] = None,
         access: Optional[MemoryAccessContext] = None,
         include_archived_workspaces: bool = False,
@@ -724,6 +806,8 @@ class MemoryStore:
             tags=tags,
             constraint=constraint,
         )
+        if not include_superseded:
+            base_filt = self._current_filter(base_filt)
         if not q:
             return self._filtered_previews(base_filt, limit_n, skip_n)
         if mode == "keyword" or self._embedder is None:
@@ -861,6 +945,7 @@ class MemoryStore:
 
     def merge(
         self, keep_id: str, merge_ids: List[str], *, owner: Optional[str] = None,
+        expected_versions: Optional[Dict[str, int]] = None,
         access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         """Merge duplicates into keep_id: union tags + links, archive the rest."""
@@ -893,10 +978,12 @@ class MemoryStore:
                     links.append(r)
             merged.append(mid)
         if merged:
-            self.update(keep_id, tags=tags, related_ids=links, access=access)
+            self.update(keep_id, tags=tags, related_ids=links, access=access,
+                        expected_version=(expected_versions or {}).get(keep_id))
             # Archive only after the retained memory safely contains the union.
             for mid in merged:
-                self.archive(mid, access=access)
+                self._set_archived(mid, _now(), access=access,
+                                   expected_version=(expected_versions or {}).get(mid))
         return {"kept": keep_id, "merged": merged, "count": len(merged)}
 
     def count(
@@ -1015,7 +1102,9 @@ class MemoryStore:
         agent: Optional[str] = None,
         source: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        expires_at: Optional[datetime] = None,
+        importance: Optional[str] = None,
+        pinned: Optional[bool] = None,
+        expires_at: datetime | str | None = None,
         expected_version: Optional[int] = None,
         expected_etag: Optional[str] = None,
         related_ids: Optional[List[str]] = None,
@@ -1031,6 +1120,9 @@ class MemoryStore:
         doc = self._require(memory_id)
         self._assert_access(access, doc, operation_scope="memory:write")
         now = _now()
+        priority = _priority(doc.get("importance", "normal") if importance is None else importance,
+                             doc.get("pinned", False) if pinned is None else pinned)
+        expires_at = _expiry(expires_at)
         current_ver = _doc_version(doc)
         if expected_version is not None and int(expected_version) != current_ver:
             raise Conflict(
@@ -1124,6 +1216,7 @@ class MemoryStore:
             else doc.get("related_ids"),
             "created_at": doc.get("created_at", now),
             "updated_at": now,
+            **priority,
             "expires_at": expires_at
             if expires_at is not None
             else doc.get("expires_at"),
@@ -1155,6 +1248,7 @@ class MemoryStore:
             "scope": meta["scope"],
             "updated_at": now,
         }
+        update_set.update(priority)
         update_set.update(org_fields)
         if project is not None or workspace is not None or unassign_workspace:
             update_set["project"] = project
@@ -1358,6 +1452,7 @@ class MemoryStore:
                 )
                 if updated is None:
                     raise StoreError("Mongo compare-and-swap failed during recovery")
+                self._snapshot(doc)
                 self._clear_mutation(mid)
                 recovered.append(mid)
             except Exception as exc:  # retain the journal for operator repair
@@ -1457,6 +1552,8 @@ class MemoryStore:
 
     def _set_archived(
         self, memory_id: str, when: Optional[datetime], *,
+        expected_version: Optional[int] = None,
+        expected_archived: Optional[bool] = None,
         access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
         if access is not None:
@@ -1464,6 +1561,12 @@ class MemoryStore:
         doc = self._require(memory_id)
         self._assert_access(access, doc, operation_scope="memory:write")
         query: Dict[str, Any] = {"_id": memory_id}
+        if expected_archived is not None:
+            query["archived_at"] = {"$ne": None} if expected_archived else None
+        if expected_version is not None:
+            if _doc_version(doc) != expected_version:
+                raise Conflict("Reviewed source changed")
+            query["version"] = doc.get("version")
         if access is not None:
             access.require("memory:write")
             query = _with_constraint(query, access.query_constraint())
@@ -1477,8 +1580,20 @@ class MemoryStore:
             log.exception("archive: Mongo update failed for %s", memory_id)
             raise StoreError(f"Failed to archive {memory_id}") from None
         if updated is None:
+            if expected_version is not None:
+                raise Conflict("Reviewed source changed")
             raise NotFound(memory_id)
+        self._record_lifecycle(updated, "archive" if when else "unarchive")
         return schema.public_view(updated)
+
+    def _record_lifecycle(self, doc, kind):
+        try:
+            self._db.quality_events.insert_one({
+                "memory_id": doc.get("_id") or doc["id"], "kind": kind,
+                "version": _doc_version(doc), "at": _now(),
+            })
+        except Exception:
+            log.warning("Could not record lifecycle event", exc_info=True)
 
     def purge_archived(
         self,
@@ -1691,14 +1806,17 @@ class MemoryStore:
         """Save the current state of a doc to the history collection (best-effort)."""
         try:
             mid = str(doc["_id"])
-            last = self._history.find_one(
-                {"memory_id": mid}, sort=[("version", -1)]
-            )
-            version = (int(last["version"]) + 1) if last else 1
             self._history.insert_one(
                 {
                     "memory_id": mid,
-                    "version": version,
+                    "version": _doc_version(doc),
+                    "metadata": doc.get("metadata") or {},
+                    "workspace_slug": doc.get("workspace_slug"),
+                    "organization_schema_version": doc.get("organization_schema_version", 0),
+                    "tag_slugs": doc.get("tag_slugs", []),
+                    "created_at": doc.get("created_at"),
+                    "updated_at": doc.get("updated_at"),
+                    "expires_at": doc.get("expires_at"),
                     "title": doc.get("title"),
                     "type": doc.get("type"),
                     "tags": list(doc.get("tags") or []),
@@ -1709,6 +1827,8 @@ class MemoryStore:
                     "owner": doc.get("owner"),
                     "content": doc.get("content", ""),
                     "r2_etag": doc.get("r2_etag"),
+                    "importance": doc.get("importance", "normal"),
+                    "pinned": doc.get("pinned", False),
                     "saved_at": _now(),
                 }
             )
@@ -1736,7 +1856,7 @@ class MemoryStore:
                 "tags": list(d.get("tags") or []),
                 "saved_at": d.get("saved_at"),
             }
-            for d in cursor
+            for d in cursor if access is None or can_access(access.identity, d)
         ]
 
     def get_version(
@@ -1752,6 +1872,7 @@ class MemoryStore:
         )
         if not d:
             raise NotFound(f"{memory_id}@v{version}")
+        self._assert_access(access, d)
         return {k: v for k, v in d.items() if k != "_id"}
 
     def restore(
@@ -1762,8 +1883,9 @@ class MemoryStore:
         if access is not None:
             access.require("memory:write")
         snap = self.get_version(memory_id, version, access=access)
-        return self.update(
+        restored = self.update(
             memory_id,
+            metadata=snap.get("metadata"),
             content=snap.get("content"),
             title=snap.get("title"),
             type=snap.get("type"),
@@ -1772,8 +1894,13 @@ class MemoryStore:
             project=snap.get("project"),
             agent=snap.get("agent"),
             source=snap.get("source"),
+            importance=snap.get("importance", "normal"),
+            pinned=snap.get("pinned", False),
             access=access,
         )
+
+        self._record_lifecycle(restored, "restore")
+        return restored
 
     # ── Links (related_ids) ──────────────────────────────────────────
     def link(
@@ -1823,6 +1950,9 @@ class MemoryStore:
         doc = self._require(memory_id)
         self._assert_access(access, doc)
         ids = list(doc.get("related_ids") or [])
+        evidence = self._db.record_evidence.find_one({"_id": memory_id, "created_at": doc["created_at"]})
+        if evidence:
+            ids.extend(mid for mid in evidence["targets"] if mid not in ids)
         if include_incoming:
             incoming: Dict[str, Any] = {"related_ids": memory_id}
             if owner is not None:
@@ -1903,6 +2033,7 @@ class MemoryStore:
         limit: int = 50,
         skip: int = 0,
         after: Optional[str] = None,
+        current_only: bool = False,
         owner: Optional[str] = None,
         status: str = "active",
         constraint: Optional[Dict[str, Any]] = None,
@@ -1931,6 +2062,8 @@ class MemoryStore:
             tags=tags,
             constraint=constraint,
         )
+        if current_only:
+            filt = self._current_filter(filt)
         cursor_filt = _cursor_filter(after)
         if cursor_filt:
             filt = {"$and": [filt, cursor_filt]} if filt else cursor_filt

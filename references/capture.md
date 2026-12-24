@@ -1,0 +1,37 @@
+# Reviewed capture
+
+All clients send **drafts**. A reviewer must explicitly approve a new memory or a versioned update. Drafts expire after seven days, including resolved receipts and archive reversal records. Mongo's TTL monitor handles cleanup. The API enforces that expiry independently.
+
+## Pair a device
+
+1. Sign in as an administrator on your trusted HTTPS Memory origin. Use a separate short-lived token for each device. The admin cookie identifies the reviewer. In an authenticated same-origin HTTP client, send `POST /api/tokens` with JSON `{"name":"Browser capture","scopes":["capture:write"],"expires_in_days":30}`. Copy the one-time `token.token` value. Never combine this scope with other capabilities.
+2. Use the resulting Bearer token only with that origin. `GET /api/capture/pair` must return `{"scope":"capture:write"}`. The device may submit a draft or structured selection. It cannot list, read, edit or approve drafts. The account that created the token owns its inbox.
+3. Revoke lost tokens from Tokens. Signing out locally clears the session credential. Revoke the server token separately to prevent reuse. For development only, the clients also accept loopback HTTP.
+
+Screening catches common credential formats, private keys and suspected assignments. High entropy alone produces a warning. Check every field manually. Screening cannot guarantee detection. Avoid request body logging at the proxy or in tracing tools. The capture routes do not log bodies or return rejected values.
+
+## Chromium
+
+Load `clients/chromium` as an unpacked extension via chrome://extensions in developer mode. Pin it. Click its toolbar icon to pair and grant access to the configured Memory origin. The extension requests active-tab access only on invocation. The token stays in extension session storage, separate from the page.
+
+Select text and click the icon. Review the title, text and source URL. Query parameters, fragments and URL credentials are stripped. Paths may still contain sensitive data. Edit or redact before sending. The server never fetches the URL. Restricted pages cannot be captured. If offline, keep the popup open and retry the same submission. Closing it discards unsent text. If authorization expires, sign out and pair again. To uninstall, revoke the token and remove the extension.
+
+## macOS Quick Action
+
+1. Install the server CLI in a Python environment with Tk. Confirm `memory capture --help` works. Set the executable's absolute path in a local copy of [capture.zsh](../clients/macos/capture.zsh) if it is outside the listed search paths.
+2. Create `~/.config/memory/capture-origin` with a single line containing the Memory origin, without a path. In Keychain Access create a generic password named `cloud-memory-capture` with your macOS short username as account and the device token as password.
+3. In Shortcuts create a shortcut called Review Memory. Enable Use as Quick Action and Services Menu, receive Text from any app and continue if there is no input. Add Run Shell Script using zsh, pass Shortcut Input **to stdin**, and run the absolute path to the script, quoted. Enable running scripts if prompted. Set an unused shortcut in Details. If another shortcut already handles the combination, select a different combination before testing. The script never registers or overrides global hotkeys.
+4. Test with a harmless selection. Verify the origin, workspace, template and tags. Workspace defaults use the current process directory's checkout or repository mapping. Shortcuts may run outside your checkout, so verify the destination. When no selection is available, paste into the empty editor. Escape or Cancel sends nothing. The editor accepts up to 64,000 characters. If submission fails, check the server and pairing before resubmitting. Check the inbox first if a timeout could have occurred.
+5. To uninstall, delete the shortcut, remove the origin file and Keychain item, and revoke the token. Keep the shared CLI if other workflows use it.
+
+## HTTP review workflow
+
+Use an authenticated session or a Bearer token with both `memory:read` and `memory:write` for review. Review requests must use the same creator identity as submission, or the issuing administrator for a paired device. Send JSON to the following endpoints.
+
+1. `POST /api/capture/drafts` with `{"request_id":"unique-id","title":"Deployment","content":"Use blue.","workspace":"demo","scope":"project","tags":[],"evidence":"Selected note"}`. Reuse the same key and payload for transport retries. The default scope is global. Supported scopes are global, project and user.
+2. `GET /api/capture/drafts` returns pending or interrupted reviews, evidence, revisions and keyword matches within the reviewer's access. Check audience and existing work before deciding. `PATCH /api/capture/drafts/{id}` with `{"revision":1,"content":"Use green."}` increments the revision.
+3. `POST /api/capture/drafts/{id}/reject` or `.../approve` with the current revision, e.g. `{"revision":2}`. For an update include both `target_id` and `expected_version` in the approval. The target must be in the same workspace. Retry an interrupted approval with identical arguments. A live claim can take two minutes to expire. Approval verifies the stored body and receipt marker. A changed version requires fresh review.
+4. For structured conversation input, preview exactly what the client will send. Use `POST /api/capture/extract` with `{"session_id":"meeting-1","text":"Use blue.","candidates":[{"kind":"decision","start":0,"end":9,"claim":"Use blue."}]}`. Provide at most eight complete verbatim lines per session in stable order, with zero-based Unicode code-point offsets and exclusive ends. Accepted categories are decision, preference, lesson and task. The client selects the excerpts explicitly. No provider generation, unattended hooks or transcript collection runs. Set `MEMORY_CAPTURE_EXTRACTION=0` to disable extraction independently of manual drafts.
+5. For consolidation, `POST /api/capture/consolidate` with `{"request_id":"summary-1","ids":["first","second"]}`. Use two to ten connected links or duplicate-cluster members with matching owner, workspace, tags and scope. Expiring sources are excluded. Inspect `originals` beside the proposed outline and retain disagreements and citations. Edit only title and content. Reject stale outlines and create a fresh proposal. Approval saves an actor-only summary in Mongo's `capture_summaries` collection and leaves originals active. Save the returned `summary_id` and read it with `GET /api/capture/summaries/{summary_id}`. This derived view stays outside ordinary memory reads, search, embeddings, R2 and exports. Every read verifies the creator, current permissions, audience and exact source versions. Archived sources remain valid. Deleted, changed or inaccessible sources block the read. Summaries persist after the seven-day draft receipt expires. Separately call `POST /api/capture/drafts/{id}/archive` with the approved revision to archive originals. Save the returned `changed` and `failed` lists. Use `.../restore` with the same revision to undo recorded changes before expiry. After expiry, use the regular unarchive operation on the saved IDs.
+
+Run `python -m pytest tests/test_capture*.py` in server and `node --test clients/chromium/capture.test.mjs` at repository root. Before distributing, test real browser permission prompts, a restricted page, macOS Keychain access, and a conflicting service shortcut on the target machine.

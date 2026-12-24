@@ -155,3 +155,16 @@ enforcement into `MemoryStore`.
 To activate semantic search + dedup on prod: set `embedding_provider =
 "cloudflare"` + a Workers AI token in **Configure → Semantic search**, then run
 `memory embed-backfill` on the host.
+
+## Product phases 6–11 — local implementation
+
+Local implementations and tests are available. Production rollout and several functional gates remain open. See the [detailed implementation plan](product-phases-6-11.md) for the feature backlog, dependencies, verification and rollback criteria. These product phases are separate from the workspace organization migration sequence.
+
+| Phase | Focus |
+|---|---|
+| [6](product-phases-6-11.md#phase-6) | Context builder, importance, workspace selection, feedback and decay |
+| [7](product-phases-6-11.md#phase-7) | Session handoffs, templates, decision tracking, lessons and onboarding |
+| [8](product-phases-6-11.md#phase-8) | Conflicts, supersession, historical queries, timeline and health |
+| [9](product-phases-6-11.md#phase-9) | Secret screening, approval inbox, conversation capture and consolidation |
+| [10](product-phases-6-11.md#phase-10) | Browser extension, desktop capture, command palette and digest |
+| [11](product-phases-6-11.md#phase-11) | Workspace permissions, access simulator, private memories and retrieval audit |

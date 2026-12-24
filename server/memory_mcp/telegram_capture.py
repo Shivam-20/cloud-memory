@@ -203,11 +203,11 @@ def run_forever(poll_sec: float = 2.0) -> None:
         _setting("MEMORY_API_TOKEN", "memory_api_token"),
     )
     if not gw.token:
-        raise TelegramError("Telegram gateway token is required (Configure → Telegram capture)")
+        raise TelegramError("Telegram gateway token is required (Settings → Telegram capture)")
     if not mem.token:
-        raise TelegramError("Memory API token is required (Tokens tab → paste in Configure)")
+        raise TelegramError("Memory API token is required (Users → Tokens, then paste in Settings)")
     if not allowed_chats():
-        raise TelegramError("Allowed chat IDs are required (Configure → Telegram capture)")
+        raise TelegramError("Allowed chat IDs are required (Settings → Telegram capture)")
     after = ""
     while True:
         try:

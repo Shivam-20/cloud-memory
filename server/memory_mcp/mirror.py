@@ -60,6 +60,9 @@ def import_dir(store: MemoryStore, src: Path) -> Dict[str, Any]:
         try:
             store.store(
                 content=content,
+                importance=meta.get("importance"),
+                pinned=meta.get("pinned"),
+                expires_at=meta.get("expires_at"),
                 title=meta.get("title") or path.stem,
                 type=meta.get("type") or schema.DEFAULT_TYPE,
                 tags=meta.get("tags") or [],

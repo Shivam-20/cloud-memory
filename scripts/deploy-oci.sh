@@ -160,8 +160,10 @@ activate_release() {
     printf '[dry-run] mv -Tf %s.next %s\n' "$current" "$current"
     return 0
   fi
+  # Check with the deploying script's guard, never the rollback target's.
+  python3 -I "$REPO_ROOT/server/memory_mcp/release_guard.py" "$release" || return 1
   mkdir -p "$(dirname "$current")"
-  ln -sfn "$release" "$current.next"
+  ln -sfn "$release" "$current.next" || return 1
   mv -Tf "$current.next" "$current"
 }
 
@@ -172,9 +174,31 @@ rollback_to() {
     return 1
   fi
   warn "rolling back $current → $previous"
-  activate_release "$previous"
+  activate_release "$previous" || return 1
   run_maybe sudo systemctl restart "$MEMORY_DEPLOY_UNIT"
   wait_ready
+}
+
+install_release_guard() {
+  # Service-owned configuration is outside release directories. Older hook
+  # versions or a manual symlink switch cannot start an incompatible package.
+  local current="$MEMORY_OCI_CURRENT" unit="$MEMORY_DEPLOY_UNIT"
+  [[ "$current" =~ ^/[a-zA-Z0-9_./-]+$ && "$current" != *"/../"* ]] \
+    || die "unsafe systemd service path"
+  [[ "$unit" =~ ^[a-zA-Z0-9_-]+[.]service$ ]] || die "unsafe systemd service name"
+  local dir="/etc/systemd/system/$unit.d"
+  local guard="$dir/memory-release-guard.py"
+  local pre="ExecStartPre=$current/.venv/bin/python -I $guard $current --startup"
+  if dry_run; then
+    printf '[dry-run] install %s/20-memory-release-guard.conf with %s\n' "$dir" "$pre"
+    return 0
+  fi
+  sudo install -d -m 0755 "$dir"
+  sudo install -m 0644 "$REPO_ROOT/server/memory_mcp/release_guard.py" "$guard.next"
+  sudo mv -f "$guard.next" "$guard"
+  printf '[Service]\n%s\n' "$pre" | sudo tee "$dir/20-memory-release-guard.conf.next" >/dev/null
+  sudo mv -f "$dir/20-memory-release-guard.conf.next" "$dir/20-memory-release-guard.conf"
+  sudo systemctl daemon-reload
 }
 
 cmd_host_release() {
@@ -192,6 +216,7 @@ cmd_host_release() {
     previous="$(readlink -f "$MEMORY_OCI_CURRENT" || true)"
   fi
 
+  run_maybe python3 -I "$REPO_ROOT/server/memory_mcp/release_guard.py" "$release"
   info "Installing release venv ($release/.venv)"
   if [[ ! -x "$release/.venv/bin/pip" ]]; then
     run_maybe python3 -m venv "$release/.venv"
@@ -201,6 +226,7 @@ cmd_host_release() {
   info "Preflight import"
   run_maybe "$release/.venv/bin/python" -c "from memory_mcp.web.app import app"
 
+  install_release_guard
   info "Activating $MEMORY_OCI_CURRENT → $release"
   activate_release "$release"
 
@@ -225,6 +251,9 @@ remote_host_release() {
   local release="$1" token_file="${2:-}"
   remote_run "set -e
     test -x '$release/scripts/deploy-oci.sh' || { echo 'release missing deploy script: $release' >&2; exit 1; }
+    if [ -f '$MEMORY_OCI_CURRENT/server/memory_mcp/release_guard.py' ]; then
+      python3 -I '$MEMORY_OCI_CURRENT/server/memory_mcp/release_guard.py' '$release'
+    fi
     MEMORY_OCI_PATH='$MEMORY_OCI_PATH' \
     MEMORY_OCI_RELEASES='$MEMORY_OCI_RELEASES' \
     MEMORY_OCI_CURRENT='$MEMORY_OCI_CURRENT' \
@@ -311,6 +340,9 @@ while read -r _old _new ref; do
     if [[ ! -x "\$release/scripts/deploy-oci.sh" ]]; then
       echo "release \$release missing scripts/deploy-oci.sh" >&2
       exit 1
+    fi
+    if [[ -f "\$CURRENT/server/memory_mcp/release_guard.py" ]]; then
+      python3 -I "\$CURRENT/server/memory_mcp/release_guard.py" "\$release"
     fi
     MEMORY_OCI_PATH="$MEMORY_OCI_PATH" \
     MEMORY_OCI_RELEASES="\$RELEASES" \
