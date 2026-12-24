@@ -40,7 +40,7 @@ MEMORY_LOCAL_BASE_URL="${MEMORY_LOCAL_BASE_URL:-http://127.0.0.1:8080}"
 MEMORY_DEPLOY_UNIT="${MEMORY_DEPLOY_UNIT:-memory-ui.service}"
 RELEASE_ID="${MEMORY_RELEASE_ID:-$(date -u +%Y%m%d-%H%M%S)}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CMD="${1:-sync}"
 
