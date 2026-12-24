@@ -1093,13 +1093,11 @@ body.top-navigation #tab-memories :is(.mem-filter-row, .mem-filter-extra) select
   border-radius: 10px; background-color: var(--panel); color: var(--fg); font: inherit; font-size: 14px;
 }
 body.top-navigation #tab-memories :is(.mem-filter-row, .mem-filter-extra) select.is-set { border-color: var(--nav-accent); color: var(--nav-accent); font-weight: 650; }
-body.org-ui-on #tab-memories .mem-ws-filter { display: none; }
 body.top-navigation #tab-memories .mem-count { margin-left: auto; color: var(--muted); font-size: 13px; }
 body.top-navigation #tab-memories #mem-filter-chips { margin-top: 8px; }
 body.top-navigation #tab-memories #mem-filter-chips:empty, body.top-navigation #tab-memories #mem-status:empty { display: none; }
 body.top-navigation #tab-memories #mem-status { margin: 10px 0 0; font-size: 13px; }
 body.top-navigation #tab-memories .mem-main { margin-top: 18px; }
-body.org-ui-on.top-navigation #tab-memories .mem-main { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }
 body.top-navigation #tab-memories .mem-feed { display: block; min-width: 0; }
 body.top-navigation #tab-memories :is(.mem-feed, .mem-list) { display: block; height: auto; max-height: none; margin: 0; padding: 0; overflow: visible; border: 0; border-radius: 0; background: none; box-shadow: none; }
 body.top-navigation #tab-memories .mem-day + .mem-day { margin-top: 20px; }
@@ -1155,7 +1153,6 @@ body.top-navigation #tab-memories .mem-bulk-bar {
 }
 body.top-navigation #tab-memories .mem-bulk-bar strong { margin-right: 6px; white-space: nowrap; }
 body.top-navigation.mem-has-selection #tab-memories .mem-page { padding-bottom: 84px; }
-body.org-ui-on #mem-bulk-archive { display: none !important; }
 
 body.top-navigation #tab-memories .mem-scrim, body.top-navigation #tab-memories .mem-drawer { display: none; }
 body.top-navigation.mem-preview-open { overflow: hidden; }
@@ -1191,9 +1188,6 @@ body.top-navigation #tab-memories .mem-drawer-edit textarea { flex: 1; min-heigh
 body.top-navigation #tab-memories .mem-graph-pane { padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); }
 body.top-navigation #tab-memories .mem-graph-pane.hidden, body.top-navigation #tab-memories .mem-page.is-graph .mem-feed { display: none; }
 body.top-navigation #tab-memories .mem-graph svg { max-width: 100%; height: auto; }
-@media (max-width: 900px) {
-  body.org-ui-on.top-navigation #tab-memories .mem-main { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 560px) {
   body.top-navigation #tab-memories .mem-filter-row select { flex: 1 1 calc(50% - 8px); max-width: none; }
   body.top-navigation #tab-memories .mem-count { width: 100%; margin: 0; }
@@ -1552,4 +1546,48 @@ body.side-open { overflow: hidden; }
   .side-panel :is(input, select, textarea) { font-size: 16px !important; }
   #review-hub { width: 100vw; max-width: none; height: 100dvh; margin: 0; border: 0; border-radius: 0; }
   #review-hub header { gap: 8px; padding: 10px 14px; }
+}
+
+/* Workspace navigation remains available when enabled. */
+body.top-navigation .app-header .tab.hidden,
+body.top-navigation .app-header .tabs-more-menu .hidden { display: none !important; }
+@media (max-width: 560px) {
+  body.top-navigation .app-header .tabs.stamps .tab[data-tab="workspaces"] { display: none; }
+}
+
+/* ── Workspaces (server flag MEMORY_ORG_UI) ─────────────────────────────── */
+body.top-navigation.tab-memories #tab-memories.panel--active.is-org-ui { display: grid; grid-template-columns: 230px minmax(0, 1fr); align-items: start; gap: 24px; max-width: 1280px; }
+body.top-navigation #tab-memories .mem-library:not([hidden]) {
+  position: sticky; top: calc(var(--app-header-h, 120px) + 16px); height: auto; max-height: calc(100vh - var(--app-header-h, 120px) - 32px);
+  overflow-y: auto; border: 1px solid var(--border); border-radius: 16px; background: var(--panel);
+}
+body.top-navigation #tab-memories .mem-org-context { display: inline-flex; align-items: center; gap: 8px; min-height: 0; margin: 0; padding: 0; border: 0; background: none; }
+body.top-navigation #tab-memories .mem-org-context[hidden], body.top-navigation #tab-memories .mem-org-feedback[hidden] { display: none; }
+body.top-navigation #tab-memories .mem-org-context .btn { min-height: 38px; border-radius: 10px; }
+body.top-navigation #tab-memories .mem-org-feedback { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+body.top-navigation #tab-memories .mem-org-feedback p { margin: 0; }
+body.top-navigation #tab-memories .mem-org-feedback:has(p:empty):has([hidden]) { display: none; }
+body[data-memory-org-ui="1"] :is(.mem-ws-filter, #mem-bulk-archive) { display: none !important; }
+body.top-navigation #tab-memories .mem-org-bulkbar { display: contents; }
+body.top-navigation #tab-memories .mem-org-bulkbar[hidden], body.top-navigation #tab-memories .mem-bulk-bar .btn[hidden] { display: none; }
+body[data-memory-org-ui="1"].top-navigation #tab-memories .mem-bulk-bar { flex-wrap: wrap; width: max-content; }
+body.top-navigation #tab-memories #mem-org-bulk-status { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 13px; }
+body.top-navigation #tab-memories #mem-org-bulk-status:empty { display: none; }
+body.top-navigation #tab-memories .mem-item.is-dragging { opacity: .5; }
+.side-panel #tok-org-access[hidden] { display: none; }
+.side-panel #tok-org-access select[multiple] { height: auto; padding: 6px; background-image: none; }
+.side-panel .side-notice { margin: 4px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--panel-2); font-size: 13px; }
+@media (max-width: 900px) {
+  body.top-navigation.tab-memories #tab-memories.panel--active.is-org-ui { grid-template-columns: minmax(0, 1fr); }
+  body.top-navigation #tab-memories .mem-library:not([hidden]) { position: fixed; inset: 0 auto 0 0; z-index: 1300; width: min(300px, 86vw); max-height: none; border-radius: 0; }
+}
+body.top-navigation #tab-memories.is-org-ui .mem-filter-row > select { flex: 0 1 auto; min-width: 128px; }
+body.top-navigation #tab-memories .mem-library-eyebrow { display: none; }
+body.top-navigation #tab-memories .mem-library :is(h3, h4), body.top-navigation #tab-workspaces :is(h3, h4) { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+body.top-navigation #tab-memories .mem-library h3 { font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+body.top-navigation #tab-memories .mem-library h4 { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+@media (max-width: 560px) {
+  body.top-navigation #tab-memories .mem-org-context { width: 100%; }
+  body.top-navigation #tab-memories .mem-org-context select { flex: 1; max-width: none; }
+  body.top-navigation #tab-memories.is-org-ui .mem-filter-row > select { flex: 1 1 calc(50% - 8px); min-width: 0; }
 }

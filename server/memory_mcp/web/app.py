@@ -380,7 +380,13 @@ async def auth_middleware(request: Request, call_next):
                 )
         request.state.auth = identity
         request.scope.setdefault("state", {})["memory_identity"] = identity
-    limited = rate_limit_check(request)
+    try:
+        limited = rate_limit_check(request)
+    except StoreUnavailable:
+        return JSONResponse(
+            status_code=503,
+            content=_err("MongoDB is unavailable; request limiting cannot be enforced", code="mongo_unavailable"),
+        )
     if limited is not None:
         retry, limit = limited
         observe_request(request.method, path, 429)
@@ -3243,6 +3249,13 @@ def remove_workspace(slug: str, body: WorkspaceRemoveBody, request: Request) -> 
                         if filters.get("workspace") == source:
                             filters["workspace"] = target
                         db.saved_views.update_one({"id": view.get("id")}, {"$set": {"workspace_slug": target, "filters": filters, "updated_at": now}})
+                if action == "reassign" and target:
+                    # Merge: keep the source slug as an alias of the target so
+                    # old links/bookmarks and legacy project filters still resolve.
+                    db.workspaces.update_one(
+                        {"slug": target},
+                        {"$addToSet": {"aliases": {"$each": [source, *aliases]}}},
+                    )
                 db.workspaces.update_one({"slug": source}, {"$unset": {"default_view_id": ""}})
                 db.saved_views.update_many({"visibility": "private", "filters.workspace": source}, {"$set": {"stale": True, "updated_at": now}})
             db.organization_operations.update_one(
@@ -3889,9 +3902,13 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
         return _err("ids is required")
     identity = getattr(request.state, "auth", None)
     new_scope = (body.scope or "").strip() or None
-    new_project = None if body.unassign_workspace else body.project
-    new_workspace = None if body.unassign_workspace else ((body.workspace or "").strip() or None)
-    if body.workspace is not None and new_workspace is None and not body.unassign_workspace:
+    new_project = body.project
+    new_workspace = (body.workspace or "").strip() or None
+    if body.unassign_workspace and (body.workspace is not None or body.project is not None):
+        return _bad_request("unassign_workspace cannot be combined with workspace or project")
+    if (new_workspace is not None or body.unassign_workspace) and not organization.dual_write_enabled():
+        return JSONResponse(status_code=503, content=_err("organization dual-write must be enabled before workspace reassignment"))
+    if body.workspace is not None and new_workspace is None:
         return _bad_request("invalid workspace: empty")
     projects, _allowed_tags, scopes = _allowlists(identity)
     if (
@@ -3929,8 +3946,8 @@ def bulk_edit(body: BulkEditBody, request: Request) -> Dict[str, Any]:
             project_input = new_project if new_project is not None else (
                 existing.get("project") if "workspace_slug" not in existing else None
             )
-            resolved_workspace = store.resolve_workspace_input(workspace_input, project_input)
-            project = new_project if new_project is not None else existing.get("project")
+            resolved_workspace = None if body.unassign_workspace else store.resolve_workspace_input(workspace_input, project_input)
+            project = None if body.unassign_workspace else (new_project if new_project is not None else existing.get("project"))
             scope = new_scope if new_scope is not None else existing.get("scope")
             values = {"project": project, "scope": scope, "tags": tags}
             if organization.auth_enabled() and resolved_workspace is not None:
@@ -4575,9 +4592,14 @@ def web_manifest() -> FileResponse:
     )
 
 
+def _org_ui_on() -> bool:
+    return (os.environ.get("MEMORY_ORG_UI", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @app.get("/")
 def index() -> HTMLResponse:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace('__MEMORY_ORG_UI__', '1' if _org_ui_on() else '0')
     html = re.sub(r"\?v=[A-Za-z0-9._-]+", f"?v={_asset_version()}", html)
     return HTMLResponse(html, headers={
         "Cache-Control": "no-cache, must-revalidate",

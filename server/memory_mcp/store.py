@@ -1754,7 +1754,9 @@ class MemoryStore:
         owner: Optional[str] = None,
         access: Optional[MemoryAccessContext] = None,
     ) -> Dict[str, Any]:
-        """Add/remove tags and/or set scope/project across many memories."""
+        """Add/remove tags, set scope/workspace, or unassign across many memories."""
+        if unassign_workspace and (workspace is not None or project is not None):
+            raise StoreError("unassign_workspace cannot be combined with workspace or project")
         if scope is not None and not schema.is_valid_scope(scope):
             raise StoreError(f"invalid scope: {scope!r}")
         if access is not None:

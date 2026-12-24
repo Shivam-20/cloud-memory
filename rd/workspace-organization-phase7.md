@@ -13,7 +13,7 @@ Complete the static `/sample` prototype for workspace organization so the full d
 - [x] AC3: Admin and restricted-user views visibly distinguish allowed/disabled management actions; long names, many items, archived items/tags, loading, empty and error states can be previewed.
 - [x] AC4: Mobile library opens as an accessible sheet, closes via close button/Escape/backdrop, and preserves focus; layouts remain usable at 360/768/1440px and light/dark themes.
 - [x] AC5: All sample-only interactions work in Chromium, with no console errors, horizontal overflow or keyboard traps. Only sample assets and plan docs change.
-- [ ] AC6: Present the sample preview and await explicit approval before any production UI files change.
+- [x] AC6: Presented the sample direction; the user approved continuing with “do remaining phase then,” authorizing the Phase 8 production port.
 
 ## Constraints & invariants
 - Sample-first project policy; Phase 8 production port requires explicit approval.
@@ -43,4 +43,4 @@ The repo already contains a starter prototype with the left Memories-local rail,
 1. [x] Inspect existing prototype at 360/768/1440 and light/dark; list real gaps (AC1, AC4).
 2. [x] Add fake interaction flows, dialogs, state toggles, and permission/removal scenarios in sample files only (AC1–AC3).
 3. [x] Exercise interactions and viewport/theme states in Chromium; fix issues and record evidence (AC4–AC5).
-4. [ ] Show the sample preview and request explicit approval. Stop before any production UI changes (AC6).
+4. [x] Show the sample preview and request explicit approval. User approved proceeding with Phase 8; record is in `rd/workspace-organization-phase8.md` (AC6).

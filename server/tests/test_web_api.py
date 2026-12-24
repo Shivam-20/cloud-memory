@@ -50,6 +50,13 @@ def test_index_serves_html(client) -> None:
     assert "memory" in r.text
 
 
+def test_organization_ui_flag_defaults_off_and_is_injected(client, monkeypatch) -> None:
+    monkeypatch.delenv("MEMORY_ORG_UI", raising=False)
+    assert 'data-memory-org-ui="0"' in client.get("/").text
+    monkeypatch.setenv("MEMORY_ORG_UI", "true")
+    assert 'data-memory-org-ui="1"' in client.get("/").text
+
+
 def test_index_assets_use_serve_time_version(client) -> None:
     """`/` injects a computed ?v= so UI deploys never go stale."""
     from memory_mcp.web import app as app_mod
@@ -754,7 +761,7 @@ def test_top_navigation_present() -> None:
 
     html = (STATIC_DIR / "index.html").read_text()
     js = (STATIC_DIR / "app.js").read_text()
-    sections = {"dashboard", "memories", "tokens", "audit", "help"}
+    sections = {"dashboard", "memories", "workspaces", "tokens", "audit", "help"}
 
     nav = re.search(r'<nav class="tabs[^"]*".*?</nav>', html, re.S)
     assert nav is not None
@@ -875,6 +882,7 @@ def test_status_semantic_coverage_counts(web_with_store) -> None:
     )
     sem = client.get("/api/status").json()["status"]["semantic"]
     assert sem["total"] == 3
+    # With no provider configured, existing vectors are stale.
     assert sem["current"] == 0
     assert sem["missing"] == 1
     assert sem["stale"] == 2
@@ -1325,6 +1333,25 @@ def test_bulk_edit_api(web_with_store) -> None:
     data = r.json()
     assert data["ok"] is True and data["count"] == 2
     assert "n" in s.get(a["id"], include_content=False)["tags"]
+
+
+def test_bulk_unassign_requires_dual_write_and_clears_workspace(web_with_store, monkeypatch) -> None:
+    client, s = web_with_store
+    memory = s.store(content="assigned", project="research")
+    monkeypatch.delenv("MEMORY_ORG_DUAL_WRITE", raising=False)
+    denied = client.post("/api/memories/bulk-edit", json={"ids": [memory["id"]], "unassign_workspace": True})
+    assert denied.status_code == 503
+
+    legacy = s.store(content="legacy project", project="legacy")
+    legacy_edit = client.post("/api/memories/bulk-edit", json={"ids": [legacy["id"]], "project": "renamed"})
+    assert legacy_edit.json()["ok"] is True
+    assert s.get(legacy["id"], include_content=False).get("project") == "renamed"
+
+    monkeypatch.setenv("MEMORY_ORG_DUAL_WRITE", "1")
+    result = client.post("/api/memories/bulk-edit", json={"ids": [memory["id"]], "unassign_workspace": True})
+    assert result.json()["ok"] is True and result.json()["updated"] == [memory["id"]]
+    updated = s.get(memory["id"], include_content=False)
+    assert updated.get("project") is None and updated.get("workspace_slug") is None
 
 
 def test_history_api(web_with_store) -> None:

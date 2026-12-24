@@ -13,9 +13,10 @@ from typing import Any, Callable, Dict, List, Optional
 from . import organization
 from .access import AccessDenied, MemoryAccessContext
 from .store import MemoryStore, StoreError
+from mcp.server.mcpserver.exceptions import ToolError
 
 
-class OrganizationServiceError(ValueError):
+class OrganizationServiceError(ToolError):
     """A management request is invalid, unavailable, or not authorized."""
 
 

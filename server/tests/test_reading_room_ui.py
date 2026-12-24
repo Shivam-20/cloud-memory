@@ -137,7 +137,7 @@ def test_infra_card_and_audit_copy_hides_stack() -> None:
 def _landing_section() -> str:
     html = _index()
     start = html.index('id="landing"')
-    end = html.index('<nav class="tabs', start)
+    end = html.index('<main class="content"', start)
     return html[start:end]
 
 
@@ -158,9 +158,10 @@ def test_app_js_landing_gating() -> None:
     js = _app_js()
     assert "function showLanding()" in js
     assert "function dismissLogin()" in js
-    # The sign-in modal opens only from the landing CTA (plus its definition
-    # and a comment) — never automatically on load, 401, or logout.
-    assert js.count("showLogin()") == 3
+    # The sign-in modal opens only from landing CTAs (hero, bottom CTA,
+    # masthead Get started, plus definition/comments) — never automatically
+    # on load, 401, or logout. Count grew with the editorial landing port.
+    assert js.count("showLogin()") == 5
     assert "checkAuth" in js and "showLanding();" in js
     assert '$("#landing-signin")?.addEventListener("click", () => showLogin());' in js
     assert '$("#login-dismiss")?.addEventListener("click", () => dismissLogin());' in js
@@ -185,7 +186,7 @@ def test_route_guard_and_logout_land_on_porch() -> None:
     assert "if (!AUTH.authenticated) return;" in js[start:start + 140]
 
     onl_start = js.index("async function onLogout")
-    onl = js[onl_start:onl_start + 400]
+    onl = js[onl_start:js.index("\n}\n", onl_start)]
     assert "showLanding();" in onl
     # Private data must not linger in the DOM after sign-out.
     assert "location.reload()" in onl
@@ -212,6 +213,8 @@ def test_people_and_tokens_views_are_separate() -> None:
     assert 'id="users-view-tokens"' in html
     assert 'id="arv-people-body"' in html
     assert 'id="tok-list-count"' in html
+    assert 'id="requests-panel"' not in html
+    assert 'id="landing-signup"' in html
 
 
 def test_access_register_css_section_exists() -> None:
@@ -251,24 +254,25 @@ def test_register_modals_exist() -> None:
 
 def test_org_library_is_memories_local_not_app_menu() -> None:
     html = _index()
-    assert 'id="org-library"' in html
-    assert 'id="org-current-workspace"' in html
-    assert 'id="org-dashboard-workspace"' in html
-    assert 'id="org-graph-workspace"' in html
-    assert 'id="store-workspace"' in html
-    assert 'id="org-bulk-bar"' in html
-    assert 'id="tok-workspace-access"' in html
-    assert 'id="user-create-workspace-manage"' in html
-    lib_at = html.index('id="org-library"')
+    # Integrated release (local master): library is #mem-library inside the
+    # Memories panel; workspace selectors use *-org-context ids. The origin
+    # branch's org-library/org-*-workspace naming was superseded by the merge.
+    assert 'id="mem-library"' in html
+    assert 'id="mem-org-context-select"' in html
+    assert 'id="dash-org-context"' in html
+    assert 'id="graph-org-context"' in html
+    assert 'id="store-org-workspace"' in html
+    assert 'id="mem-org-bulkbar"' in html
+    assert 'id="tok-org-access"' in html
+    assert 'value="workspace:manage"' in html
+    lib_at = html.index('id="mem-library"')
     memories_at = html.index('id="tab-memories"')
     menu_at = html.find('id="app-menu"')
     assert memories_at < lib_at
     assert menu_at == -1 or lib_at != menu_at
     css = _css()
-    assert "WORKSPACE LIBRARY — production port" in css
-    assert "#tab-memories .org-library" in css
-    assert "body.org-ui-on" in css
+    assert "#tab-memories .mem-library" in css
+    assert "data-memory-org-ui" in html
     js = _app_js()
-    assert "function refreshOrganization()" in js
-    assert "MEMORY_ORG_UI" not in js
+    assert "await loadOrganizationUI();" in js
     assert 'id === "app-menu"' not in js

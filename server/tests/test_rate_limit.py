@@ -45,8 +45,43 @@ def test_readiness_and_health_are_skipped(monkeypatch):
         assert rate_limit.check(req) is None
 
 
+def test_rate_limiter_fails_closed_if_ttl_index_setup_fails(monkeypatch):
+    monkeypatch.setenv("MEMORY_RATE_LIMIT_PER_MIN", "1")
+    from memory_mcp import mongo_db
+
+    monkeypatch.setattr(
+        mongo_db, "ensure_once",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("createIndex denied")),
+    )
+    with pytest.raises(mongo_db.StoreUnavailable):
+        rate_limit.check(_Req())
+
+
+def test_rate_limit_state_has_ttl_index(monkeypatch):
+    monkeypatch.setenv("MEMORY_RATE_LIMIT_PER_MIN", "1")
+    assert rate_limit.check(_Req()) is None
+    from memory_mcp.mongo_db import get_db
+
+    indexes = get_db()["http_rate_limits"].index_information()
+    assert any(index.get("expireAfterSeconds") == 0 for index in indexes.values())
+
+
+def test_quota_survives_process_local_state_reset(monkeypatch):
+    monkeypatch.setenv("MEMORY_RATE_LIMIT_PER_MIN", "1")
+    req = _Req()
+    assert rate_limit.check(req) is None
+    rate_limit.reset_for_tests()  # simulates a second worker with empty local state
+    limited = rate_limit.check(req)
+    assert limited is not None
+    assert limited[1] == 1
+
+
 def test_idle_identity_is_evicted(monkeypatch):
     monkeypatch.setenv("MEMORY_RATE_LIMIT_PER_MIN", "5")
+    from memory_mcp import mongo_db
+
+    monkeypatch.setattr(rate_limit, "_check_mongo", lambda *args: rate_limit._NO_SHARED_STORE)
+    monkeypatch.setattr(mongo_db, "get_db", lambda: (_ for _ in ()).throw(mongo_db.StoreUnavailable()))
     rate_limit._hits["ip:stale"] = deque([time.time() - 120])
     rate_limit._last_sweep = 0.0
     assert rate_limit.check(_Req(ip="10.0.0.2")) is None

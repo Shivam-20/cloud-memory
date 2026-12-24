@@ -125,3 +125,6 @@ data/
 playwright-report/
 test-results/
 scripts/ui-e2e/node_modules/
+
+# LLM chat-context handoffs (local, not committed)
+llm/

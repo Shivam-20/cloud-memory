@@ -108,7 +108,7 @@ def test_landing_section_has_no_inline_script() -> None:
     """The production landing must satisfy script-src 'self' — no inline JS."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     start = html.index('id="landing"')
-    end = html.index('<nav class="tabs', start)
+    end = html.index('<main class="content"', start)
     section = html[start:end]
     assert "<script" not in section
     assert " onclick=" not in section

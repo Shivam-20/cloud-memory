@@ -16,7 +16,7 @@
   <meta name="theme-color" content="#1d4ed8" />
   <meta name="mobile-web-app-capable" content="yes" />
 </head>
-<body class="top-navigation">
+<body class="top-navigation" data-memory-org-ui="__MEMORY_ORG_UI__">
   <a class="skip-link" href="#main-content">Skip to content</a>
   <div id="toast-root" class="toast-root" aria-live="polite" aria-relevant="additions"></div>
 
@@ -61,6 +61,10 @@
       <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l8 4.5-8 4.5-8-4.5 8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5"/><path d="M4 17l8 4.5 8-4.5"/></svg></span>
       <span class="tab-label">Memories</span><span class="tab-label-sm" aria-hidden="true">Mem</span>
     </button>
+    <button class="tab stamp hidden" role="tab" aria-selected="false" data-tab="workspaces" id="tab-btn-workspaces">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="7" height="6" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="6" rx="1.4"/><rect x="3.5" y="13.5" width="7" height="6" rx="1.4"/><rect x="13.5" y="13.5" width="7" height="6" rx="1.4"/></svg></span>
+      <span class="tab-label">Workspaces</span><span class="tab-label-sm" aria-hidden="true">WS</span>
+    </button>
     <button class="tab stamp" role="tab" aria-selected="false" data-tab="tokens">
       <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="12" r="3.5"/><path d="M11 12h9"/><path d="M17 12v3.5"/><path d="M20 12v2.5"/></svg></span>
       <span class="tab-label">Users</span><span class="tab-label-sm" aria-hidden="true">Users</span>
@@ -80,6 +84,7 @@
   </nav>
   <div class="tabs-more-menu" id="tabs-more-menu" role="menu" aria-label="More sections" hidden>
     <button type="button" role="menuitem" class="nav-mobile-item" data-tab="configure"><span class="tab-ico" aria-hidden="true">⚙</span> Settings</button>
+    <button type="button" role="menuitem" class="nav-mobile-item hidden" data-tab="workspaces"><span class="tab-ico" aria-hidden="true">▦</span> Workspaces</button>
     <button type="button" role="menuitem" class="nav-mobile-item" data-tab="tokens"><span class="tab-ico" aria-hidden="true">♙</span> Users</button>
     <button type="button" role="menuitem" class="nav-mobile-item" data-tab="audit"><span class="tab-ico" aria-hidden="true">◷</span> Audit</button>
     <button type="button" role="menuitem" data-tab="help">
@@ -121,85 +126,157 @@
   </header>
 
   <!-- Public landing: shown instead of the app while signed out (body.lp-gated). -->
+  <div class="lp-aurora" aria-hidden="true">
+    <span class="lp-blob lp-blob--a"></span>
+    <span class="lp-blob lp-blob--b"></span>
+    <span class="lp-blob lp-blob--c"></span>
+  </div>
   <section id="landing" class="lp hidden" aria-label="About Memex">
     <header class="lp-mast">
       <span class="lp-brand">
         <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10 1.5l7.5 4.25v8.5L10 18.5l-7.5-4.25v-8.5L10 1.5zm0 2.3L4.5 6.94v6.12L10 16.2l5.5-3.14V6.94L10 3.8z"/></svg>
         Memex
       </span>
+      <nav class="lp-mast-nav" aria-label="Landing">
+        <a href="#lp-flow">How it works</a>
+        <a href="#lp-workspaces">Workspaces</a>
+        <a href="#lp-private">Private by design</a>
+      </nav>
+      <div class="lp-mast-actions">
+        <button type="button" class="btn btn--ghost" id="landing-getstarted">Get started</button>
+      </div>
     </header>
 
     <div class="lp">
-      <section class="lp-hero" id="lp-signin">
-        <p class="helpv-eyebrow">Hosted memory service</p>
-        <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
-        <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
-        <div class="lp-cta-row">
-          <button type="button" class="btn btn--accent lp-cta" id="landing-signin">Sign in</button>
-          <button type="button" class="btn btn--ghost lp-cta" id="landing-signup">Request access</button>
-          <span class="lp-cta-note muted small">Admin password or API token</span>
+      <section class="lp-hero lp-hero--editorial" id="lp-signin" data-reveal>
+        <div class="lp-hero-copy">
+          <p class="lp-eyebrow">Hosted memory service</p>
+          <h1 class="lp-title">One shared memory for every AI coding&nbsp;agent.</h1>
+          <p class="lp-sub">Store decisions, facts, preferences, and notes once — recall them from Claude&nbsp;Code, Codex, Copilot&nbsp;CLI, and more. Every memory is a durable, searchable Markdown file, shared across every tool you use.</p>
+          <div class="lp-cta-row">
+            <button type="button" class="btn btn--accent lp-cta" id="landing-signin">Sign in</button>
+            <button type="button" class="btn btn--ghost lp-cta" id="landing-signup">Request access</button>
+            <span class="lp-cta-note muted small">Admin password or API token</span>
+          </div>
+          <p class="lp-proofline muted small">Your memory, as real <code>.md</code> files — MCP, HTTP &amp; web UI.</p>
+        </div>
+        <div class="lp-terminal" aria-label="Agent session demo">
+          <div class="lp-term-head">
+            <span class="lp-term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="lp-term-tabs" role="tablist" aria-label="Agent session">
+              <button type="button" role="tab" aria-selected="true" data-term-tab="claude" class="is-on">Claude Code</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="codex">Codex</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="copilot">Copilot CLI</button>
+            </div>
+            <button type="button" class="btn btn--ghost btn--xs lp-term-replay" id="term-replay" aria-label="Replay session">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.8 1.8v3h-3"/></svg>
+              Replay
+            </button>
+          </div>
+          <div class="lp-term-body" id="term-body" aria-hidden="true"></div>
+          <p class="sr-only" id="term-summary">Demo transcript: one agent stores a decision about JWT authentication. A new session in a different tool searches for it and recalls the decision with its rationale — no re-explaining needed.</p>
         </div>
       </section>
 
-      <nav class="helpv-index" aria-label="Page contents">
-        <a class="helpv-index-item" href="#lp-about">
-          <span class="helpv-index-kind">About</span>
-          <span class="helpv-index-label">What it is</span>
-          <span class="helpv-index-desc">One store, every tool</span>
-        </a>
-        <a class="helpv-index-item" href="#lp-useful">
-          <span class="helpv-index-kind">Payoff</span>
-          <span class="helpv-index-label">Why it helps</span>
-          <span class="helpv-index-desc">The everyday payoff</span>
-        </a>
-        <a class="helpv-index-item" href="#lp-private">
-          <span class="helpv-index-kind">Trust</span>
-          <span class="helpv-index-label">Private by design</span>
-          <span class="helpv-index-desc">Storage &amp; tokens</span>
-        </a>
-      </nav>
-
-      <section class="helpv-card" id="lp-about" aria-labelledby="lp-about-title">
-        <h2 class="helpv-card-title" id="lp-about-title">What it is</h2>
+      <section class="lp-section" id="lp-flow" aria-labelledby="lp-about-title" data-reveal>
+        <p class="lp-eyebrow">How it works</p>
+        <h2 class="lp-section-title" id="lp-about-title">Capture once. Every agent recalls it.</h2>
         <p class="lp-lede">Agent context is ephemeral — chats end, threads scroll away. Memex gives you a durable, searchable knowledge base that every tool can read and write: decisions with their rationale, verified facts, preferences, tasks, and references.</p>
-        <div class="lp-features">
-          <div class="lp-feature">
-            <span class="lp-feature-name">Cross-tool</span>
-            <span class="lp-feature-desc muted small">MCP server + HTTP API — works with the major agent CLIs and IDE assistants.</span>
-          </div>
-          <div class="lp-feature">
-            <span class="lp-feature-name">Portable</span>
-            <span class="lp-feature-desc muted small">Every memory is a real <code>.md</code> file in private object storage — downloadable, shareable, yours.</span>
-          </div>
-          <div class="lp-feature">
-            <span class="lp-feature-name">Fast, scoped search</span>
-            <span class="lp-feature-desc muted small">Full-text search with filters for type, tags, scope, and project.</span>
-          </div>
+        <div class="lp-flow-steps">
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">1</span>
+            <h3>Store in any tool</h3>
+            <p>An agent (or you, in the web UI) stores a decision with its rationale — title, type, tags, scope, and workspace.</p>
+            <pre class="lp-code">memory_store(
+  title="Use JWT RS256",
+  type="decision",
+  workspace="product"
+)</pre>
+          </article>
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">2</span>
+            <h3>It becomes a real file</h3>
+            <p>Content lands in private object storage as a Markdown file; the index makes it searchable in milliseconds.</p>
+            <pre class="lp-code">memories/9f2c…e1.md
+# Use JWT RS256
+RS256 with rotating keys…</pre>
+          </article>
+          <article class="lp-step">
+            <span class="lp-step-num" aria-hidden="true">3</span>
+            <h3>Every agent recalls it</h3>
+            <p>A new session in any tool starts warm — search returns the decision, its context, and its rationale.</p>
+            <pre class="lp-code">memory_search("jwt signing")
+→ Use JWT RS256 (decision)</pre>
+          </article>
         </div>
       </section>
 
-      <section class="helpv-card" id="lp-useful" aria-labelledby="lp-useful-title">
-        <h2 class="helpv-card-title" id="lp-useful-title">Why it helps</h2>
-        <div class="lp-benefits">
-          <div class="lp-benefit"><span>No more re-explaining</span><span class="muted small">New sessions start warm — agents recall the decisions, preferences, and project context you already recorded.</span></div>
-          <div class="lp-benefit"><span>Continuity across tools</span><span class="muted small">A decision captured by one agent is visible to every other agent — no more contradicting answers.</span></div>
-          <div class="lp-benefit"><span>Team memory, not private silos</span><span class="muted small">Everyone's agents share one searchable knowledge base, organized by project, agent, and visibility scope.</span></div>
-          <div class="lp-benefit"><span>Instant recall</span><span class="muted small">Search finds the right memory even when you forget the exact words it was stored under.</span></div>
+      <section class="lp-section" id="lp-workspaces" aria-labelledby="ws-title" data-reveal>
+        <p class="lp-eyebrow">Organization</p>
+        <h2 class="lp-section-title" id="ws-title">Workspaces keep teams from tripping over each other</h2>
+        <div class="lp-ws-stats" aria-label="Workspace capabilities">
+          <span class="chip chip-idle"><strong>Filter</strong> by size</span>
+          <span class="chip chip-idle"><strong>Merge</strong> with aliases</span>
+          <span class="chip chip-idle"><strong>Drag</strong> to move</span>
         </div>
-        <p class="lp-lede muted small">Setup guides, the API reference, and MCP setup live in the in-app Help tab once you sign in.</p>
+        <div class="lp-ws-grid">
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#5479c8" aria-hidden="true"></span>
+              <h3>Product</h3>
+            </div>
+            <p>Decisions, specs, and launch notes for the product team — scoped so other teams don't see them.</p>
+          </article>
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#39876c" aria-hidden="true"></span>
+              <h3>Research</h3>
+            </div>
+            <p>Findings and references, visible only to the agents and tokens you allow.</p>
+          </article>
+          <article class="lp-ws-card">
+            <div class="lp-ws-card-top">
+              <span class="mem-org-color-dot" style="background:#bd7931" aria-hidden="true"></span>
+              <h3>Personal</h3>
+            </div>
+            <p>Your own preferences and notes — never mixed into team memory by accident.</p>
+          </article>
+        </div>
       </section>
 
-      <section class="helpv-card" id="lp-private" aria-labelledby="lp-private-title">
-        <h2 class="helpv-card-title" id="lp-private-title">Private by design</h2>
-        <div class="lp-security">
-          <div class="lp-security-row"><span>Private storage</span><span class="muted small">Content stays in a private bucket; downloads use short-lived presigned URLs.</span></div>
-          <div class="lp-security-row"><span>Scoped tokens</span><span class="muted small">API tokens are PBKDF2-hashed and scoped — read-only or read-write, with optional IP allowlists.</span></div>
-          <div class="lp-security-row"><span>Audit trail</span><span class="muted small">Every store, search, and delete is written to an audit log.</span></div>
-          <div class="lp-security-row"><span>Fail closed</span><span class="muted small">Unauthenticated requests are denied by default; admin routes need the admin session.</span></div>
+      <section class="lp-section" id="lp-private" aria-labelledby="lp-private-title" data-reveal>
+        <p class="lp-eyebrow">Trust</p>
+        <h2 class="lp-section-title" id="lp-private-title">Private by design</h2>
+        <div class="lp-security-grid">
+          <article class="lp-sec-card">
+            <h3>Private storage</h3>
+            <p>Content stays in a private bucket; downloads use short-lived presigned URLs.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Scoped tokens</h3>
+            <p>API tokens are hashed and scoped — read-only or read-write, with optional IP allowlists and workspace limits.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Audit trail</h3>
+            <p>Every store, search, and delete is written to an audit log.</p>
+          </article>
+          <article class="lp-sec-card">
+            <h3>Fail closed</h3>
+            <p>Unauthenticated requests are denied by default; admin routes need the admin session.</p>
+          </article>
         </div>
       </section>
 
-      <p class="helpv-foot muted small">Memex — one shared memory for every AI coding agent. Sign in to configure backends, manage tokens, and browse memories.</p>
+      <section class="lp-access-cta" aria-labelledby="lp-access-title" data-reveal>
+        <h2 class="lp-section-title" id="lp-access-title">Start with one shared memory</h2>
+        <p class="lp-lede">Sign in to configure backends, manage tokens and workspaces, and browse memories — or request access and an admin will review it.</p>
+        <div class="lp-cta-row">
+          <button type="button" class="btn btn--accent lp-cta" id="landing-signin-2">Sign in</button>
+          <button type="button" class="btn btn--ghost lp-cta" id="landing-signup-2">Request access</button>
+        </div>
+      </section>
+
+      <p class="lp-foot muted small">Memex — one shared memory for every AI coding agent.</p>
     </div>
   </section>
 
@@ -220,11 +297,7 @@
           <p id="dash-sub" class="dash-sub app-page__subtitle">Your shared memory workspace</p>
         </div>
         <button type="button" class="workspace-primary" id="store-memory-btn"><span aria-hidden="true">＋</span> New memory</button>
-        <div class="org-surface-context org-ui" hidden>
-          <span>Viewing</span>
-          <label class="org-context-label" for="org-dashboard-workspace">Workspace</label>
-          <select id="org-dashboard-workspace" class="select select--sm org-workspace-select" aria-label="Dashboard workspace"></select>
-        </div>
+        <label class="mem-org-surface-context" id="dash-org-context-wrap" hidden>Workspace <select class="select select--sm mem-org-context-select" id="dash-org-context" aria-label="Dashboard workspace"></select></label>
       </header>
       <div class="workspace-dashboard">
         <div class="today-main">
@@ -326,6 +399,27 @@
 
   <!-- Memories -->
   <div class="panel app-page" id="tab-memories">
+    <aside class="mem-library" id="mem-library" hidden aria-label="Memory library">
+      <header class="mem-library-head">
+        <div><p class="mem-library-eyebrow">LIBRARY</p><h3>Organize</h3></div>
+        <button type="button" class="btn btn--ghost btn--xs mem-library-close" id="mem-library-close" aria-label="Close memory library">Close</button>
+      </header>
+      <nav class="mem-org-locations" id="mem-org-locations" aria-label="Memory locations"></nav>
+      <section class="mem-library-section" aria-labelledby="mem-org-workspaces-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-workspaces-title">Workspaces</h4><button type="button" class="mem-library-icon" id="mem-org-workspace-create" aria-label="Create workspace">＋</button></div>
+        <nav class="mem-org-workspaces" id="mem-org-workspaces" aria-label="Workspaces"></nav>
+      </section>
+      <section class="mem-library-section" aria-labelledby="mem-org-views-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-views-title">Saved views</h4><button type="button" class="mem-library-icon" id="mem-org-view-create" aria-label="Save current view">＋</button></div>
+        <nav class="mem-org-views" id="mem-org-views" aria-label="Saved views"></nav>
+      </section>
+      <section class="mem-library-section" aria-labelledby="mem-org-tags-title">
+        <div class="mem-library-section-head"><h4 id="mem-org-tags-title">Pinned tags</h4></div>
+        <div class="mem-org-tags" id="mem-org-tags"></div>
+      </section>
+      <button type="button" class="mem-library-manage" id="mem-org-manage">Manage workspaces <span aria-hidden="true">→</span></button>
+    </aside>
+    <button type="button" class="mem-org-library-scrim" id="mem-org-library-scrim" hidden aria-label="Close memory library"></button>
     <div class="mem-page app-page__body" id="mem-page">
       <div id="mem-chrome">
       <header class="mem-page-heading app-page__header">
@@ -352,6 +446,10 @@
       <div class="mem-tools" role="search">
         <input type="search" id="mem-query" class="mem-search" placeholder="Search by meaning or keyword" autocomplete="off" aria-label="Search memories" />
         <div class="mem-filter-row">
+          <div class="mem-org-context" id="mem-org-context" hidden>
+            <button type="button" class="btn mem-library-open" id="mem-library-open" aria-controls="mem-library" aria-expanded="false">Library</button>
+            <select class="select" id="mem-org-context-select" aria-label="Current workspace"></select>
+          </div>
           <select id="mem-workspace" class="select mem-ws-filter" aria-label="Workspace"><option value="">Any workspace</option></select>
           <select id="mem-type" class="select" aria-label="Type"></select>
           <select id="mem-agent" class="select" aria-label="Agent"><option value="">Any agent</option></select>
@@ -379,13 +477,10 @@
               <option value="semantic">Meaning only</option>
             </select>
           </label>
-          <fieldset class="org-tag-filter org-ui" hidden>
-            <legend>Tag match</legend>
-            <span class="org-tag-match" role="group" aria-label="Match selected tags">
-              <button type="button" id="mem-tag-match-any" class="is-selected" aria-pressed="true" data-tag-match="any">Any</button>
-              <button type="button" id="mem-tag-match-all" aria-pressed="false" data-tag-match="all">All</button>
-            </span>
-          </fieldset>
+          <fieldset class="mem-org-tag-match" id="mem-org-tag-match" hidden><legend>Match tags</legend>
+          <button type="button" data-tag-match="any" aria-pressed="true">Any</button>
+          <button type="button" data-tag-match="all" aria-pressed="false">All</button>
+        </fieldset>
           <label>Show
             <select id="mem-page-size" class="select">
               <option value="10">10 per page</option>
@@ -396,43 +491,13 @@
           </label>
         </div>
         <div id="mem-filter-chips" class="filter-chips" aria-live="polite"></div>
+        <div class="mem-org-feedback" id="mem-org-feedback" hidden><p id="mem-org-status" role="status" aria-live="polite"></p><button type="button" class="btn" id="mem-org-retry" hidden>Try loading workspaces again</button></div>
       </div>
       <div id="mem-progress" class="progress hidden" aria-hidden="true"><div class="progress-bar"></div></div>
       <p id="mem-status" class="mem-status" aria-live="polite"></p>
-      <div class="org-bulk-bar org-ui" id="org-bulk-bar" role="region" aria-label="Bulk organization actions" hidden>
-        <strong id="org-bulk-count">0 memories selected</strong>
-        <button type="button" data-org-action="bulk-move">Move to…</button>
-        <button type="button" data-org-action="bulk-unassign">Unassign</button>
-        <button type="button" data-org-action="bulk-tags">Add tags…</button>
-        <button type="button" data-org-action="bulk-archive">Archive</button>
-        <button type="button" data-org-action="bulk-unarchive">Unarchive</button>
-        <button type="button" class="org-bulk-more" data-org-action="bulk-more">More actions</button>
-        <span class="org-bulk-note">Selection clears when workspace or filters change</span>
-        <p class="org-bulk-errors" id="org-bulk-errors" hidden></p>
-      </div>
 
       <div class="mem-main" id="mem-body">
-        <aside class="org-library org-ui" id="org-library" aria-label="Memory library" hidden>
-          <div class="org-library-head">
-            <div><p class="org-eyebrow">LIBRARY</p><h3>Organize</h3></div>
-            <button type="button" class="btn btn--ghost btn--xs org-mobile-close" id="org-library-close" aria-label="Close library">Close</button>
-          </div>
-          <nav class="org-nav" id="org-nav-locations" aria-label="Memory locations"></nav>
-          <div class="org-section-head"><span>WORKSPACES</span><button type="button" class="org-icon-action" id="org-workspace-create" aria-label="Create workspace" data-org-action="workspace-create">＋</button></div>
-          <nav class="org-nav" id="org-nav-workspaces" aria-label="Workspaces"></nav>
-          <div class="org-section-head"><span>SAVED VIEWS</span><button type="button" class="org-icon-action" id="org-view-create" aria-label="Save current view" data-org-action="view-create">＋</button></div>
-          <nav class="org-nav" id="org-nav-views" aria-label="Saved views"></nav>
-          <div class="org-section-head"><span>PINNED TAGS</span></div>
-          <div class="org-pinned-tags" id="org-pinned-tags"></div>
-          <button type="button" class="org-manage" id="org-workspace-manage" data-org-action="workspace-manage">Manage workspaces <span aria-hidden="true">→</span></button>
-        </aside>
         <div class="mem-feed">
-          <div class="org-context-bar org-ui" hidden>
-            <button type="button" class="org-mobile-open" id="org-library-open" aria-controls="org-library" aria-expanded="false">☰ <span>Library</span></button>
-            <label class="org-context-label" for="org-current-workspace">Workspace</label>
-            <select id="org-current-workspace" class="select select--sm org-workspace-select" aria-label="Active workspace"></select>
-            <span class="org-context-count" id="org-context-count"></span>
-          </div>
           <div id="mem-list" class="mem-list" role="list" aria-label="Memory list"></div>
           <div class="mem-pager" id="mem-pager" role="group" aria-label="Pages" hidden>
             <button type="button" class="btn" id="mem-page-first" aria-label="First page">«</button>
@@ -443,11 +508,7 @@
           </div>
         </div>
         <div class="mem-graph-pane hidden" id="mem-graph-pane">
-          <div class="org-surface-context org-ui" hidden>
-            <span>Graph context</span>
-            <label class="org-context-label" for="org-graph-workspace">Workspace</label>
-            <select id="org-graph-workspace" class="select select--sm org-workspace-select" aria-label="Graph workspace"></select>
-          </div>
+          <label class="mem-org-surface-context" id="graph-org-context-wrap" hidden>Workspace <select class="select select--sm mem-org-context-select" id="graph-org-context" aria-label="Graph workspace"></select></label>
           <p id="mem-graph-status" class="memv-graph-status muted small" aria-live="polite"></p>
           <div id="mem-graph" class="mem-graph"></div>
         </div>
@@ -456,10 +517,18 @@
 
       <div class="mem-bulk-bar" id="mem-bulk-bar" role="region" aria-label="Selected memories" hidden>
         <strong id="mem-bulk-count"></strong>
+        <span class="mem-org-bulkbar" id="mem-org-bulkbar" hidden>
+          <button type="button" class="btn" id="mem-org-bulk-move">Move to…</button>
+          <button type="button" class="btn" id="mem-org-bulk-tags">Tags…</button>
+          <button type="button" class="btn" id="mem-org-bulk-archive">Archive</button>
+          <button type="button" class="btn" id="mem-org-bulk-unarchive">Restore</button>
+          <button type="button" class="btn" id="mem-org-bulk-retry" hidden>Retry failed</button>
+        </span>
         <button type="button" class="btn" id="mem-bulk-edit">Edit tags or scope</button>
         <button type="button" class="btn" id="mem-bulk-archive">Archive</button>
         <button type="button" class="btn" id="mem-bulk-delete">Delete</button>
         <button type="button" class="workspace-link" id="mem-bulk-cancel">Cancel</button>
+        <p id="mem-org-bulk-status" role="status" aria-live="polite"></p>
       </div>
 
       <button type="button" class="mem-scrim" id="mem-scrim" tabindex="-1" aria-hidden="true"></button>
@@ -505,6 +574,23 @@
           </div>
         </div>
       </aside>
+    </div>
+  </div>
+
+  <!-- Workspaces -->
+  <div class="panel app-page" id="tab-workspaces">
+    <div class="wsv app-page__body">
+      <header class="app-page__header">
+        <div class="app-page__lead">
+          <h2 class="app-page__title">Workspaces</h2>
+          <p class="app-page__subtitle">Group memories by project or team. Drag a memory onto a workspace in the Memories library to move it.</p>
+        </div>
+        <div class="app-page__actions">
+          <button type="button" class="btn btn--ghost app-page__secondary" id="ws-page-refresh">Refresh</button>
+          <button type="button" class="btn btn--accent app-page__secondary" id="ws-page-create">New workspace</button>
+        </div>
+      </header>
+      <div id="ws-page-body" class="ws-page-body"></div>
     </div>
   </div>
 
@@ -724,13 +810,13 @@
           <label class="field-label" for="store-scope">Scope</label>
           <div class="field-control"><select id="store-scope" class="select"></select></div>
         </div>
+        <div class="field mem-org-store-field" id="store-org-workspace-wrap" hidden>
+          <label class="field-label" for="store-org-workspace">Workspace</label>
+          <div class="field-control"><select id="store-org-workspace" class="select mem-org-context-select" aria-label="Store memory in workspace"></select></div>
+        </div>
         <div class="field">
           <label class="field-label" for="store-tags">Tags</label>
           <div class="field-control"><input id="store-tags" type="text" placeholder="comma, separated" /></div>
-        </div>
-        <div class="field org-ui" hidden>
-          <label class="field-label" for="store-workspace">Workspace</label>
-          <div class="field-control"><select id="store-workspace" class="select org-workspace-select"><option value="">Unassigned</option></select></div>
         </div>
         <div class="field">
           <label class="field-label" for="store-agent">Agent</label>
@@ -818,6 +904,15 @@
             <option value="never">Never</option>
           </select>
         </label>
+      </div>
+      <div class="mem-org-access-fields" id="tok-edit-org-access" hidden>
+        <label class="tokv-field"><span class="tokv-label">Workspace access</span>
+          <select class="tokv-input tokv-select select" id="tok-edit-workspace-access"><option value="all">All workspaces</option><option value="selected">Selected workspaces</option></select>
+        </label>
+        <label class="tokv-field"><span class="tokv-label">Allowed workspaces</span>
+          <select class="tokv-input tokv-select select mem-org-multiselect" id="tok-edit-allowed-workspaces" multiple size="4" aria-describedby="tok-edit-workspace-preview"></select>
+        </label>
+        <p class="tokv-help muted small" id="tok-edit-workspace-preview" role="status" aria-live="polite"></p>
       </div>
       <label class="tokv-field">
         <span class="tokv-label">Scopes</span>
@@ -974,37 +1069,62 @@
   <!-- Login gate: visible by default (first paint is the lock screen).
        Hidden only after /api/me confirms open mode or a valid session. -->
   <div class="login hidden" id="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-title">
-    <div class="login-card">
+    <div class="lp-aurora" aria-hidden="true">
+      <span class="lp-blob lp-blob--a"></span>
+      <span class="lp-blob lp-blob--b"></span>
+      <span class="lp-blob lp-blob--c"></span>
+    </div>
+    <div class="login-card login-card--split">
       <button type="button" class="login-dismiss" id="login-dismiss" title="Back to overview" aria-label="Back to overview">✕</button>
-      <div class="login-brand">
-        <span class="brand-mark" aria-hidden="true">
-          <img src="/static/logo.svg" width="44" height="44" alt="" class="brand-logo brand-logo--login" />
-        </span>
-        <div class="brand-text">
-          <h1 class="brand-title">Memex</h1>
-          <p id="login-title">Admin sign in</p>
-          <p class="login-hint muted small">Production requires your MEMORY_ADMIN_PASSWORD.</p>
-        </div>
+      <div class="login-story">
+        <p class="lp-eyebrow">Memex</p>
+        <h2 class="login-story-title">Your agents remember everything.</h2>
+        <pre class="login-term" aria-hidden="true">$ codex — fresh session
+memory_search("jwt signing")
+→ Use JWT RS256 (decision)
+  RS256 with rotating keys…</pre>
+        <p class="muted small">Decisions, facts &amp; preferences — searchable from every tool, stored as real <code>.md</code> files.</p>
       </div>
-      <form id="login-form" class="login-form">
-        <label class="login-field">
-          <span>Username</span>
-          <input id="login-username" type="text" autocomplete="username" placeholder="admin" />
-        </label>
-        <label class="login-field">
-          <span>Password</span>
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
-        </label>
-        <label class="login-field hidden" id="login-token-field">
-          <span>API token</span>
-          <input id="login-token" type="text" autocomplete="off" placeholder="mem_…" />
-        </label>
-        <label class="login-toggle muted small">
-          <input type="checkbox" id="login-use-token" /> Sign in with an API token instead
-        </label>
-        <div id="login-error" class="status-err hidden"></div>
-        <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
-      </form>
+      <div class="login-main">
+        <div class="login-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <img src="/static/logo.svg" width="40" height="40" alt="" class="brand-logo brand-logo--login" />
+          </span>
+          <div class="brand-text">
+            <h1 class="brand-title" id="login-title">Agent Memory</h1>
+            <p>One sign-in for every tool.</p>
+          </div>
+        </div>
+        <div class="users-tabs login-mode-tabs" role="tablist" aria-label="Sign-in method">
+          <button type="button" class="users-tab is-on" id="login-tab-password" data-login-mode="password" role="tab" aria-selected="true" aria-controls="login-panel-password">Password</button>
+          <button type="button" class="users-tab" id="login-tab-token" data-login-mode="token" role="tab" aria-selected="false" aria-controls="login-panel-token">Agent token</button>
+        </div>
+        <form id="login-form" class="login-form">
+          <div id="login-panel-password" role="tabpanel" aria-labelledby="login-tab-password">
+            <label class="login-field">
+              <span>Username</span>
+              <input id="login-username" type="text" autocomplete="username" placeholder="admin" />
+            </label>
+            <label class="login-field">
+              <span>Password</span>
+              <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+            </label>
+          </div>
+          <div id="login-panel-token" role="tabpanel" aria-labelledby="login-tab-token" hidden>
+            <label class="login-field">
+              <span>API token</span>
+              <input id="login-token" type="text" autocomplete="off" placeholder="mem_…" />
+            </label>
+            <p class="login-hint muted small">Scoped token from Users → Tokens. Access stays limited to its scopes.</p>
+          </div>
+          <label class="login-toggle muted small">
+            <input type="checkbox" id="login-use-token" class="sr-only" tabindex="-1" aria-hidden="true" /> Sign in with an API token instead
+          </label>
+          <div id="login-error" class="status-err hidden"></div>
+          <button type="submit" class="btn btn--accent login-submit" id="login-submit">Sign in</button>
+        </form>
+        <p class="login-foot muted small">Admin password or API token · HttpOnly session</p>
+      </div>
     </div>
   </div>
 
@@ -1034,6 +1154,17 @@
         <span class="arv-cred-k">memories</span><code class="arv-cred-v" id="arv-person-mem"></code>
         <span class="arv-cred-k">created</span><code class="arv-cred-v" id="arv-person-created"></code>
       </div>
+      <fieldset class="mem-org-access-fields" id="arv-person-org-access" hidden>
+        <legend class="arv-label">Organization access</legend>
+        <label class="arv-check"><input type="checkbox" id="arv-person-workspace-manage" /> Manage workspaces</label>
+        <label class="arv-check"><input type="checkbox" id="arv-person-tag-manage" /> Manage tags</label>
+        <label class="arv-label" for="arv-person-workspace-access">Workspace access</label>
+        <select class="arv-input" id="arv-person-workspace-access"><option value="all">All workspaces</option><option value="selected">Selected workspaces</option></select>
+        <label class="arv-label" for="arv-person-workspaces">Allowed workspaces</label>
+        <select class="arv-input mem-org-multiselect" id="arv-person-workspaces" multiple size="4" aria-describedby="arv-person-workspace-preview"></select>
+        <p class="mem-org-access-preview" id="arv-person-workspace-preview" role="status" aria-live="polite"></p>
+        <button type="button" class="btn btn--ghost btn--xs" id="arv-person-org-save">Save organization access</button>
+      </fieldset>
       <div class="arv-field">
         <input class="arv-input" id="arv-person-note-input" type="text" placeholder="edit note — what is this account for?" aria-label="Account note" />
         <button type="button" class="btn btn--ghost btn--xs" id="arv-person-note-save">Save note</button>
@@ -1091,18 +1222,16 @@
           </div>
           <p class="arv-role-field__hint" id="user-create-role-hint" aria-live="polite">Read and search memories only.</p>
         </div>
-        <div class="org-ui" hidden>
-          <label class="arv-check"><input type="checkbox" id="user-create-workspace-manage" /> workspace:manage</label>
-          <label class="arv-check"><input type="checkbox" id="user-create-tag-manage" /> tag:manage</label>
+        <fieldset class="mem-org-access-fields" id="user-create-org-access" hidden>
+          <legend class="arv-label">Organization access</legend>
+          <label class="arv-check"><input type="checkbox" class="user-create-permission" value="workspace:manage" /> Manage workspaces</label>
+          <label class="arv-check"><input type="checkbox" class="user-create-permission" value="tag:manage" /> Manage tags</label>
           <label class="arv-label" for="user-create-workspace-access">Workspace access</label>
-          <select class="arv-input" id="user-create-workspace-access">
-            <option value="all" selected>All workspaces</option>
-            <option value="selected">Selected workspaces</option>
-          </select>
-          <label class="arv-label" for="user-create-allowed-workspaces">Allowed workspaces</label>
-          <input class="arv-input" id="user-create-allowed-workspaces" type="text" placeholder="comma-separated slugs" />
-          <p class="arv-role-field__hint" id="user-create-org-preview">Effective: all workspaces.</p>
-        </div>
+          <select class="arv-input" id="user-create-workspace-access"><option value="selected" selected>Selected workspaces</option><option value="all">All workspaces</option></select>
+          <label class="arv-label" for="user-create-workspaces">Allowed workspaces</label>
+          <select class="arv-input mem-org-multiselect" id="user-create-workspaces" multiple size="4" aria-describedby="user-create-workspace-preview"></select>
+          <p class="mem-org-access-preview" id="user-create-workspace-preview" role="status" aria-live="polite"></p>
+        </fieldset>
         <label class="arv-label" for="user-create-note">Note</label>
         <input class="arv-input" id="user-create-note" type="text" placeholder="optional — why this account exists" />
         <label class="arv-label" for="user-create-pw">Password</label>
@@ -1210,6 +1339,14 @@
           <label class="side-choice"><input type="radio" name="tok-access" value="all" /><span><b>All memories</b><small>Everything on this server</small></span></label>
         </div>
       </fieldset>
+      <div class="side-field" id="tok-org-access" hidden>
+        <label class="side-field"><span>Which workspaces can it use?</span>
+          <select id="tok-workspace-access" class="select"><option value="selected" selected>Only the ones I pick</option><option value="all">All workspaces</option></select>
+        </label>
+        <select id="tok-allowed-workspaces" multiple size="5" aria-label="Workspaces it can use" aria-describedby="tok-workspace-preview"></select>
+        <small>Hold Ctrl or ⌘ to pick more than one.</small>
+        <p id="tok-workspace-preview" class="side-notice" role="status" aria-live="polite"></p>
+      </div>
       <label class="side-field"><span>Expires after</span>
         <select id="tok-expiry" class="select">
           <option value="7">7 days</option>
@@ -1230,20 +1367,6 @@
         <label class="side-field"><span>Only these projects</span>
           <input type="text" id="tok-projects" placeholder="Separate with commas. Empty means any." />
         </label>
-                <div class="org-ui" hidden>
-                  <label class="tokv-field">
-                    <span class="tokv-label">Workspace access</span>
-                    <select class="tokv-input tokv-select select" id="tok-workspace-access">
-                      <option value="all" selected>All workspaces</option>
-                      <option value="selected">Selected workspaces</option>
-                    </select>
-                  </label>
-                  <label class="tokv-field" id="tok-allowed-workspaces-field">
-                    <span class="tokv-label">Allowed workspaces</span>
-                    <input type="text" class="tokv-input input" id="tok-allowed-workspaces" placeholder="comma-separated slugs" />
-                  </label>
-                  <p class="tokv-help muted small" id="tok-org-preview">Effective: all workspaces, no management scopes.</p>
-                </div>
         <label class="side-field"><span>Only these tags</span>
           <input type="text" id="tok-tags" placeholder="Separate with commas. Empty means any." />
         </label>
@@ -1296,6 +1419,20 @@
         <div id="review-content"></div>
       </div>
     </div>
+  </dialog>
+  <dialog class="mem-org-dialog" id="mem-org-dialog" aria-labelledby="mem-org-dialog-title">
+    <form method="dialog" class="mem-org-dialog-form" id="mem-org-dialog-form">
+      <div class="mem-org-dialog-head">
+        <h2 id="mem-org-dialog-title">Organization</h2>
+        <button type="button" class="mem-org-dialog-close" id="mem-org-dialog-x" aria-label="Close">✕</button>
+      </div>
+      <div id="mem-org-dialog-content" class="mem-org-dialog-content"></div>
+      <p id="mem-org-dialog-status" class="mem-org-dialog-status" role="status" aria-live="polite"></p>
+      <div class="mem-org-dialog-actions">
+        <button type="button" class="btn btn--ghost" id="mem-org-dialog-cancel">Cancel</button>
+        <button type="submit" class="btn btn--accent" id="mem-org-dialog-submit">Save</button>
+      </div>
+    </form>
   </dialog>
   <script src="/static/app.js?v=20261006" defer></script>
   <script src="/static/product-ui.js?v=20261006" defer></script>

@@ -100,11 +100,14 @@ def get_db() -> Any:
         return _client[_db_name]
 
 
-def ensure_once(name: str, fn: Callable[[Any], None]) -> Any:
+def ensure_once(
+    name: str, fn: Callable[[Any], None], *, raise_on_error: bool = False
+) -> Any:
     """Run ``fn(db)`` (indexes, one-shot migration) once per process per client.
 
-    A failure is logged and retried on the next call rather than raised, so a
-    transient index error never takes a request down.
+    By default a failure is logged and retried on the next call rather than
+    raised. Security-sensitive state stores may set ``raise_on_error`` when
+    successful setup (such as a TTL index) is required for their invariants.
     """
     db = get_db()
     if name in _done:
@@ -113,6 +116,8 @@ def ensure_once(name: str, fn: Callable[[Any], None]) -> Any:
         fn(db)
     except Exception:  # noqa: BLE001
         log.warning("mongo_db: setup %s failed", name, exc_info=True)
+        if raise_on_error:
+            raise
         return db
     _done.add(name)
     return db

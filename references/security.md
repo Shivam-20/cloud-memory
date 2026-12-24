@@ -39,6 +39,30 @@ content agents write. Read this before deploying it shared or on a server.
 - After **5** failures in **15 minutes**, `/api/login` returns **429**.
 - A wrong password returns **401** (`{"ok": false, "error": …}`), not 200.
 
+## Shared throttles and metrics (multi-process)
+
+When MongoDB is configured, throttle and metric state is shared across every
+server process/instance that points at the same database:
+
+| State | Collection | Retention |
+| --- | --- | --- |
+| API rate limit (`MEMORY_RATE_LIMIT_PER_MIN`) | `http_rate_limits` | TTL index, expires shortly after each minute bucket |
+| Login failures (5 / 15 min) and signup attempts (5 / 15 min) | `auth_throttles` | TTL index, expires after the window |
+| `/metrics` and `/api/metrics` counters/histograms | `http_metrics` | Durable; labels bounded to route templates (`{id}`), fixed methods/statuses |
+
+- The API limiter uses fixed UTC-aligned 60-second buckets with atomic
+  conditional updates (not a rolling window), so the quota holds across workers.
+- **Fail closed:** if Mongo is configured but unreachable, or the TTL indexes
+  cannot be created, requests that need a throttle decision return **503**
+  (`code: mongo_unavailable`) instead of being let through unmetered. Login and
+  signup fail the same way. Operational response: restore Mongo connectivity
+  (Atlas status, Network Access allowlist, credentials in `creds.db`); there is
+  no switch to bypass limiting.
+- Metric writes are best-effort: a Mongo write failure never fails a request,
+  and scrapes fall back to the process-local counters if Mongo can't be read.
+- Without Mongo (local dev/tests), all three stay in process memory and reset
+  on restart.
+
 ## Session secret
 
 - Session cookies are HMAC-signed with
@@ -202,7 +226,8 @@ When exposing the web UI (`memory ui --host 0.0.0.0`) or via a reverse proxy:
   secret — it is the pepper for the session cookie. Rotate it by changing the
   password.
 - **Login rate limiting:** failed logins are tracked per IP (5 failures in 15
-  minutes → HTTP 429). This is in-memory and resets on restart.
+  minutes → HTTP 429). With Mongo configured this is shared across processes
+  and survives restarts (`auth_throttles`); see "Shared throttles and metrics".
 - **Search regex fallback:** backends without `$text` (e.g. mongomock) fall
   back to a case-insensitive regex scan. The query is `re.escape`d and capped
   at 200 chars so a hostile query cannot inject a catastrophic regex.

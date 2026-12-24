@@ -81,6 +81,6 @@ def test_memories_list_with_side_panel() -> None:
     # Every id the script looks up on this page exists exactly once.
     for name in ("mem-workspace", "mem-agent", "mem-days", "mem-scope", "mem-mode", "mem-clear",
                  "mem-history", "mem-priority", "mem-meta-toggle", "mem-raw-toggle", "mem-delete",
-                 "mem-link-add", "mem-inline-save", "mem-bulk-archive", "org-library", "org-bulk-bar"):
+                 "mem-link-add", "mem-inline-save", "mem-bulk-archive", "mem-library", "mem-org-bulkbar"):
         assert html.count(f'id="{name}"') == 1, name
     assert 'searching ? "Best matches" : memoryDayLabel(r.created_at)' in js
