@@ -1,0 +1,907 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Memex — Home page, ten directions</title>
+  <link rel="stylesheet" href="sample-home-directions.css?v=1" />
+</head>
+<body data-dir="01">
+
+  <div class="dbar">
+    <strong class="dbar-title">Memex · Home page <span>10 directions</span></strong>
+    <div class="dchips" role="group" aria-label="Home page direction">
+      <button type="button" data-v="01" aria-pressed="true"><b>01</b> Relay</button>
+      <button type="button" data-v="02" aria-pressed="false"><b>02</b> Product shot</button>
+      <button type="button" data-v="03" aria-pressed="false"><b>03</b> Connect</button>
+      <button type="button" data-v="04" aria-pressed="false"><b>04</b> Ledger</button>
+      <button type="button" data-v="05" aria-pressed="false"><b>05</b> Terminal</button>
+      <button type="button" data-v="06" aria-pressed="false"><b>06</b> File card</button>
+      <button type="button" data-v="07" aria-pressed="false"><b>07</b> Timeline</button>
+      <button type="button" data-v="08" aria-pressed="false"><b>08</b> Bento</button>
+      <button type="button" data-v="09" aria-pressed="false"><b>09</b> Poster</button>
+      <button type="button" data-v="10" aria-pressed="false"><b>10</b> Ask</button>
+    </div>
+    <div class="dnav">
+      <button type="button" id="dprev" aria-label="Previous direction">←</button>
+      <button type="button" id="dnext" aria-label="Next direction">→</button>
+    </div>
+    <p class="dnote" id="dnote"></p>
+  </div>
+
+  <main>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       01 · RELAY — story-led: one agent saves, another finds.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v01" id="v01" aria-label="Direction 01: Relay">
+    <header class="wrap v01-bar">
+      <span class="v01-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Memex</span>
+      <nav class="v01-links" aria-label="On this page"><a href="#v01-how">How it works</a><a href="#v01-ws">Workspaces</a><a href="#v01-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v01-hero">
+      <div class="v01-copy">
+        <p class="v01-kicker">Shared memory for AI tools</p>
+        <h1>Your AI tools forget. <em>Memex remembers.</em></h1>
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <div class="v01-relay" role="img" aria-label="Example: Claude Code saves a decision on Monday, and Codex finds it in a new session on Thursday.">
+        <div class="v01-msg">
+          <p class="v01-who"><b>Claude Code</b><span>Monday</span></p>
+          <div class="v01-bubbles"><p>We're signing tokens with RS256 so we can rotate keys.</p><p class="v01-reply">Saved that decision and the reason.</p></div>
+        </div>
+        <div class="v01-file"><span class="v01-tag">Decision</span><p><b>Use RS256 for tokens</b><span>Kept as a Markdown file</span></p></div>
+        <div class="v01-msg">
+          <p class="v01-who"><b>Codex</b><span>Thursday, new session</span></p>
+          <div class="v01-bubbles"><p>How do we sign tokens here?</p><p class="v01-reply">RS256, chosen so keys can be rotated.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <section class="v01-part" id="v01-how">
+      <div class="wrap">
+        <p class="v01-rubric">How it works</p>
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v01-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v01-grid v01-grid--3">
+          <article class="v01-card"><span class="v01-n" aria-hidden="true">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v01-card"><span class="v01-n" aria-hidden="true">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v01-card"><span class="v01-n" aria-hidden="true">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v01-part" id="v01-ws">
+      <div class="wrap">
+        <p class="v01-rubric">Workspaces</p>
+        <h2>Keep each project's memory separate</h2>
+        <p class="v01-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v01-grid v01-grid--3">
+          <article class="v01-card v01-card--ws"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v01-card v01-card--ws"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v01-card v01-card--ws"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v01-part" id="v01-priv">
+      <div class="wrap">
+        <p class="v01-rubric">Privacy</p>
+        <h2>Private unless you say otherwise</h2>
+        <div class="v01-grid v01-grid--2">
+          <article class="v01-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v01-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v01-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v01-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v01-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v01-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       02 · PRODUCT SHOT — product-led: centered promise + app preview.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v02" id="v02" aria-label="Direction 02: Product shot" hidden>
+    <header class="wrap v02-bar">
+      <span class="v02-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Memex</span>
+      <nav class="v02-links" aria-label="On this page"><a href="#v02-how">How it works</a><a href="#v02-ws">Workspaces</a><a href="#v02-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v02-hero">
+      <p class="v02-kicker">The memory layer for your agents</p>
+      <h1>One memory for all your AI tools</h1>
+      <p class="lead">Decisions, facts and preferences from every agent, in one place you can search, edit and trust.</p>
+      <div class="cta cta--center">
+        <button type="button" class="btn btn-p demo">Request access</button>
+        <button type="button" class="btn btn-s demo">Sign in</button>
+      </div>
+    </div>
+
+    <div class="wrap v02-shot-wrap">
+      <div class="v02-shot" role="img" aria-label="Preview of the Memories page with example search results">
+        <div class="v02-top">
+          <span class="v02-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>Dashboard</span><b>Memories</b><span>Workspaces</span><span>Audit</span>
+        </div>
+        <div class="v02-in">
+          <div class="v02-find">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17" stroke-linecap="round"/></svg>
+            how do we sign tokens
+            <span class="v02-find-tag">semantic + keyword</span>
+          </div>
+          <ul class="v02-results">
+            <li>
+              <div class="v02-res-head"><b>Use <mark>RS256</mark> to <mark>sign tokens</mark></b><span class="badge b-decision">Decision</span></div>
+              <p>Chosen so keys can be rotated without signing everyone out.</p>
+              <span class="v02-meta">product · saved by Claude Code · 2 days ago</span>
+            </li>
+            <li>
+              <div class="v02-res-head"><b>Tokens expire after one hour</b><span class="badge b-fact">Fact</span></div>
+              <p>Agents refresh them automatically.</p>
+              <span class="v02-meta">product · saved by Cursor · 1 week ago</span>
+            </li>
+            <li>
+              <div class="v02-res-head"><b>Rotate signing keys every quarter</b><span class="badge b-task">Task</span></div>
+              <p>Next one is due in March.</p>
+              <span class="v02-meta">product · saved by Codex · 3 weeks ago</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <section class="v02-part" id="v02-how">
+      <div class="wrap">
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v02-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v02-grid v02-grid--3">
+          <article class="v02-card"><span class="v02-n" aria-hidden="true">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v02-card"><span class="v02-n" aria-hidden="true">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v02-card"><span class="v02-n" aria-hidden="true">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v02-part" id="v02-ws">
+      <div class="wrap">
+        <h2>Keep each project's memory separate</h2>
+        <p class="v02-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v02-grid v02-grid--3">
+          <article class="v02-card v02-ws"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v02-card v02-ws"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v02-card v02-ws"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v02-part" id="v02-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v02-grid v02-grid--2">
+          <article class="v02-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v02-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v02-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v02-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v02-end">
+      <div class="wrap">
+        <h2>See what your agents already know</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v02-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       03 · CONNECT — connection-led: pick your app, see exact steps.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v03" id="v03" aria-label="Direction 03: Connect" hidden>
+    <header class="wrap v03-bar">
+      <span class="v03-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Memex</span>
+      <nav class="v03-links" aria-label="On this page"><a href="#v03-how">What you get</a><a href="#v03-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v03-hero">
+      <div class="v03-copy">
+        <p class="v03-kicker">Connect in about a minute</p>
+        <h1>Give your AI tools a shared memory</h1>
+        <p class="lead">Connect once. After that, anything one tool saves, the others can find.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+        <p class="v03-note">You need an account to finish connecting.</p>
+      </div>
+      <div class="v03-connect">
+        <p class="v03-connect-title">Connect your app</p>
+        <div class="v03-apps" role="group" aria-label="Choose an app">
+          <button type="button" data-s3="claude" aria-pressed="true">Claude</button>
+          <button type="button" data-s3="chatgpt" aria-pressed="false">ChatGPT</button>
+          <button type="button" data-s3="code" aria-pressed="false">Claude Code</button>
+        </div>
+        <div class="v03-panel" data-s3-panel="claude">
+          <ol class="v03-steps">
+            <li><span class="v03-n" aria-hidden="true">1</span><div><b>Add a custom connector</b><p>Open Claude's connector settings and choose to add one.</p></div></li>
+            <li><span class="v03-n" aria-hidden="true">2</span><div><b>Paste this address</b><div class="v03-code"><code>https://llmcontext.duckdns.org/api/mcp</code><button type="button" class="v03-copy" data-copy="https://llmcontext.duckdns.org/api/mcp">Copy</button></div></div></li>
+            <li><span class="v03-n" aria-hidden="true">3</span><div><b>Sign in with your Memex account</b><p>Approve the connector once. Done.</p></div></li>
+          </ol>
+        </div>
+        <div class="v03-panel" data-s3-panel="chatgpt" hidden>
+          <ol class="v03-steps">
+            <li><span class="v03-n" aria-hidden="true">1</span><div><b>Create a custom app and choose OAuth</b><p>Add it in ChatGPT's app settings.</p></div></li>
+            <li><span class="v03-n" aria-hidden="true">2</span><div><b>Paste this address</b><div class="v03-code"><code>https://llmcontext.duckdns.org/api/mcp</code><button type="button" class="v03-copy" data-copy="https://llmcontext.duckdns.org/api/mcp">Copy</button></div></div></li>
+            <li><span class="v03-n" aria-hidden="true">3</span><div><b>Sign in with your Memex account</b><p>Approve the connector once. Done.</p></div></li>
+          </ol>
+        </div>
+        <div class="v03-panel" data-s3-panel="code" hidden>
+          <ol class="v03-steps">
+            <li><span class="v03-n" aria-hidden="true">1</span><div><b>Run this in your terminal</b><div class="v03-code"><code>claude mcp add --transport http memory https://llmcontext.duckdns.org/api/mcp</code><button type="button" class="v03-copy" data-copy="claude mcp add --transport http memory https://llmcontext.duckdns.org/api/mcp">Copy</button></div></div></li>
+            <li><span class="v03-n" aria-hidden="true">2</span><div><b>Type /mcp and sign in</b><p>Pick the memory server and approve it in the browser.</p></div></li>
+          </ol>
+        </div>
+      </div>
+    </div>
+
+    <section class="v03-part" id="v03-how">
+      <div class="wrap">
+        <h2>What you get</h2>
+        <div class="v03-plain">
+          <div><h3>Real files</h3><p>Every memory is Markdown you can read, export or move.</p></div>
+          <div><h3>Search that understands you</h3><p>Find things by meaning, not just exact words.</p></div>
+          <div><h3>Separate workspaces</h3><p>Keep projects apart and limit who sees what.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="v03-part" id="v03-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v03-grid v03-grid--2">
+          <article class="v03-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v03-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v03-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v03-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v03-end">
+      <div class="wrap">
+        <h2>Ready to connect?</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v03-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       04 · LEDGER — warm ruled paper, serif, numbered ledger entries.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v04" id="v04" aria-label="Direction 04: Ledger" hidden>
+    <header class="wrap v04-bar">
+      <span class="v04-logo">Memex <em>ledger</em></span>
+      <nav class="v04-links" aria-label="On this page"><a href="#v04-how">How it works</a><a href="#v04-ws">Workspaces</a><a href="#v04-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v04-hero">
+      <div class="v04-entry">
+        <p class="v04-meta"><span>Entry 004 · Your AI tools</span><span>Shared memory</span></p>
+        <h1>Your AI tools forget.<br><em>Memex remembers.</em></h1>
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <aside class="v04-aside" aria-label="Example ledger entry">
+        <p class="v04-aside-tag">Sample ledger</p>
+        <dl class="v04-log">
+          <div><dt>Monday</dt><dd>Claude Code saves the decision: <em>“RS256 so we can rotate keys.”</em></dd></div>
+          <div><dt>Filed</dt><dd>Decision · Use RS256 for tokens · <span>product</span></dd></div>
+          <div><dt>Thursday</dt><dd>Codex, new session: <em>“How do we sign tokens here?”</em> → RS256, because keys rotate.</dd></div>
+        </dl>
+      </aside>
+    </div>
+
+    <section class="v04-part" id="v04-how">
+      <div class="wrap">
+        <p class="v04-kicker">§ 01 — How it works</p>
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v04-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v04-grid v04-grid--3">
+          <article class="v04-card"><span class="v04-n">01</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v04-card"><span class="v04-n">02</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v04-card"><span class="v04-n">03</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v04-part" id="v04-ws">
+      <div class="wrap">
+        <p class="v04-kicker">§ 02 — Workspaces</p>
+        <h2>Keep each project's memory separate</h2>
+        <p class="v04-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v04-grid v04-grid--3">
+          <article class="v04-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v04-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v04-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v04-part" id="v04-priv">
+      <div class="wrap">
+        <p class="v04-kicker">§ 03 — Privacy</p>
+        <h2>Private unless you say otherwise</h2>
+        <div class="v04-grid v04-grid--2">
+          <article class="v04-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v04-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v04-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v04-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v04-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v04-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       05 · TERMINAL — dark mono, the product as commands you already run.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v05" id="v05" aria-label="Direction 05: Terminal" hidden>
+    <header class="wrap v05-bar">
+      <span class="v05-logo"><span class="v05-prompt" aria-hidden="true">$</span> memex</span>
+      <nav class="v05-links" aria-label="On this page"><a href="#v05-how">--how</a><a href="#v05-ws">--workspaces</a><a href="#v05-priv">--privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v05-hero">
+      <div class="v05-copy">
+        <p class="v05-kicker"># Shared memory for your AI tools</p>
+        <h1>Your AI tools forget.<br><em>Memex remembers.</em></h1>
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <div class="v05-term" role="img" aria-label="Example terminal session: a decision is stored in one tool and found later from another.">
+        <div class="v05-term-bar"><span>claude-code — memory</span><span aria-hidden="true">● ● ●</span></div>
+        <pre class="v05-lines"><span class="v05-dim">mon</span> <span class="v05-accent">$</span> Claude Code: "We're signing tokens with RS256 so we can rotate keys."
+<span class="v05-dim">mon</span> <span class="v05-accent">$</span> memory store --type decision --tag auth
+<span class="v05-good">✓ saved  → product/use-rs256-for-tokens.md</span>
+
+<span class="v05-dim">thu</span> <span class="v05-accent">$</span> Codex: "How do we sign tokens here?"
+<span class="v05-dim">thu</span> <span class="v05-accent">$</span> memory search "sign tokens"
+<span class="v05-hl">→ RS256, chosen so keys can be rotated.</span></pre>
+      </div>
+    </div>
+
+    <section class="v05-part" id="v05-how">
+      <div class="wrap">
+        <p class="v05-kicker">## How it works</p>
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v05-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v05-grid v05-grid--3">
+          <article class="v05-card"><span class="v05-n">[1]</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v05-card"><span class="v05-n">[2]</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v05-card"><span class="v05-n">[3]</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v05-part" id="v05-ws">
+      <div class="wrap">
+        <p class="v05-kicker">## Workspaces</p>
+        <h2>Keep each project's memory separate</h2>
+        <p class="v05-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v05-grid v05-grid--3">
+          <article class="v05-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v05-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v05-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v05-part" id="v05-priv">
+      <div class="wrap">
+        <p class="v05-kicker">## Privacy</p>
+        <h2>Private unless you say otherwise</h2>
+        <div class="v05-grid v05-grid--2">
+          <article class="v05-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v05-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v05-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v05-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v05-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v05-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       06 · FILE CARD — one real archived memory as the hero artifact.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v06" id="v06" aria-label="Direction 06: File card" hidden>
+    <header class="wrap v06-bar">
+      <span class="v06-logo"><span class="v06-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></span>Memex</span>
+      <nav class="v06-links" aria-label="On this page"><a href="#v06-how">How it works</a><a href="#v06-ws">Workspaces</a><a href="#v06-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v06-hero">
+      <div class="v06-copy">
+        <p class="v06-kicker">A memory, as it is kept</p>
+        <h1>Your AI tools forget. <em>Memex remembers.</em></h1>
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <figure class="v06-file" aria-label="Example memory file">
+        <div class="v06-file-head"><span class="v06-file-tag">Decision</span><span class="v06-file-id">product/use-rs256-for-tokens.md</span></div>
+        <p class="v06-file-title">Use RS256 for tokens</p>
+        <p class="v06-file-body">Sign tokens with RS256 so we can rotate keys without signing people out.</p>
+        <dl class="v06-fields">
+          <div><dt>Why</dt><dd>Keys can be rotated without forcing re-login.</dd></div>
+          <div><dt>Saved by</dt><dd>Claude Code, Monday</dd></div>
+          <div><dt>Found by</dt><dd>Codex, Thursday, new session</dd></div>
+          <div><dt>Stored as</dt><dd>Markdown · product</dd></div>
+        </dl>
+        <figcaption>One real file — readable, exportable, yours.</figcaption>
+      </figure>
+    </div>
+
+    <section class="v06-part" id="v06-how">
+      <div class="wrap">
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v06-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v06-grid v06-grid--3">
+          <article class="v06-card"><span class="v06-n">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v06-card"><span class="v06-n">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v06-card"><span class="v06-n">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v06-part" id="v06-ws">
+      <div class="wrap">
+        <h2>Keep each project's memory separate</h2>
+        <p class="v06-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v06-grid v06-grid--3">
+          <article class="v06-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v06-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v06-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v06-part" id="v06-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v06-grid v06-grid--2">
+          <article class="v06-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v06-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v06-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v06-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v06-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v06-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       07 · TIMELINE — the week as a thread of saves and finds.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v07" id="v07" aria-label="Direction 07: Timeline" hidden>
+    <header class="wrap v07-bar">
+      <span class="v07-logo">Memex</span>
+      <nav class="v07-links" aria-label="On this page"><a href="#v07-how">How it works</a><a href="#v07-ws">Workspaces</a><a href="#v07-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v07-hero">
+      <div class="v07-copy">
+        <p class="v07-kicker">A shared memory across sessions</p>
+        <h1>Your AI tools forget. <em>Memex remembers.</em></h1>
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <ol class="v07-thread" aria-label="Example: one decision saved Monday and found Thursday">
+        <li class="v07-ev"><span class="v07-dot" aria-hidden="true"></span><p class="v07-when">Monday</p><article class="v07-ev-card"><p class="v07-ev-who">Claude Code</p><p>“We're signing tokens with RS256 so we can rotate keys.”</p><p class="v07-ev-act">Saved as a decision, with the reason.</p></article></li>
+        <li class="v07-ev"><span class="v07-dot v07-dot--fill" aria-hidden="true"></span><p class="v07-when">In between</p><article class="v07-ev-card"><p class="v07-ev-who">The file</p><p><b>Use RS256 for tokens</b> — a Markdown file in product.</p></article></li>
+        <li class="v07-ev"><span class="v07-dot" aria-hidden="true"></span><p class="v07-when">Thursday, new session</p><article class="v07-ev-card"><p class="v07-ev-who">Codex</p><p>“How do we sign tokens here?”</p><p class="v07-ev-act">Found it: RS256, because keys rotate.</p></article></li>
+      </ol>
+    </div>
+
+    <section class="v07-part" id="v07-how">
+      <div class="wrap">
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v07-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v07-grid v07-grid--3">
+          <article class="v07-card"><span class="v07-n">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v07-card"><span class="v07-n">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v07-card"><span class="v07-n">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v07-part" id="v07-ws">
+      <div class="wrap">
+        <h2>Keep each project's memory separate</h2>
+        <p class="v07-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v07-grid v07-grid--3">
+          <article class="v07-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v07-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v07-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v07-part" id="v07-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v07-grid v07-grid--2">
+          <article class="v07-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v07-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v07-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v07-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v07-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v07-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       08 · BENTO — modular grid: stats and steps as tiles.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v08" id="v08" aria-label="Direction 08: Bento" hidden>
+    <header class="wrap v08-bar">
+      <span class="v08-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Memex</span>
+      <nav class="v08-links" aria-label="On this page"><a href="#v08-how">How it works</a><a href="#v08-ws">Workspaces</a><a href="#v08-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v08-hero">
+      <h1>Your AI tools forget. <em>Memex remembers.</em></h1>
+      <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+      <div class="cta">
+        <button type="button" class="btn btn-p demo">Request access</button>
+        <button type="button" class="btn btn-s demo">Sign in</button>
+      </div>
+    </div>
+
+    <div class="wrap v08-bento" aria-label="What Memex holds">
+      <article class="v08-tile v08-stat"><span class="v08-big">2,285</span><span class="v08-cap">Memories kept</span></article>
+      <article class="v08-tile v08-stat"><span class="v08-big">58</span><span class="v08-cap">Workspaces apart</span></article>
+      <article class="v08-tile v08-stat"><span class="v08-big">1,692</span><span class="v08-cap">Tags to search by</span></article>
+      <article class="v08-tile v08-rio">
+        <p class="v08-rio-tag">Monday · Claude Code</p>
+        <p class="v08-rio-q">“We're signing tokens with RS256 so we can rotate keys.”</p>
+        <p class="v08-rio-a">Saved as a decision, with the reason.</p>
+      </article>
+      <article class="v08-tile">
+        <p class="v08-rio-tag">Thursday · Codex, new session</p>
+        <p class="v08-rio-q">“How do we sign tokens here?”</p>
+        <p class="v08-rio-a">Found: RS256, because keys rotate.</p>
+      </article>
+      <article class="v08-tile v08-file">
+        <p class="v08-file-k">Stored as a real file</p>
+        <p class="v08-file-name">use-rs256-for-tokens.md</p>
+        <p class="v08-file-s">Markdown · product · readable and exportable</p>
+      </article>
+    </div>
+
+    <section class="v08-part" id="v08-how">
+      <div class="wrap">
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v08-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v08-grid v08-grid--3">
+          <article class="v08-card"><span class="v08-n">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v08-card"><span class="v08-n">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v08-card"><span class="v08-n">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v08-part" id="v08-ws">
+      <div class="wrap">
+        <h2>Keep each project's memory separate</h2>
+        <p class="v08-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v08-grid v08-grid--3">
+          <article class="v08-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v08-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v08-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v08-part" id="v08-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v08-grid v08-grid--2">
+          <article class="v08-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v08-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v08-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v08-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v08-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v08-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       09 · POSTER — one big typographic statement, minimal.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v09" id="v09" aria-label="Direction 09: Poster" hidden>
+    <header class="wrap v09-bar">
+      <span class="v09-logo"><span class="v09-mark" aria-hidden="true">M</span>MEMEX</span>
+      <nav class="v09-links" aria-label="On this page"><a href="#v09-how"><i aria-hidden="true">01</i> How</a><a href="#v09-ws"><i aria-hidden="true">02</i> Workspaces</a><a href="#v09-priv"><i aria-hidden="true">03</i> Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v09-hero">
+      <p class="v09-kicker">Shared memory for AI tools</p>
+      <h1>Type it once.<br><em>Every agent knows.</em></h1>
+      <div class="v09-hero-foot">
+        <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+      <div class="v09-strip" role="img" aria-label="Example: Claude Code saves a decision Monday; Codex finds it Thursday.">
+        <div class="v09-strip-col">
+          <p class="v09-strip-day"><b>Mon</b><span>Claude Code</span></p>
+          <p class="v09-strip-say">Saves “RS256 so keys rotate.”</p>
+        </div>
+        <span class="v09-strip-arrow" aria-hidden="true">→</span>
+        <div class="v09-strip-col">
+          <p class="v09-strip-day"><b>Thu</b><span>Codex</span></p>
+          <p class="v09-strip-say">Asks “How do we sign tokens?” → RS256.</p>
+        </div>
+      </div>
+    </div>
+
+    <section class="v09-part" id="v09-how">
+      <div class="wrap">
+        <p class="v09-rubric"><span>01</span>How it works</p>
+        <h2>Save it once.<br><em>Any agent can find it.</em></h2>
+        <p class="v09-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v09-grid v09-grid--3">
+          <article class="v09-card"><span class="v09-n">01</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v09-card"><span class="v09-n">02</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v09-card"><span class="v09-n">03</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v09-part" id="v09-ws">
+      <div class="wrap">
+        <p class="v09-rubric"><span>02</span>Workspaces</p>
+        <h2>Keep each project's<br><em>memory separate.</em></h2>
+        <p class="v09-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v09-grid v09-grid--3">
+          <article class="v09-ws"><p class="v09-ws-idx">Workspace 01</p><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v09-ws"><p class="v09-ws-idx">Workspace 02</p><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v09-ws"><p class="v09-ws-idx">Workspace 03</p><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v09-part" id="v09-priv">
+      <div class="wrap">
+        <p class="v09-rubric"><span>03</span>Privacy</p>
+        <h2>Private unless<br><em>you say otherwise.</em></h2>
+        <div class="v09-grid v09-grid--2 v09-grid--priv">
+          <article class="v09-priv"><span class="v09-priv-k" aria-hidden="true">A</span><div><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></div></article>
+          <article class="v09-priv"><span class="v09-priv-k" aria-hidden="true">B</span><div><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></div></article>
+          <article class="v09-priv"><span class="v09-priv-k" aria-hidden="true">C</span><div><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></div></article>
+          <article class="v09-priv"><span class="v09-priv-k" aria-hidden="true">D</span><div><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v09-end">
+      <div class="wrap">
+        <p class="v09-end-kicker">04 — Get started</p>
+        <h2>Stop repeating yourself<br><em>to your tools.</em></h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v09-foot wrap">
+      <span class="v09-foot-logo">MEMEX</span>
+      <span>Memex, one shared memory for your AI tools</span>
+    </footer>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       10 · ASK — search-first: ask your memory, see it answer.
+       ══════════════════════════════════════════════════════════════════ -->
+  <section class="v v10" id="v10" aria-label="Direction 10: Ask" hidden>
+    <header class="wrap v10-bar">
+      <span class="v10-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Memex</span>
+      <nav class="v10-links" aria-label="On this page"><a href="#v10-how">How it works</a><a href="#v10-ws">Workspaces</a><a href="#v10-priv">Privacy</a></nav>
+      <button type="button" class="btn btn-s demo">Sign in</button>
+    </header>
+
+    <div class="wrap v10-hero">
+      <p class="v10-kicker">Ask your memory in plain words</p>
+      <h1>Your AI tools forget. <em>Memex remembers.</em></h1>
+      <p class="lead">One shared memory for Claude, ChatGPT, Cursor, Codex and your other AI tools. Tell one of them once, and the rest can look it up.</p>
+      <div class="v10-ask">
+        <form class="v10-form" role="search" onsubmit="return false">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17" stroke-linecap="round"/></svg>
+          <input type="search" value="how do we sign tokens" aria-label="Ask a question about your memory" />
+          <span class="v10-mode">semantic + keyword</span>
+        </form>
+        <ul class="v10-answers">
+          <li>
+            <p><b>RS256</b> — chosen so keys can be rotated without signing everyone out.</p>
+            <span class="v10-src"><span class="badge b-decision">Decision</span> product · saved by Claude Code</span>
+          </li>
+          <li>
+            <p>Tokens expire after one hour; agents refresh them automatically.</p>
+            <span class="v10-src"><span class="badge b-fact">Fact</span> product · saved by Cursor</span>
+          </li>
+          <li>
+            <p>Rotate signing keys every quarter — next one is due in March.</p>
+            <span class="v10-src"><span class="badge b-task">Task</span> product · saved by Codex</span>
+          </li>
+        </ul>
+      </div>
+      <div class="cta cta--center">
+        <button type="button" class="btn btn-p demo">Request access</button>
+        <button type="button" class="btn btn-s demo">Sign in</button>
+      </div>
+    </div>
+
+    <section class="v10-part" id="v10-how">
+      <div class="wrap">
+        <h2>Save it once. Any agent can find it.</h2>
+        <p class="v10-intro">Chats end and context is lost. Memex keeps the parts that matter, so the next session starts informed.</p>
+        <div class="v10-grid v10-grid--3">
+          <article class="v10-card"><span class="v10-n">1</span><h3>Save it from any tool</h3><p>You or your agent saves a decision, fact, preference or task, along with the reason behind it.</p></article>
+          <article class="v10-card"><span class="v10-n">2</span><h3>It becomes a real file</h3><p>Each memory is a Markdown file in private storage. You can read, export or move it any time.</p></article>
+          <article class="v10-card"><span class="v10-n">3</span><h3>Every agent can find it</h3><p>Search by meaning or by exact words. The answer comes back with its reasoning.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v10-part" id="v10-ws">
+      <div class="wrap">
+        <h2>Keep each project's memory separate</h2>
+        <p class="v10-intro">Put memories in workspaces, then choose which ones each person or token can see.</p>
+        <div class="v10-grid v10-grid--3">
+          <article class="v10-card"><h3>Product</h3><p>Decisions, specs and launch notes for the product team.</p></article>
+          <article class="v10-card"><h3>Research</h3><p>Findings and references, shared only with the agents you allow.</p></article>
+          <article class="v10-card"><h3>Personal</h3><p>Your own preferences and notes, kept out of team memory.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v10-part" id="v10-priv">
+      <div class="wrap">
+        <h2>Private unless you say otherwise</h2>
+        <div class="v10-grid v10-grid--2">
+          <article class="v10-card"><h3>Private storage</h3><p>Files stay in a private bucket. Download links stop working after a short time.</p></article>
+          <article class="v10-card"><h3>Limited tokens</h3><p>Give each agent read-only or read and write access, for only the workspaces it needs.</p></article>
+          <article class="v10-card"><h3>A record of changes</h3><p>Sign-ins and changes are written to an audit log that admins can check.</p></article>
+          <article class="v10-card"><h3>Closed by default</h3><p>Nothing in your memory is visible without signing in.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="v10-end">
+      <div class="wrap">
+        <h2>Stop repeating yourself to your tools</h2>
+        <p>Request access and an admin will review it.</p>
+        <div class="cta cta--center">
+          <button type="button" class="btn btn-p demo">Request access</button>
+          <button type="button" class="btn btn-s demo">Sign in</button>
+        </div>
+      </div>
+    </section>
+    <footer class="v10-foot">Memex, one shared memory for your AI tools</footer>
+  </section>
+
+  </main>
+
+  <div class="dtoast" id="dtoast" role="status" aria-live="polite"></div>
+  <script src="sample-home-directions.js?v=1"></script>
+</body>
+</html>
